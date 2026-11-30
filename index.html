@@ -38683,6 +38683,9 @@ async function solEnviarInt(){
       row.facturar_uso=fa.uso_cfdi||null;
     }
     if(acad.asistentes.length||acad.generaciones.length||acad.no_aplica) row.academia=acad; // columna nueva (sql_academia_solicitud.sql)
+    // Jp, 2026-11-30: si la venta lleva varias licencias (varios paquetes del mismo plan),
+    // se guarda la cantidad para que facturación asigne/entregue todas. Caso Corporativo Flores.
+    { const u=licUnidadesDePipe(window._sfPipe); if(u>1) row.licencia_cantidad=u; }
     if(solId) row.id=solId;
     // Pre-chequeo anti-duplicado del pedido de Shopify (red con el índice único).
     if(row.shopify_pedido_id){
@@ -38799,7 +38802,7 @@ async function solCargarListaVendedor(){
   _solRows=data||[];
   window._solCloudPend=cloud;
   await timCargarDeSolicitudes(_solRows.filter(r=>r.timbres_estado==='asignados').map(r=>r.id));
-  await licCargarDeSolicitudes(_solRows.filter(r=>r.licencia_estado==='asignadas').map(r=>r.id));
+  await licCargarDeSolicitudes(_solRows.filter(r=>['asignadas','pendiente'].includes(r.licencia_estado)).map(r=>r.id));
   solPintarListaVendedor();
 }
 // Jp, 2026-11-20: lista del vendedor con filtros (por default solo Pendientes, para
@@ -39991,7 +39994,7 @@ async function renderSolFacturaGestion(el,skipLoad){
     if(error){cont.innerHTML=`<div style="color:#c0392b;font-size:12px;">${solEsc(error.message)}</div>`;return;}
     _solRows=data||[];
     await timCargarDeSolicitudes(_solRows.filter(r=>r.timbres_estado==='asignados').map(r=>r.id));
-    await licCargarDeSolicitudes(_solRows.filter(r=>r.licencia_estado==='asignadas').map(r=>r.id));
+    await licCargarDeSolicitudes(_solRows.filter(r=>['asignadas','pendiente'].includes(r.licencia_estado)).map(r=>r.id));
     window._solCloudPendCache=await solCloudPendientesCargar();
     window._pgGrupos=await pgGruposPorValidarCargar();
   }
@@ -40910,6 +40913,15 @@ function licPlanDeConcepto(txt){
   const n=x=>parseInt(String(x).replace(/,/g,''),10);
   return {prod,min:n(m[1]),max:n(m[2])};
 }
+// Jp, 2026-11-30: una venta puede llevar VARIAS licencias (varios paquetes del mismo
+// plan en una sola factura). La cantidad se guarda en la solicitud al enviar
+// (licencia_cantidad); si no está, es 1. Caso Corporativo Flores: 2 × NOI Asistente 1-25.
+function licUnidadesDePipe(pipe){
+  if(!pipe) return 0;
+  const prods=[pipe.producto,...(Array.isArray(pipe.partidas)?pipe.partidas:[]).map(x=>x&&x.producto)].filter(Boolean);
+  return prods.filter(p=>licPlanDeConcepto(p)).length;
+}
+function licCantidad(r){ const n=parseInt(r&&r.licencia_cantidad,10); return (n&&n>0)?n:1; }
 function licFmtFecha(iso){if(!iso) return '—';const [y,m,d]=String(iso).slice(0,10).split('-');return `${d}/${m}/${y}`;}
 async function licCargarDeSolicitudes(ids){
   _solLicencias={};
@@ -40919,22 +40931,24 @@ async function licCargarDeSolicitudes(ids){
 }
 function licTarjetaHtml(r,esDir,esVend){
   const plan=licPlanDeConcepto(r.concepto);
-  const caja=(color,bg,html)=>`<div style="background:${bg};border:1px solid ${color};border-radius:8px;padding:7px 10px;margin-top:7px;font-size:12px;">${html}</div>`;
-  if(r.licencia_estado==='asignadas'){
-    const ps=_solLicencias[r.id]||[];
-    const claves=ps.map(p=>`<span style="display:inline-flex;align-items:center;gap:5px;margin:2px 8px 2px 0;"><span style="font-family:'JetBrains Mono',monospace;font-weight:700;">${solEsc(p.clave)}</span> <span style="color:var(--text3);">(activar antes del ${licFmtFecha(p.fecha_max_activacion)}${p.orden_venta?' · OV.'+solEsc(p.orden_venta):''})</span><button onclick="timCopiar('${solEsc(p.clave)}')" style="border:1px solid var(--border);background:#fff;border-radius:5px;font-size:10px;padding:1px 6px;cursor:pointer;">Copiar</button></span>`).join('');
-    return caja('#9fd3d0','#eef6f6',`🔑 <b>Clave de licencia:</b> ${claves||'—'}
-      <div style="margin-top:5px;font-size:11px;color:${r.licencia_correo_at?'#2E7D32':'#B45309'};">${r.licencia_correo_at?'✉️ Correo enviado el '+new Date(r.licencia_correo_at).toLocaleString('es-MX'):'⚠️ Correo al vendedor sin enviar'+(r.licencia_correo_error?' ('+solEsc(r.licencia_correo_error)+')':'')}${esDir?` <button onclick="licReenviarCorreo('${r.id}')" style="border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:5px;font-size:10px;padding:1px 7px;cursor:pointer;font-weight:600;">${r.licencia_correo_at?'Reenviar':'Enviar'} correo</button>`:''}</div>`);
-  }
   if(!plan||!r.pago_validado||r.estado==='cancelada') return '';
-  if(esVend) return caja('#F5A623','#FFF8EC','⏳ <b>Licencia por entregar:</b> en cuanto lleguen las claves de Aspel se asignan aquí y te llega el aviso.');
-  // Jp, 2026-11-19: primero hay que PEDIRLE la clave a la marca; ese paso no
-  // estaba en ningún lado y se hacía de memoria. Queda registrado quién la
-  // pidió y cuándo, y luego se cargan las claves cuando llega la respuesta.
+  const caja=(color,bg,html)=>`<div style="background:${bg};border:1px solid ${color};border-radius:8px;padding:7px 10px;margin-top:7px;font-size:12px;">${html}</div>`;
+  const need=licCantidad(r);
+  const ps=_solLicencias[r.id]||[];
+  const entregadas=ps.length;
+  const faltan=Math.max(0,need-entregadas);
+  const clavesHtml=entregadas?`🔑 <b>Clave(s) de licencia${need>1?' ('+entregadas+' de '+need+')':''}:</b> `+ps.map(p=>`<span style="display:inline-flex;align-items:center;gap:5px;margin:2px 8px 2px 0;"><span style="font-family:'JetBrains Mono',monospace;font-weight:700;">${solEsc(p.clave)}</span> <span style="color:var(--text3);">(activar antes del ${licFmtFecha(p.fecha_max_activacion)}${p.orden_venta?' · OV.'+solEsc(p.orden_venta):''})</span><button onclick="timCopiar('${solEsc(p.clave)}')" style="border:1px solid var(--border);background:#fff;border-radius:5px;font-size:10px;padding:1px 6px;cursor:pointer;">Copiar</button></span>`).join(''):'';
+  const correoLinea=`<div style="margin-top:5px;font-size:11px;color:${r.licencia_correo_at?'#2E7D32':'#B45309'};">${r.licencia_correo_at?'✉️ Correo enviado el '+new Date(r.licencia_correo_at).toLocaleString('es-MX'):'⚠️ Correo al vendedor sin enviar'+(r.licencia_correo_error?' ('+solEsc(r.licencia_correo_error)+')':'')}${esDir?` <button onclick="licReenviarCorreo('${r.id}')" style="border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:5px;font-size:10px;padding:1px 7px;cursor:pointer;font-weight:600;">${r.licencia_correo_at?'Reenviar':'Enviar'} correo</button>`:''}</div>`;
+  // Todo entregado
+  if(faltan===0&&entregadas>0) return caja('#9fd3d0','#eef6f6',clavesHtml+correoLinea);
+  const sepa=entregadas?'<div style="border-top:1px dashed #e6c789;margin:7px 0;"></div>':'';
+  // Vendedor: solo ve el estatus
+  if(esVend) return caja('#F5A623','#FFF8EC',(entregadas?clavesHtml+sepa:'')+`⏳ <b>${faltan>1?faltan+' licencias':'Licencia'} por entregar${need>1?' (de '+need+')':''}:</b> en cuanto lleguen las claves de Aspel se asignan aquí y te llega el aviso.`);
+  // Dirección: pedir a la marca + cargar claves (hasta completar las N)
   const pedida=r.licencia_pedida_at
     ? `<span style="color:#2E7D32;font-weight:600;">✉️ Pedida a la marca el ${new Date(r.licencia_pedida_at).toLocaleDateString('es-MX')}${r.licencia_pedida_por?' por '+solEsc(r.licencia_pedida_por):''}</span> <button onclick="licPedirMarcaModal('${r.id}')" style="border:1px solid var(--border);background:#fff;border-radius:5px;font-size:10px;padding:1px 7px;cursor:pointer;">Ver / reenviar</button>`
-    : `<button onclick="licPedirMarcaModal('${r.id}')" style="border:1px solid #1D5FA8;background:#1D5FA8;color:#fff;border-radius:5px;font-size:11px;padding:3px 10px;cursor:pointer;font-weight:700;">✉️ Pedir licencia a la marca</button>`;
-  return caja('#F5A623','#FFF8EC',`🔑 <b>Licencia ${solEsc(plan.prod)} ${plan.min}-${plan.max} por entregar.</b>
+    : `<button onclick="licPedirMarcaModal('${r.id}')" style="border:1px solid #1D5FA8;background:#1D5FA8;color:#fff;border-radius:5px;font-size:11px;padding:3px 10px;cursor:pointer;font-weight:700;">✉️ Pedir ${need>1?'las licencias':'licencia'} a la marca</button>`;
+  return caja('#F5A623','#FFF8EC',(entregadas?clavesHtml+sepa:'')+`🔑 <b>${faltan>1?faltan+' licencias':'Licencia'} ${solEsc(plan.prod)} ${plan.min}-${plan.max} por entregar${need>1?' (faltan '+faltan+' de '+need+')':''}.</b>
     <div style="margin-top:5px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">${pedida}
     <button onclick="licAbrirCorreo('${r.id}')" style="border:1px solid var(--teal);background:var(--teal);color:#fff;border-radius:5px;font-size:11px;padding:3px 10px;cursor:pointer;font-weight:700;">Cargar claves de Aspel</button></div>`);
 }
@@ -41028,12 +41042,23 @@ async function licLeerCorreo(solId){
   const {data:cs}=await sb.from('solicitudes_factura').select('*').eq('pago_validado',true).neq('estado','cancelada').is('licencia_estado',null).ilike('concepto','%asistente%').order('created_at',{ascending:false}).limit(150);
   const {data:cs2}=await sb.from('solicitudes_factura').select('*').eq('pago_validado',true).neq('estado','cancelada').eq('licencia_estado','pendiente').order('created_at',{ascending:false}).limit(150);
   _licCands=[...(cs||[]),...(cs2||[])].filter((r,i,a)=>a.findIndex(x=>x.id===r.id)===i);
+  // Jp, 2026-11-30: cada solicitud acepta varias claves según su licencia_cantidad (menos
+  // las que ya tenga asignadas). Así una venta de 2 paquetes recibe sus 2 claves.
+  let _licCap={};
+  try{ const ids=_licCands.map(r=>r.id);
+    const {data:asg}=ids.length?await sb.from('licencias_claves').select('solicitud_id').in('solicitud_id',ids):{data:[]};
+    const yaCount={}; (asg||[]).forEach(a=>{ if(a.solicitud_id) yaCount[a.solicitud_id]=(yaCount[a.solicitud_id]||0)+1; });
+    _licCands.forEach(r=>{ _licCap[r.id]=Math.max(0, licCantidad(r)-(yaCount[r.id]||0)); });
+  }catch(e){ _licCands.forEach(r=>{ _licCap[r.id]=1; }); }
   _licParsed=items.map(it=>{
     const c=_licCands.filter(r=>{const p=licPlanDeConcepto(r.concepto);return p&&p.min===it.min&&p.max===it.max&&(!it.prod||p.prod===it.prod);});
     return {...it,ya:yaClaves.has(it.clave),cands:c.map(r=>r.id),sel:(solId&&c.find(r=>r.id===solId)?solId:(c[0]?.id||''))};
   });
-  // evita proponer la misma solicitud para dos claves
-  const usados=new Set(); _licParsed.forEach(p=>{ if(p.ya){p.sel='';return;} if(p.sel&&usados.has(p.sel)){p.sel=p.cands.find(id=>!usados.has(id))||'';} if(p.sel) usados.add(p.sel); });
+  // reparte respetando la capacidad: varias claves pueden ir a la misma solicitud si lleva varias licencias
+  const usados={}; _licParsed.forEach(p=>{ if(p.ya){p.sel='';return;}
+    const libre=id=>id&&(usados[id]||0)<(_licCap[id]||0);
+    if(p.sel&&!libre(p.sel)) p.sel=p.cands.find(libre)||'';
+    if(p.sel) usados[p.sel]=(usados[p.sel]||0)+1; });
   box.innerHTML=`<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="text-align:left;color:var(--text3);font-size:11px;"><th style="padding:4px 6px;">Clave</th><th style="padding:4px 6px;">Plan</th><th style="padding:4px 6px;">Activar antes de</th><th style="padding:4px 6px;">Asignar a</th></tr></thead><tbody>
     ${_licParsed.map((p,i)=>`<tr style="border-top:1px solid var(--border);"><td style="padding:6px;font-family:'JetBrains Mono',monospace;font-weight:700;">${solEsc(p.clave)}</td><td style="padding:6px;">${solEsc(p.prod)} ${p.min}-${p.max} ${solEsc(p.vig)}${p.ov?'<br><span style="color:var(--text3);font-size:11px;">OV.'+solEsc(p.ov)+'</span>':''}</td><td style="padding:6px;">${licFmtFecha(p.fecha)}</td><td style="padding:6px;">${p.ya?'<span style="color:#B45309;">Ya estaba cargada</span>':`<select id="licSel_${i}" style="${SOL_INPUT_STYLE}"><option value="">Guardar sin asignar (queda disponible)</option>${p.cands.map(id=>{const r=_licCands.find(x=>x.id===id);return `<option value="${id}" ${id===p.sel?'selected':''}>${solEsc(r.cliente_nombre)} · ${solEsc(r.vendedor_nombre||'')} · ${fmt(r.pago_monto||r.monto_total||0)}</option>`;}).join('')}</select>`}</td></tr>`).join('')}</tbody></table>
     <div style="margin-top:10px;"><button id="licBtnOk" onclick="licConfirmarCarga()" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Guardar y asignar</button></div>
@@ -41050,9 +41075,16 @@ async function licAvisarVendedor(solId){
 }
 // Marca la solicitud con la(s) clave(s) ya ligadas, avisa en CRM y por correo.
 async function licCerrarAsignacion(r,clave){
-  const patch={licencia_estado:'asignadas',licencia_visto:false};
+  // Jp, 2026-11-30: con varias licencias por venta, solo queda "asignadas" (y se avisa al
+  // vendedor) cuando ya están TODAS; si falta alguna, queda "pendiente" sin avisar todavía.
+  const need=licCantidad(r);
+  let total=need;
+  try{ const {data}=await sb.from('licencias_claves').select('id').eq('solicitud_id',r.id); total=(data||[]).length; }catch(e){}
+  const completo=total>=need;
+  const patch={licencia_estado:completo?'asignadas':'pendiente',licencia_visto:completo?false:true};
   await sb.from('solicitudes_factura').update(patch).eq('id',r.id); Object.assign(r,patch);
-  if(r.pipeline_vendedor_id) pipeComentarioCrmLibre(r.pipeline_vendedor_id,`[Facturación] Licencia asignada: ${clave}`,r.vendedor_id);
+  if(r.pipeline_vendedor_id) pipeComentarioCrmLibre(r.pipeline_vendedor_id,`[Facturación] Licencia asignada: ${clave}${completo?'':' (faltan '+(need-total)+' de '+need+')'}`,r.vendedor_id);
+  if(!completo) return {ok:true,parcial:true};
   const correo=await licAvisarVendedor(r.id);
   const pc=correo.ok?{licencia_correo_at:new Date().toISOString(),licencia_correo_error:null}:{licencia_correo_error:String(correo.error||'error').slice(0,300)};
   try{await sb.from('solicitudes_factura').update(pc).eq('id',r.id);Object.assign(r,pc);}catch(e){}
@@ -41078,18 +41110,30 @@ async function licConfirmarCarga(){
   alert(log.length?log.join('\n'):'No había claves nuevas por guardar.');
   solRefrescar();
 }
-// Al validar un pago: si el concepto es de licencia, asigna una clave disponible del mismo plan.
+// Al validar un pago: si el concepto es de licencia, asigna hasta N claves disponibles del
+// mismo plan (N = licencia_cantidad). Jp, 2026-11-30: antes solo asignaba 1.
 async function licAsignarAutomatica(r){
   const plan=licPlanDeConcepto(r.concepto); if(!plan) return null;
-  const {data}=await sb.from('licencias_claves').select('id,clave,producto').eq('estatus','disponible').eq('plan_min',plan.min).eq('plan_max',plan.max).order('created_at',{ascending:true}).limit(8);
-  const cands=(data||[]).filter(c=>!c.producto||licNormProd(c.producto)===plan.prod);
-  for(const c of cands){
-    const {data:upd,error}=await sb.from('licencias_claves').update({estatus:'asignada',solicitud_id:r.id,asignado_at:new Date().toISOString(),asignado_por:userProfile?.nombre||'Dirección'}).eq('id',c.id).eq('estatus','disponible').select('id,clave');
-    if(!error&&upd&&upd.length){const co=await licCerrarAsignacion(r,upd[0].clave);return `🔑 Licencia asignada a ${r.cliente_nombre}: ${upd[0].clave}.\nSe le avisó a ${r.vendedor_nombre||'el vendedor'}${co.ok?' por correo y en la app':' en la app (el correo no se pudo enviar: '+(co.error||'—')+')'}.`;}
+  const need=licCantidad(r);
+  const {data:yaRows}=await sb.from('licencias_claves').select('id,clave').eq('solicitud_id',r.id);
+  let asignadas=(yaRows||[]).length; const nuevas=[];
+  if(asignadas<need){
+    const {data}=await sb.from('licencias_claves').select('id,clave,producto').eq('estatus','disponible').eq('plan_min',plan.min).eq('plan_max',plan.max).order('created_at',{ascending:true}).limit(need-asignadas+8);
+    const cands=(data||[]).filter(c=>!c.producto||licNormProd(c.producto)===plan.prod);
+    for(const c of cands){
+      if(asignadas>=need) break;
+      const {data:upd,error}=await sb.from('licencias_claves').update({estatus:'asignada',solicitud_id:r.id,asignado_at:new Date().toISOString(),asignado_por:userProfile?.nombre||'Dirección'}).eq('id',c.id).eq('estatus','disponible').select('id,clave');
+      if(!error&&upd&&upd.length){ asignadas++; nuevas.push(upd[0].clave); }
+    }
+  }
+  if(asignadas>0){
+    const co=await licCerrarAsignacion(r,nuevas.join(', ')||'(ya asignadas)');
+    if(asignadas>=need) return `🔑 ${need>1?need+' licencias':'Licencia'} de ${r.cliente_nombre} lista(s)${nuevas.length?': '+nuevas.join(', '):''}.\nSe le avisó a ${r.vendedor_nombre||'el vendedor'}${co&&co.ok?' por correo y en la app':' en la app'}.`;
+    return `🔑 ${r.cliente_nombre}: asignadas ${asignadas} de ${need} licencias${nuevas.length?' ('+nuevas.join(', ')+')':''}; faltan ${need-asignadas}. Carga el resto con "Cargar claves de Aspel" cuando lleguen.`;
   }
   const patch={licencia_estado:'pendiente',licencia_visto:true};
   await sb.from('solicitudes_factura').update(patch).eq('id',r.id); Object.assign(r,patch);
-  return `⏳ Licencia ${plan.prod} ${plan.min}-${plan.max} de ${r.cliente_nombre}: aún no hay clave de Aspel. Quedó pendiente; usa "Cargar claves de Aspel" en la tarjeta cuando llegue el correo.`;
+  return `⏳ ${need>1?need+' licencias':'Licencia'} ${plan.prod} ${plan.min}-${plan.max} de ${r.cliente_nombre}: aún no hay claves de Aspel. Quedó pendiente; usa "Cargar claves de Aspel" cuando lleguen.`;
 }
 async function licReenviarCorreo(id){
   const r=_solRows.find(x=>x.id===id);if(!r) return;
