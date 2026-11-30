@@ -7,6 +7,10 @@
 // Nunca pisa vínculos ya hechos: solo inserta claves nuevas y refresca
 // variante/precio/tipo de las existentes.
 //
+// Jp, 2026-11-29: además guarda el TEXTO de la descripción del producto en el
+// ítem del catálogo (catalogo_items.descripcion_tienda), para prellenar la
+// división con IA (descripción / qué incluye / requisitos) en Finanzas → Catálogo.
+//
 // Variables de entorno en Vercel (nuevas):
 //   SHOPIFY_SHOP_DOMAIN  → ej. mi-tienda.myshopify.com (el dominio .myshopify.com, no www.innovaci.shop)
 //   Y una de estas dos formas de credencial:
@@ -17,7 +21,7 @@
 // Ya existentes: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 //
 // Entrada: POST sin cuerpo. Requiere sesión de Dirección (Bearer token).
-// Salida: { ok:true, nuevos, actualizados } | { ok:false, error }
+// Salida: { ok:true, nuevos, actualizados, textos } | { ok:false, error }
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -57,6 +61,15 @@ const nivelDe = (v) => {
 };
 const limpia = (v) => (v && v !== 'Default Title' ? String(v).replace(/[^\p{L}\p{N}\s\/.\-·|+]/gu, '').replace(/\s+/g, ' ').trim() : '');
 
+// Jp, 2026-11-29: HTML de la descripción de Shopify → texto plano legible.
+const htmlAtexto = (h) => String(h || '')
+  .replace(/<\s*(br|\/p|\/li|\/div|\/h[1-6]|\/tr)\s*\/?>/gi, '\n')
+  .replace(/<\s*li[^>]*>/gi, '- ')
+  .replace(/<[^>]+>/g, '')
+  .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+  .replace(/&#39;|&rsquo;|&lsquo;/gi, "'").replace(/&quot;|&ldquo;|&rdquo;/gi, '"')
+  .replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim().slice(0, 5000);
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Método no permitido' });
   try {
@@ -68,7 +81,7 @@ export default async function handler(req, res) {
     const productos = [];
     let cursor = null;
     for (let i = 0; i < 10; i++) {
-      const q = `query($c:String){products(first:50,after:$c,query:"status:active"){pageInfo{hasNextPage endCursor}nodes{title productType variants(first:30){nodes{id title sku price}}}}}`;
+      const q = `query($c:String){products(first:50,after:$c,query:"status:active"){pageInfo{hasNextPage endCursor}nodes{title descriptionHtml productType variants(first:30){nodes{id title sku price}}}}}`;
       const r = await fetch(`https://${SHOP}/admin/api/2024-10/graphql.json`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': TOKEN },
         body: JSON.stringify({ query: q, variables: { c: cursor } }),
@@ -102,7 +115,27 @@ export default async function handler(req, res) {
         method: 'PATCH', headers: { ...H, Prefer: 'return=minimal' }, body: JSON.stringify({ variante: f.variante, precio: f.precio, tipo_producto: f.tipo_producto }),
       });
     }
-    return res.status(200).json({ ok: true, nuevos: nuevos.length, actualizados: actualizar.length });
+
+    // Jp, 2026-11-29: guarda el texto del producto en el/los ítem(s) del catálogo
+    // ligados a sus variantes, para prellenar la división con IA. No bloquea el sync.
+    let textos = 0;
+    try {
+      const mapQ = await fetch(`${SUPABASE_URL}/rest/v1/shopify_producto_map?select=titulo,catalogo_item_id&catalogo_item_id=not.is.null`, { headers: H });
+      const mapRows = mapQ.ok ? await mapQ.json() : [];
+      const itemsPorTitulo = {};
+      for (const m of mapRows) { if (!m.catalogo_item_id) continue; (itemsPorTitulo[m.titulo] = itemsPorTitulo[m.titulo] || new Set()).add(m.catalogo_item_id); }
+      for (const p of productos) {
+        const txt = htmlAtexto(p.descriptionHtml);
+        const ids = itemsPorTitulo[p.title];
+        if (!txt || !ids) continue;
+        for (const id of ids) {
+          const r = await fetch(`${SUPABASE_URL}/rest/v1/catalogo_items?id=eq.${id}`, { method: 'PATCH', headers: { ...H, Prefer: 'return=minimal' }, body: JSON.stringify({ descripcion_tienda: txt }) });
+          if (r.ok) textos++;
+        }
+      }
+    } catch (e) { /* no bloquea el sync */ }
+
+    return res.status(200).json({ ok: true, nuevos: nuevos.length, actualizados: actualizar.length, textos });
   } catch (e) {
     return res.status(200).json({ ok: false, error: String(e.message || e) });
   }

@@ -41362,6 +41362,90 @@ function catPintarTablaItems(){
   ${L.map(i=>`<tr style="border-bottom:1px solid #eef1f3;"><td style="padding:7px 10px;font-family:'JetBrains Mono',monospace;font-size:11px;">${solEsc(i.codigo)}</td><td style="padding:7px 10px;font-weight:600;">${solEsc(i.nombre)}${i.activo?'':' <span style="color:#999;font-weight:400;">(inactivo)</span>'}</td><td style="padding:7px 10px;">${solEsc(i.familia||'')}</td><td style="padding:7px 10px;">${solEsc(i.rubro_ingreso||'')}</td><td style="padding:7px 10px;text-align:right;"><input type="number" step="0.01" min="0" value="${i.precio_lista!=null?i.precio_lista:''}" placeholder="—" onchange="catGuardarPrecio('${i.id}',this.value,this)" style="width:96px;padding:4px 6px;border:1px solid var(--border);border-radius:5px;font-size:11px;text-align:right;"></td><td style="padding:7px 10px;text-align:right;">${i._al.length}</td><td style="padding:7px 10px;text-align:right;">${i._uso}</td><td style="padding:7px 10px;">${i.revisado?'<span style="background:#E8F5E9;color:#2E7D32;padding:2px 8px;border-radius:10px;font-size:11px;">Revisado</span>':'<span style="background:#FFF3E0;color:#B45309;padding:2px 8px;border-radius:10px;font-size:11px;">Por revisar</span>'}</td><td style="padding:7px 10px;text-align:right;"><button onclick="catEditarModal('${i.id}')" style="border:1px solid var(--border);background:#fff;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer;">Abrir</button></td></tr>`).join('')||'<tr><td colspan="9" style="padding:20px;text-align:center;color:var(--text3);">Sin resultados</td></tr>'}
   </tbody></table>`;
 }
+// Jp, 2026-11-29: jalar precios de Shopify. Los precios por variante ya están
+// sincronizados en shopify_producto_map (ligados a catalogo_item_id). Se aplican a
+// precio_lista; si un ítem tiene variantes con precios distintos, se separa en uno
+// por variante (aditivo: el ítem base se queda y se puede desactivar después).
+async function catSyncShopifyModal(){
+  solModal('<div style="font-size:13px;color:var(--text3);">Cargando precios de Shopify…</div>',860);
+  const {data:map,error}=await sb.from('shopify_producto_map').select('catalogo_item_id,titulo,variante,nivel,precio').not('catalogo_item_id','is',null);
+  if(error){ solModal('<div style="color:#c0392b;">No se pudo cargar: '+solEsc(error.message)+'</div>'); return; }
+  const porItem={};
+  (map||[]).forEach(m=>{ const p=Number(m.precio); if(!(p>0)) return; (porItem[m.catalogo_item_id]=porItem[m.catalogo_item_id]||[]).push({variante:m.variante||'',nivel:m.nivel||'',precio:p}); });
+  const unico=[], multi=[];
+  Object.keys(porItem).forEach(id=>{
+    const it=_catItems.find(x=>x.id===id); if(!it) return;
+    const precios=[...new Set(porItem[id].map(v=>v.precio))];
+    if(precios.length===1) unico.push({it,precio:precios[0]});
+    else multi.push({it,vars:porItem[id].sort((a,b)=>a.precio-b.precio)});
+  });
+  window._catShopMulti=multi;
+  const filaU=u=>`<label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:4px;">
+    <input type="checkbox" class="shopPrecioChk" data-id="${u.it.id}" data-precio="${u.precio}" ${Number(u.it.precio_lista)===u.precio?'':'checked'}>
+    <span style="flex:1;">${solEsc(u.it.nombre)}</span>
+    <span style="color:var(--text3);">actual: ${u.it.precio_lista!=null?fmt(u.it.precio_lista):'—'}</span>
+    <b style="color:#5b3fa0;">Shopify: ${fmt(u.precio)}</b></label>`;
+  const filaM=(m,i)=>`<div style="border:1px solid #e3dcf5;border-radius:8px;padding:8px 10px;margin-bottom:6px;">
+    <div style="font-size:12px;font-weight:700;">${solEsc(m.it.nombre)} <span style="color:#b4791f;">· ${m.vars.length} variantes con precio distinto</span></div>
+    <div style="font-size:11px;color:var(--text3);margin:3px 0;">${m.vars.map(v=>solEsc(v.variante||v.nivel||'—')+': '+fmt(v.precio)).join(' · ')}</div>
+    <button onclick="catSepararVariantes(${i})" style="background:#5b3fa0;color:#fff;border:none;border-radius:6px;padding:5px 11px;font-size:11px;font-weight:700;cursor:pointer;">Crear un ítem por variante</button></div>`;
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:4px;">🛍 Precios de Shopify</div>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:10px;">Los precios ya vienen sincronizados de la tienda. Marca los que quieras aplicar a "Precio (sin IVA)". Los ítems con varias variantes de distinto precio se separan en un ítem por variante.</div>
+    <div style="font-weight:700;font-size:12px;margin-bottom:4px;">Precio único (${unico.length})</div>
+    <div style="max-height:32vh;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:10px;">${unico.length?unico.map(filaU).join(''):'<span style="font-size:11px;color:var(--text3);">Nada por aplicar.</span>'}</div>
+    <div style="font-weight:700;font-size:12px;margin-bottom:4px;">Varias variantes — separar (${multi.length})</div>
+    <div style="max-height:28vh;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px;">${multi.length?multi.map(filaM).join(''):'<span style="font-size:11px;color:var(--text3);">Ninguno.</span>'}</div>
+    <div style="display:flex;gap:8px;margin-top:10px;align-items:center;"><button onclick="catAplicarPreciosShopify()" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Aplicar precios marcados</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cerrar</button><span id="catShopMsg" style="font-size:11px;"></span></div>`,900);
+}
+async function catAplicarPreciosShopify(){
+  const chks=[...document.querySelectorAll('.shopPrecioChk:checked')];
+  const msg=document.getElementById('catShopMsg');
+  if(!chks.length){ if(msg){msg.style.color='var(--text3)';msg.textContent='Nada marcado.';} return; }
+  if(msg){msg.style.color='var(--text3)';msg.textContent='Aplicando '+chks.length+'…';}
+  let ok=0;
+  for(const c of chks){ const id=c.dataset.id, precio=Number(c.dataset.precio); const {error}=await sb.from('catalogo_items').update({precio_lista:precio,updated_at:new Date().toISOString()}).eq('id',id); if(!error){ok++; const it=_catItems.find(x=>x.id===id); if(it) it.precio_lista=precio;} }
+  if(msg){msg.style.color='#1E8449';msg.textContent='Listo: '+ok+' precios aplicados.';}
+  CAT_PROY=null; CAT_PROY_AT=0;
+  if(typeof catPintarTablaItems==='function') catPintarTablaItems();
+  uiToast('Precios de Shopify aplicados ('+ok+')');
+}
+async function catSepararVariantes(i){
+  const m=(window._catShopMulti||[])[i]; if(!m) return;
+  if(!confirm(`Se crearán ${m.vars.length} ítems (uno por variante) de "${m.it.nombre}", cada uno con su precio. El ítem original se queda; puedes desactivarlo después. ¿Continuar?`)) return;
+  const base=m.it;
+  const slug=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[^A-Z0-9]+/g,'-').replace(/(^-|-$)/g,'').slice(0,20);
+  let ok=0;
+  for(const v of m.vars){
+    const suf=slug(v.variante||v.nivel); if(!suf) continue;
+    const cod=(base.codigo||'ITEM')+'-'+suf;
+    const {data:ex}=await sb.from('catalogo_items').select('id').eq('codigo',cod).limit(1);
+    if(ex&&ex.length) continue;
+    const {error}=await sb.from('catalogo_items').insert({codigo:cod,nombre:(base.nombre||'')+' — '+(v.variante||v.nivel),familia:base.familia,tipo:base.tipo||'servicio',rubro_ingreso:base.rubro_ingreso,clave_sat:base.clave_sat,precio_lista:v.precio,descripcion_comercial:base.descripcion_comercial,incluye:base.incluye,requisitos_cliente:base.requisitos_cliente,atributos:base.atributos,activo:true,revisado:false});
+    if(!error) ok++;
+  }
+  uiToast(ok+' ítems de variante creados');
+  solCerrarModal();
+  CAT_PROY=null; CAT_PROY_AT=0;
+  await renderFinCatalogo();
+}
+// Jp, 2026-11-29: divide con IA el texto "crudo" de Shopify en los 3 campos del ítem.
+async function catDividirTextoIA(id){
+  const txt=document.getElementById('cat_shopifytexto')?.value.trim()||'';
+  const msg=document.getElementById('cat_iaMsg');
+  if(!txt){ if(msg){msg.style.color='#c0392b';msg.textContent='Pega el texto primero.';} return; }
+  if(msg){msg.style.color='var(--text3)';msg.textContent='Dividiendo con IA…';}
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const resp=await fetch('/api/catalogo-dividir-texto',{method:'POST',headers:{'content-type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({texto:txt})});
+    let d={};try{d=await resp.json();}catch(e){}
+    if(!resp.ok||!d.ok){ if(msg){msg.style.color='#c0392b';msg.textContent='No se pudo: '+(d.error||resp.status);} return; }
+    const set=(k,v)=>{const el=document.getElementById('cat_'+k); if(el&&v!=null&&v!==''){ el.value=v; el.style.background='#f0fdf4'; setTimeout(()=>{el.style.background='';},1300);} };
+    set('descripcion_comercial',d.datos.descripcion_comercial);
+    set('incluye',d.datos.incluye);
+    set('requisitos_cliente',d.datos.requisitos);
+    if(msg){msg.style.color='#1E8449';msg.textContent='Listo — revisa y Guarda.';}
+  }catch(e){ if(msg){msg.style.color='#c0392b';msg.textContent='Error: '+(e.message||e);} }
+}
 function catEditarModal(id){
   const it=id?_catItems.find(x=>x.id===id):{codigo:'',nombre:'',familia:'',tipo:'servicio',rubro_ingreso:'',activo:true,revisado:false};
   if(!it)return;
@@ -41377,6 +41461,13 @@ function catEditarModal(id){
     ${solFld('Rubro de ingreso',`<select id="cat_rubro_ingreso" style="${SOL_INPUT_STYLE}"><option value="">—</option>${[...new Set([...rubros,it.rubro_ingreso].filter(Boolean))].map(r=>`<option ${it.rubro_ingreso===r?'selected':''}>${solEsc(r)}</option>`).join('')}</select>`)}
     ${f('precio_lista','Precio de lista (sin IVA)','',  'number')}${f('clave_sae','Clave SAE')}${f('clave_sat','Clave SAT (ClaveProdServ)')}
   </div>
+  ${id?`<div style="border:1px dashed #5b3fa0;background:#faf7ff;border-radius:8px;padding:9px 11px;margin-bottom:10px;">
+    <div style="font-size:12px;font-weight:700;color:#5b3fa0;margin-bottom:4px;">📥 Dividir texto de Shopify con IA</div>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:6px;">Pega aquí la descripción del producto en la tienda (un solo bloque). La IA la divide en los tres campos de abajo y tú revisas/editas antes de Guardar.</div>
+    <textarea id="cat_shopifytexto" rows="3" placeholder="Pega aquí el texto de Shopify…" style="${SOL_INPUT_STYLE}">${solEsc((it.atributos&&it.atributos.shopify_texto)||'')}</textarea>
+    <button type="button" onclick="catDividirTextoIA('${id}')" style="margin-top:6px;background:#5b3fa0;color:#fff;border:none;border-radius:6px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;">✨ Dividir con IA</button>
+    <span id="cat_iaMsg" style="font-size:11px;margin-left:8px;"></span>
+  </div>`:''}
   ${ta('descripcion_comercial','Descripción comercial (para cotización)')}${ta('incluye','Qué incluye')}${ta('requisitos_cliente','Requisitos para el cliente')}${ta('validaciones_previas','Validaciones previas (mesa de control)')}
   <div style="display:flex;gap:18px;margin-bottom:10px;font-size:12px;"><label><input type="checkbox" id="cat_activo" ${it.activo?'checked':''}> Activo</label><label><input type="checkbox" id="cat_revisado" ${it.revisado?'checked':''}> ✅ Revisado / confirmado</label></div>
   ${id?`<div style="border-top:1px solid var(--border);padding-top:10px;margin-bottom:10px;"><div style="font-size:12px;font-weight:700;margin-bottom:6px;">Alias (${al.length}) — nombres con los que aparece en facturas</div>
