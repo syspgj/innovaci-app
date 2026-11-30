@@ -10,7 +10,7 @@
 //   ANTHROPIC_API_KEY (nueva — pedir a Jp que la dé de alta)
 
 const SURL = 'https://ydwouspzneacxfixlmmv.supabase.co';
-const ANTHROPIC_MODEL = 'claude-sonnet-4-5-20250929';
+const ANTHROPIC_MODEL = 'claude-sonnet-5';
 
 async function sb(path, method, skey, body) {
   const res = await fetch(`${SURL}/rest/v1/${path}`, {

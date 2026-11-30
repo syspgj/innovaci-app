@@ -21,7 +21,7 @@
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-const MODELO = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5';
+const MODELO = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5';
 
 export const config = { api: { bodyParser: { sizeLimit: '20mb' } } };
 
