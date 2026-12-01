@@ -749,33 +749,29 @@ async function calcNoiAsistenteMes(usuarioId, anio, mes){
   const ini=`${anio}-${String(mes).padStart(2,'0')}-01`;
   const ld=new Date(anio,mes,0).getDate();
   const fin=`${anio}-${String(mes).padStart(2,'0')}-${String(ld).padStart(2,'0')}`;
-  // (a) Altas manuales de suscripción, por cliente
-  const subsPorCli={}; let susc=0;
+  // CANDADO (Jp, 2026-12-01, corregido): la unidad del bono es el NÚMERO DE SERIE,
+  // no el cliente. Un mismo cliente puede sumar varias unidades si son series
+  // distintas (caso VULCAFRIO: 1 serie de suscripción + 2 claves de prepago = 3).
+  // Lo que NO debe pasar es contar dos veces el MISMO identificador, así que se
+  // acumulan en un conjunto y se cuentan los distintos.
+  const ids=new Set();
+  const norm=v=>String(v||'').trim().toUpperCase();
+  let susc=0, prepago=0;
   const {data:sis}=await sb.from('suscripciones_sistemas').select('id').eq('clave','NOI_ASISTENTE');
   const sisId=sis&&sis[0]?.id;
   if(sisId){
     const {data}=await sb.from('suscripciones_cartera')
-      .select('id,cliente_id,clientes_cartera!inner(vendedor_asignado)')
+      .select('id,numserie,clientes_cartera!inner(vendedor_asignado)')
       .eq('sistema_id',sisId).eq('origen','alta_manual_vendedor')
       .eq('clientes_cartera.vendedor_asignado',usuarioId)
       .gte('created_at',ini+'T00:00:00').lte('created_at',fin+'T23:59:59');
-    (data||[]).forEach(r=>{ const k=r.cliente_id||('sin-cliente-'+r.id); subsPorCli[k]=(subsPorCli[k]||0)+1; susc++; });
+    (data||[]).forEach(r=>{ susc++; ids.add(norm(r.numserie)||('sub-'+r.id)); });
   }
-  // (b) Claves de prepago, por cliente
   const pre=await calcPrepagoClavesMes(usuarioId, anio, mes, /NOI/i);
-  const prePorCli=pre.porCliente||{}; const prepago=pre.total||0;
-  // CANDADO ANTI-PAGO DOBLE (Jp, 2026-12-01): una misma venta puede quedar
-  // registrada por los DOS lados — alta manual de suscripción Y clave de prepago
-  // (caso Gestión de Energía). Antes se sumaban y pagaban $400 por una sola venta.
-  // Ahora, por cliente, cuenta el MAYOR de las dos fuentes, no la suma.
-  const clientes=new Set([...Object.keys(subsPorCli),...Object.keys(prePorCli)]);
-  let count=0, duplicados=0;
-  clientes.forEach(k=>{
-    const a=subsPorCli[k]||0, b=prePorCli[k]||0;
-    count+=Math.max(a,b);
-    duplicados+=(a+b)-Math.max(a,b);
-  });
-  return {count, susc, prepago, duplicados};
+  (pre.claves||[]).forEach(c=>{ prepago++; ids.add(norm(c.clave)||('clv-'+c.id)); });
+  // duplicados = identificadores repetidos entre las dos fuentes
+  const duplicados=(susc+prepago)-ids.size;
+  return {count:ids.size, susc, prepago, duplicados};
 }
 // Cuenta claves de prepago (licencias_claves) de un producto para un vendedor en
 // el mes, por fecha_facturacion; el vendedor sale de la solicitud de factura que
@@ -785,7 +781,7 @@ async function calcPrepagoClavesMes(usuarioId, anio, mes, productoRe){
   const ld=new Date(anio,mes,0).getDate();
   const fin=`${anio}-${String(mes).padStart(2,'0')}-${String(ld).padStart(2,'0')}`;
   const {data:cl}=await sb.from('licencias_claves')
-    .select('id,producto,solicitud_id,fecha_facturacion,estatus')
+    .select('id,clave,producto,solicitud_id,fecha_facturacion,estatus')
     .not('fecha_facturacion','is',null)
     .gte('fecha_facturacion',ini).lte('fecha_facturacion',fin);
   const claves=(cl||[]).filter(r=>productoRe.test(r.producto||'') && r.solicitud_id && r.estatus!=='cancelada');
@@ -796,7 +792,7 @@ async function calcPrepagoClavesMes(usuarioId, anio, mes, productoRe){
   const mias=claves.filter(r=>vendBySol[r.solicitud_id]===usuarioId);
   const porCliente={};
   mias.forEach(r=>{ const k=cliBySol[r.solicitud_id]||('sol-'+r.solicitud_id); porCliente[k]=(porCliente[k]||0)+1; });
-  return {total:mias.length, porCliente};
+  return {total:mias.length, porCliente, claves:mias};
 }
 // Corte de octubre 2026 (Jp, 2026-10-23): a partir de este mes, la comisión
 // principal de Manuel y Dulce usa el dato real de Finanzas en vez del
@@ -10541,7 +10537,7 @@ async function catProyCargar(){
             const ligadas=new Set();ids.forEach(i=>(mapaGens[i]||new Set()).forEach(g=>ligadas.add(g)));
             const vig=[...ligadas].filter(g=>vigIds.has(g));
             if(!vig.length) return; // sin generación vigente: no se ofrece
-            if(typeof solEsCombo==='function'&&solEsCombo(x.nombre)&&hoyMX()>COMBO_NOI_FIN) return; // el 30-nov todavía se vende; cierra el 1-dic
+            if(typeof solEsCombo==='function'&&solEsCombo(x.nombre)&&hoyMX()>COMBO_NOI_FIN) return; // se vende todo el día de COMBO_NOI_FIN; cierra al día siguiente
             const fechas=vig.map(g=>gensInfo[g]?.fecha_inicio).filter(Boolean).sort();
             if(fechas.length) etiqueta=' — '+fechas.map(fechaCorta).join(' + ');
           }
@@ -38235,10 +38231,10 @@ async function renderSolFacturaVendedor(){
 const SOL_RE_CURSO=/CURSO|DIPLOMADO|TALLER|COMBO|CIERRE COMPLETO|AGUINALDO|MASTER|24\/7|ACADEMIA|CAPACITACI/i;
 // Jp, 2026-11-14 — Combo NOI 2026 (Aguinaldo 2-dic + Cierre de Año 8-dic): se vende hasta el 29-nov.
 // A partir del 30-nov ya no se puede mandar a facturar; se factura cada taller por separado.
-const COMBO_NOI_FIN='2026-11-30';
+const COMBO_NOI_FIN='2026-12-01'; // Jp, 2026-12-01: se extiende un día — último día de venta hoy (cierra el 2-dic). Los talleres se imparten el 2 y el 8.
 function solEsCombo(c){const t=String(c||'');return /COMBO|CIERRE COMPLETO/i.test(t)&&/AGUINALDO|CIERRE/i.test(t);}
 function solComboCerrado(c){return solEsCombo(c)&&hoyMX()>COMBO_NOI_FIN;}
-const SOL_MSG_COMBO_CERRADO='El combo NOI 2026 (Aguinaldo + Cierre de Año) se vendió hasta el 30 de noviembre. Factura cada taller por separado.';
+const SOL_MSG_COMBO_CERRADO='El combo NOI 2026 (Aguinaldo + Cierre de Año) se vendió hasta el 1 de diciembre. Factura cada taller por separado.';
 // ¿Este concepto lleva alumno en Academia? Con tipo de servicio elegido manda el tipo (24/7 y en vivo SÍ; lo demás NO);
 // sin tipo (p. ej. al reparar una solicitud vieja) se infiere por el nombre.
 function solRequiereAcademia(concepto,tipo){
