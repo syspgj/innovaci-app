@@ -37614,6 +37614,7 @@ async function solAplicarPrefillShopify(id){
   // Jp 2026-11-17: ya no existe "Shopify/PayPal" como forma; lo cobrado por pasarela es tarjeta, lo manual es transferencia
   set('sfForma',/manual|deposit|dep[oó]sito|transfer|bank/i.test(p.pasarela||'')?'Transferencia':'Tarjeta de crédito');
   set('sfShopPedido',p.numero);set('sfConcepto',concepto);set('sfTotal',p.total);
+  { const sp=document.getElementById('sfShopPedido'); if(sp){ sp.disabled=false; sp.readOnly=true; sp.style.background='#f2f5f5'; } } // es pedido de la tienda: se muestra el número
   { const ts=document.getElementById('sfTipoServ'); if(ts){ const tt=shpTipoServicio(p,concepto); if([...ts.options].some(o=>o.value===tt)) ts.value=tt; solTipoServCambio(); } }
   set('sfTipo',p.estado_pago==='paid'?'con_pago':'liberar_pago');
   if(typeof solTipoCambio==='function') solTipoCambio();
@@ -37696,12 +37697,13 @@ async function renderSolFacturaVendedor(){
     <div id="sfClienteSel" style="font-size:12px;margin-bottom:10px;"></div>
     <div id="sfPipeBox" style="display:none;margin-bottom:10px;"></div>
     <div id="sfPipeDocs" style="display:none;margin-bottom:10px;background:#f3fafa;border:1px solid #b9dede;border-radius:8px;padding:8px 12px;"></div>
+    <div id="sfNegocioResumen" style="display:none;margin-bottom:10px;background:#f3fafa;border:1px solid #b9dede;border-radius:8px;padding:9px 13px;"></div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 14px;">
       ${solFld('Tipo de solicitud',`<select id="sfTipo" onchange="solTipoCambio()" style="${SOL_INPUT_STYLE}"><option value="con_pago">Con pago (ya pagó)</option><option value="liberar_pago">Para liberar pago (aún no paga)</option></select>`)}
       ${solFld('Cotización de SAE',`<input id="sfCotiz" placeholder="C-INN13309" style="${SOL_INPUT_STYLE}">`)}
       ${solFld('Forma de pago',solSelect('sfForma',SOL_FORMAS,'Transferencia'))}
       ${solFld('Método de pago',solSelect('sfMetodo',SOL_METODOS,'PUE'))}
-      ${solFld('Núm. de pedido de Shopify',`<input id="sfShopPedido" placeholder="#1768" style="${SOL_INPUT_STYLE}">`,'Se llena solo cuando la solicitud viene de un pedido de la tienda.')}
+      ${solFld('Núm. de pedido de Shopify',`<input id="sfShopPedido" placeholder="Solo pedidos de la tienda" disabled style="${SOL_INPUT_STYLE}background:#eef0f0;">`,'Se llena solo cuando la solicitud viene de un pedido de la tienda; si no, queda inhabilitado.')}
       ${solFld('Uso de CFDI',solSelect('sfUso',SOL_USOS,'Gastos en general'))}
       ${solFld('Régimen fiscal del cliente',solSelect('sfReg',SOL_REGIMENES,SOL_REGIMENES[0]))}
       ${solFld('RFC del cliente',`<input id="sfRfc" style="${SOL_INPUT_STYLE}text-transform:uppercase;">`)}
@@ -37881,7 +37883,7 @@ async function solComprobanteCambio(inp){
   try{
     const b64=await new Promise((ok,ko)=>{const rd=new FileReader();rd.onload=()=>ok(String(rd.result).split(',')[1]||'');rd.onerror=ko;rd.readAsDataURL(f);});
     const {data:sess}=await sb.auth.getSession();
-    const resp=await fetch('/api/solicitud-leer-captura',{method:'POST',headers:{'content-type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({imagenBase64:b64,mediaType:f.type||(/\.pdf$/i.test(f.name||'')?'application/pdf':'image/png')})});
+    const resp=await fetch('/api/solicitud-leer-captura',{method:'POST',headers:{'content-type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({imagenBase64:b64,mediaType:f.type||(/\.pdf$/i.test(f.name||'')?'application/pdf':'image/png'),modo:'comprobante'})});
     let data={};try{data=await resp.json();}catch(e){}
     const movs=(resp.ok&&data.ok)?(data.movimientos||[]):[];
     if(movs.length!==1){if(est){est.textContent='Comprobante cargado. Captura monto, fecha y banco a mano.';est.style.color='var(--text3)';}return;}
@@ -37943,7 +37945,7 @@ async function solComprobante2Cambio(inp){
   try{
     const b64=await new Promise((ok,ko)=>{const rd=new FileReader();rd.onload=()=>ok(String(rd.result).split(',')[1]||'');rd.onerror=ko;rd.readAsDataURL(f);});
     const {data:sess}=await sb.auth.getSession();
-    const resp=await fetch('/api/solicitud-leer-captura',{method:'POST',headers:{'content-type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({imagenBase64:b64,mediaType:f.type||(/\.pdf$/i.test(f.name||'')?'application/pdf':'image/png')})});
+    const resp=await fetch('/api/solicitud-leer-captura',{method:'POST',headers:{'content-type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({imagenBase64:b64,mediaType:f.type||(/\.pdf$/i.test(f.name||'')?'application/pdf':'image/png'),modo:'comprobante'})});
     let data={};try{data=await resp.json();}catch(e){}
     const movs=(resp.ok&&data.ok)?(data.movimientos||[]):[];
     if(movs.length!==1){if(est){est.textContent='Comprobante cargado. Captura monto, fecha y banco a mano.';est.style.color='var(--text3)';}return;}
@@ -38390,6 +38392,32 @@ async function solDocsDePipeline(pipelineId){
     }
   }catch(e){ console.error('solDocsDePipeline',e); }
 }
+// Jp, 2026-12-01: la solicitud de factura es una RÉPLICA de la negociación de Negocios.
+// El tipo de servicio, el concepto (las partidas) y el total vienen de ahí y NO se editan
+// en facturación (solo Dirección puede corregir). El vendedor solo captura los datos de la
+// factura (forma/método/uso/régimen/RFC/cotización) y del pago (monto/fecha/hora/banco/comprobante).
+function solPartidasDeNegocio(n){
+  const arr=[];
+  if(n.producto) arr.push({tipo:n.tipo_servicio,producto:n.producto,subtotal:(n.subtotal!=null?Number(n.subtotal):null)});
+  (Array.isArray(n.partidas)?n.partidas:[]).forEach(p=>{ if(p&&p.producto) arr.push({tipo:p.tipo_servicio||n.tipo_servicio,producto:p.producto,subtotal:(p.subtotal!=null?Number(p.subtotal):null)}); });
+  return arr;
+}
+function solCandadosNegocio(n){
+  const parts=solPartidasDeNegocio(n);
+  const box=document.getElementById('sfNegocioResumen');
+  if(box){
+    box.style.display='block';
+    box.innerHTML=`<div style="font-size:11px;font-weight:700;color:var(--text2);margin-bottom:5px;">🧾 Productos de la negociación — vienen de 💼 Negocios y no se editan aquí</div>`+
+      parts.map((p,i)=>`<div style="display:flex;justify-content:space-between;gap:10px;font-size:12px;padding:3px 0;border-top:1px solid #e3eeee;"><span><b>Partida ${i+1}</b> · ${solEsc(p.producto||'')}${p.tipo?` <span style="color:var(--text3);">(${solEsc(p.tipo)})</span>`:''}</span><span style="white-space:nowrap;">${p.subtotal!=null?fmt(p.subtotal):''}</span></div>`).join('')+
+      `<div style="display:flex;justify-content:space-between;gap:10px;font-size:12px;font-weight:700;padding:5px 0 1px;border-top:2px solid #cfe0e0;margin-top:3px;"><span>Total a facturar (con IVA)</span><span>${fmt(n.monto_total)}</span></div>`;
+  }
+  // Núm. de pedido Shopify: inhabilitado cuando NO viene de la tienda
+  const sp=document.getElementById('sfShopPedido');
+  if(sp && !window._sfShop){ sp.value=''; sp.disabled=true; sp.readOnly=false; sp.style.background='#eef0f0'; sp.placeholder='Solo pedidos de la tienda'; }
+  if(userProfile?.rol==='director') return; // Dirección puede corregir todo
+  const bl=(id)=>{const e=document.getElementById(id);if(!e)return;if(e.tagName==='SELECT')e.disabled=true;else e.readOnly=true;e.style.background='#f2f5f5';e.title='Viene de Negocios; solo Dirección puede cambiarlo.';};
+  ['sfTipoServ','sfConcepto','sfTotal'].forEach(bl);
+}
 function solAplicarNegociacion(n){
   window._sfPipe=n;
   solDocsDePipeline(n.id);
@@ -38412,6 +38440,7 @@ function solAplicarNegociacion(n){
   if(pid) set('sfCrm',`${CRM_BASE_URL_FE}/index.php?module=Potentials&view=Detail&record=${String(pid).split('x').pop()}&app=SALES`);
   const box=document.getElementById('sfPipeBox');
   if(box){box.style.display='block';box.innerHTML=`<div style="font-size:12px;background:#eef6f6;border:1px solid #b9dede;border-radius:8px;padding:8px 12px;">📊 Ligada a la negociación de Proyección: <b>${solEsc(n.producto||'')}</b> · ${fmt(n.monto_total)} · ${solEsc(n.estatus||'')}${n.oportunidades_crm?.crm_folio?` · CRM ${solEsc(n.oportunidades_crm.crm_folio)}`:' · <span style="color:#B45309;">sin oportunidad en el CRM (no se dejará comentario allá)</span>'} <span onclick="window._sfPipe=null;document.getElementById('sfPipeBox').style.display='none';" style="cursor:pointer;text-decoration:underline;color:var(--text3);margin-left:6px;">desligar</span></div>`;}
+  solCandadosNegocio(n);
 }
 function solPublicoGralCambio(){
   const on=document.getElementById('sfPublicoGral').checked;
@@ -38610,13 +38639,11 @@ async function solPipeValidarCatalogo(pipe){
     if(!TIPOS_SOLO_CATALOGO.includes(it.tipo)) continue; // tipos abiertos (ej. Servicio por Evento) no aplican
     const enCat=catProyItems(it.tipo).some(i=>i.nombre===it.producto);
     if(!enCat){ probs.push(`«${it.producto}» ya no está ligado al catálogo de ${it.tipo} (pudo cambiar de nombre o variante). Ábrela en 💼 Negocios y vuelve a elegir el producto de la lista.`); continue; }
-    // Partida incluida ($0, ej. taller de regalo en una promo): se permite sin comparar
-    // precio, pero igual debe estar en el catálogo (el enCat de arriba ya lo exige) para
-    // que Academia pueda inscribir su generación. Jp, 2026-11-30 (promo Black Friday).
-    const pc=catProyPrecio(it.tipo,it.producto);
-    if(pc!=null && it.subtotal!=null && it.subtotal>0 && Math.abs(it.subtotal-pc)>1){
-      probs.push(`El monto de «${it.producto}» (${fmt(it.subtotal)}) no coincide con el precio de catálogo (${fmt(pc)}).`);
-    }
+    // El precio NO se compara aquí: los descuentos legítimos (monto por debajo del precio
+    // de lista) los gobierna solControlPrecio, que permite el descuento autorizado y pide
+    // autorización de Dirección sólo cuando se excede. Esta validación sólo exige que la
+    // partida esté LIGADA al catálogo (enCat de arriba). Jp, 2026-12-01: antes bloqueaba
+    // cualquier venta con descuento (caso Corporativo Flores NOI 1-25 con 30%).
   }
   return probs;
 }
@@ -38675,12 +38702,12 @@ async function solEnviarInt(){
   if(window._sfPipe){
     const probsCat=await solPipeValidarCatalogo(window._sfPipe);
     if(probsCat.length){
-      const resumen='⛔ No se puede enviar a facturación:\n\n• '+probsCat.join('\n\n• ')+'\n\nCada producto debe elegirse del catálogo y con su precio de catálogo.';
+      const resumen='⛔ No se puede enviar a facturación:\n\n• '+probsCat.join('\n\n• ')+'\n\nCada producto debe elegirse del catálogo (el descuento se valida aparte).';
       if(userProfile?.rol==='director'){
         if(!confirm(resumen+'\n\nEres Dirección: ¿autorizas y envías de todos modos?')) return;
       } else {
         alert(resumen+'\n\nCorrige la negociación en 💼 Negocios (vuelve a elegir el producto de la lista) y envíala de nuevo.');
-        return err('Hay productos sin ligar al catálogo o con monto que no coincide. Corrígelos en Negocios.');
+        return err('Hay productos sin ligar al catálogo. Corrígelos en Negocios (vuelve a elegir el producto de la lista).');
       }
     }
   }
