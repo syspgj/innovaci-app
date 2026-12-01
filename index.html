@@ -9055,6 +9055,7 @@ function modalPipeTeleHTML(r,hoy){
         <div id="opsFichaVenta"></div>
         <img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" style="display:none" onload="catProyCargar().then(()=>{catProyPintar();pipeRepintarPartidas();})">
         <div id="pPartidasLista">${(Array.isArray(v.partidas)?v.partidas:[]).map(pipePartidaHtml).join('')}</div>
+        <div id="pipeDescAviso"></div>
         <button type="button" onclick="pipeAgregarPartida()" style="margin-top:8px;background:#fff;border:1px dashed var(--teal);color:var(--teal);border-radius:6px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">➕ Agregar otra partida (otro producto o servicio en la misma venta)</button>
         <div style="font-size:10px;color:var(--text3);margin-top:3px;">Si en una misma cotización vendes 2 o más cosas, agrega una partida por cada una. Cada producto se elige del catálogo; al elegirlo se llena solo su subtotal (si tiene precio cargado). <button type="button" onclick="catProyRecargar()" style="background:none;border:none;color:var(--teal);font-size:10px;font-weight:700;cursor:pointer;padding:0;text-decoration:underline;">¿No aparece uno? Actualizar catálogo</button> <span id="catProyMsg"></span>${userProfile?.rol==='director'?` · <span style="color:var(--text3);">El catálogo se administra en Finanzas → Catálogo.</span>`:''}</div>
       </div>
@@ -10617,6 +10618,28 @@ function pipeRecalcTotal(){
     const sEl=document.getElementById('pSubtotal'); if(sEl){ sEl.value=Math.round(sumSin*100)/100; sEl.dispatchEvent(new Event('input',{bubbles:true})); }
     const tEl=document.getElementById('pMonto'); if(tEl){ tEl.value=Math.round(sumCon*100)/100; tEl.dispatchEvent(new Event('input',{bubbles:true})); }
   }
+  try{ pipeAvisoDescuento(); }catch(e){}
+}
+function catProyGrupo(tipo,nombre){ const it=(CAT_PROY||[]).find(c=>c.tipo_servicio===tipo&&c.nombre===nombre); return it?(it.grupo||''):''; }
+// Jp, 2026-12-01: aviso (no bloqueante) en la negociación cuando el descuento aplicado sobre
+// un producto de Suscripción Aspel (NOI Asistente/Siigo Fiscal) supera el máximo autorizado
+// vigente del cotizador. El candado duro + autorización ocurre en facturación.
+async function pipeAvisoDescuento(){
+  const box=document.getElementById('pipeDescAviso'); if(!box) return;
+  const prods=[];
+  const tP=document.getElementById('pTipo')?.value||'', pP=document.getElementById('pProducto')?.value||'';
+  if(tP==='Suscripción Aspel'&&pP) prods.push({tipo:tP,nombre:pP});
+  document.querySelectorAll('#pPartidasLista .pPartida').forEach(r=>{ const t=r.querySelector('.ptTipo')?.value; const n=(r.querySelector('.ptInp')?.value||'').trim(); if(t==='Suscripción Aspel'&&n) prods.push({tipo:t,nombre:n}); });
+  if(!prods.length){ box.innerHTML=''; return; }
+  try{ await solPreciosCargar(); }catch(e){ box.innerHTML=''; return; }
+  let listaTot=0, maxAut=100, hoy=todayLocal();
+  prods.forEach(p=>{ const l=catProyPrecio(p.tipo,p.nombre)||0; listaTot+=l; const g=catProyGrupo(p.tipo,p.nombre); const peri=/anual/i.test(p.nombre)?'anual':/semestral/i.test(p.nombre)?'semestral':''; maxAut=Math.min(maxAut, solDescMaxCotizador(g,peri,hoy)); });
+  const sub=parseFloat(document.getElementById('pSubtotal')?.value)||0;
+  if(!(listaTot>0)||!(sub>0)){ box.innerHTML=''; return; }
+  const desc=Math.round((1-sub/listaTot)*1000)/10;
+  if(desc>maxAut+0.5){
+    box.innerHTML=`<div style="background:#fff7ed;border:1px solid #fdba74;border-radius:8px;padding:8px 11px;margin-top:6px;font-size:12px;color:#9a3412;">⚠️ Descuento ${desc}% sobre lista (${fmt(listaTot)} sin IVA). El máximo autorizado vigente es <b>${maxAut}%</b>. Puede continuar, pero al facturar <b>requerirá autorización de Dirección</b>.</div>`;
+  } else box.innerHTML='';
 }
 // Jp, 2026-11-28: editor COMPLETO del catálogo unificado (solo Dirección): clave,
 // nombre, precio, observaciones ("qué incluye") y activo, por producto.
@@ -11576,6 +11599,7 @@ function modalPipeHTML(r,hoy){
         <div id="opsFichaVenta"></div>
         <img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" style="display:none" onload="catProyCargar().then(()=>{catProyPintar();pipeRepintarPartidas();})">
         <div id="pPartidasLista">${(Array.isArray(v.partidas)?v.partidas:[]).map(pipePartidaHtml).join('')}</div>
+        <div id="pipeDescAviso"></div>
         <button type="button" onclick="pipeAgregarPartida()" style="margin-top:8px;background:#fff;border:1px dashed var(--teal);color:var(--teal);border-radius:6px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;">➕ Agregar otra partida (otro producto o servicio en la misma venta)</button>
         <div style="font-size:10px;color:var(--text3);margin-top:3px;">Si en una misma cotización vendes 2 o más cosas (p. ej. un combo y otro curso), agrega una partida por cada una. Los cursos en vivo, 24/7 y membresías solo se eligen del catálogo. <button type="button" onclick="catProyRecargar()" style="background:none;border:none;color:var(--teal);font-size:10px;font-weight:700;cursor:pointer;padding:0;text-decoration:underline;">¿No aparece uno? Actualizar catálogo</button> <span id="catProyMsg"></span></div>
       </div>
@@ -38674,7 +38698,7 @@ async function solEnviarInt(){
   // Jp, 2026-11-17: control de precio contra el catálogo y el descuento máximo vigente (Promociones)
   let precioCampos={};
   if(!window._sfShop){
-    const cp=await solControlPrecio({concepto:v('sfConcepto'),tipoServ,total,pagoMonto:tipo==='con_pago'?(pagoSuma||pagoMonto):null,pagoFecha,nivel:acad.nivel,asistentes:acad.asistentes});
+    const cp=await solControlPrecio({concepto:v('sfConcepto'),tipoServ,total,pagoMonto:tipo==='con_pago'?(pagoSuma||pagoMonto):null,pagoFecha,nivel:acad.nivel,asistentes:acad.asistentes,cantidad:(window._sfPipe?licUnidadesDePipe(window._sfPipe):0)||1});
     if(cp.nivel==='bloqueo'){
       const esDirP=userProfile?.rol==='director';
       if(esDirP){
@@ -39436,7 +39460,7 @@ async function solCorregirGuardar(id){
   }
   if(ac.asistentes.length||ac.generaciones.length||ac.no_aplica) upd.academia=ac;
   if(!r.shopify_pedido_id){
-    const cp=await solControlPrecio({concepto,tipoServ,total,pagoMonto:r.tipo==='con_pago'?Number(r.pago_monto)||null:null,pagoFecha:r.pago_fecha,nivel:ac.nivel,asistentes:ac.asistentes});
+    const cp=await solControlPrecio({concepto,tipoServ,total,pagoMonto:r.tipo==='con_pago'?Number(r.pago_monto)||null:null,pagoFecha:r.pago_fecha,nivel:ac.nivel,asistentes:ac.asistentes,cantidad:Number(r.licencia_cantidad)||1});
     if(cp.nivel==='bloqueo'&&!(r.precio_alerta==='autorizado'&&Number(r.monto_total)===total)){
       if(userProfile?.rol==='director'){
         if(!confirm('⛔ '+cp.resumen+'\n\n¿Autorizas este descuento?')) return;
@@ -39517,17 +39541,35 @@ async function solCancelar(id){
 let _solPrecios=null,_solPromos=null,_solPreciosTs=0;
 async function solPreciosCargar(){
   if(_solPrecios&&_solPromos&&Date.now()-_solPreciosTs<300000) return;
-  const [a,b,c,d,e]=await Promise.all([
+  const [a,b,c,d,e,f,g]=await Promise.all([
     sb.from('shopify_producto_map').select('clave,titulo,variante,nivel,precio'),
     sb.from('polizas_catalogo').select('categoria,nombre,modalidad,precio,activo').eq('activo',true),
     sb.from('productos_servidores').select('categoria,nombre,rdp_usuarios,precio_mensual,activo').eq('activo',true),
     sb.from('promociones_config').select('seccion,descuento,permanente,fecha_inicio,fecha_fin,anio,mes,updated_at').eq('activo',true),
-    sb.from('catalogo_items').select('nombre,precio_lista,atributos').eq('familia','Sistemas Aspel').eq('activo',true)]);
+    sb.from('catalogo_items').select('nombre,precio_lista,atributos').eq('familia','Sistemas Aspel').eq('activo',true),
+    // Jp, 2026-12-01: Suscripciones Aspel (NOI Asistente, Siigo Fiscal…) del catálogo, con su precio CON IVA.
+    sb.from('catalogo_items').select('nombre,precio_con_iva,atributos').eq('rubro_ingreso','RENTA ASPEL').eq('activo',true),
+    // Descuentos autorizados del cotizador, por producto + periodicidad + vigencia.
+    sb.from('cotizador_descuentos_distribuidor').select('periodicidad,porcentaje,fecha_inicio,fecha_fin,producto:producto_id(nombre)')]);
   // Licencias de compra Aspel (catalogo_items): precio_lista es SIN IVA → se guarda con IVA (×1.16) para comparar contra el total de la solicitud, que sí lo incluye.
   const lic=(e.data||[]).filter(x=>x.atributos&&x.atributos.sistema&&x.atributos.categoria&&Number(x.precio_lista)>0)
     .map(x=>({nombre:x.nombre,precio:Math.round(Number(x.precio_lista)*1.16*100)/100,sistema:String(x.atributos.sistema).toUpperCase(),categoria:x.atributos.categoria}));
-  _solPrecios={tienda:a.data||[],polizas:b.data||[],servidores:c.data||[],licencias:lic};
+  const susc=(f.data||[]).filter(x=>Number(x.precio_con_iva)>0).map(x=>({nombre:x.nombre,precio:Number(x.precio_con_iva),grupo:(x.atributos&&x.atributos.grupo)||''}));
+  const cotDesc=(g.data||[]).map(x=>({producto:(x.producto&&x.producto.nombre)||'',periodicidad:String(x.periodicidad||'').toLowerCase(),pct:Number(x.porcentaje)||0,ini:x.fecha_inicio,fin:x.fecha_fin}));
+  _solPrecios={tienda:a.data||[],polizas:b.data||[],servidores:c.data||[],licencias:lic,suscripciones:susc,cotDesc};
   _solPromos=d.data||[];_solPreciosTs=Date.now();
+}
+// Jp, 2026-12-01: descuento máximo autorizado del cotizador para un producto+periodicidad, vigente a la fecha.
+function solDescMaxCotizador(producto,periodicidad,fecha){
+  const f=fecha||todayLocal(); const pn=solNrmTxt(producto), pe=String(periodicidad||'').toLowerCase();
+  let m=0;
+  ((_solPrecios&&_solPrecios.cotDesc)||[]).forEach(d=>{
+    if(solNrmTxt(d.producto)!==pn) return;
+    if(pe && d.periodicidad && d.periodicidad!==pe) return;
+    if(d.ini&&d.ini>f) return; if(d.fin&&d.fin<f) return;
+    if(d.pct>m) m=d.pct;
+  });
+  return m;
 }
 function solDescMax(secciones,fecha){
   const f=fecha||todayLocal();let m=0;
@@ -39631,6 +39673,18 @@ function solMatchLicencia(concepto){
   const sec=categoria==='usuario_nuevo'?'aspel_timbres':'aspel_actualizacion';
   return {fuente:'Catálogo de licencias Aspel',items:[{nombre:items[0].nombre+(qty>1?' × '+qty:''),lista,listaMax:lista}],secs:[sec],extraDesc:0,porUnidad:false};
 }
+// Jp, 2026-12-01: NOI Asistente / Siigo Fiscal (Suscripción Aspel). Precio de lista del
+// catálogo CON IVA y descuento máximo autorizado del cotizador (por producto+periodicidad,
+// vigente) + Promociones si algún día se pone una sección para rentas.
+function solMatchSuscripcion(concepto){
+  const cn=solNrmTxt(concepto); const susc=(_solPrecios&&_solPrecios.suscripciones)||[];
+  let best=null;
+  susc.forEach(s=>{ const sn=solNrmTxt(s.nombre); if(sn && cn.includes(sn) && (!best||sn.length>solNrmTxt(best.nombre).length)) best=s; });
+  if(!best) return null;
+  const peri=/anual/.test(cn)?'anual':/semestral/.test(cn)?'semestral':/mensual/.test(cn)?'mensual':'';
+  return {fuente:'Suscripción Aspel', items:[{nombre:best.nombre,lista:best.precio,listaMax:best.precio}],
+    secs:['rentas_aspel','suscripcion_aspel'], extraDesc:0, cotizProducto:best.grupo||best.nombre, cotizPeriodicidad:peri, porUnidad:false, cantidadDeVenta:true};
+}
 // Jp, 2026-11-25 — Picker de licencia: el vendedor elige sistema + categoría +
 // cantidad; arma un concepto canónico y pone el total en el precio oficial 2026
 // (con IVA), mostrando el tope de descuento vigente. La validación lo lee de ahí.
@@ -39685,15 +39739,17 @@ async function solControlPrecio(o){
   try{
     await solPreciosCargar();
     const concepto=o.concepto||'';
-    const m=solMatchTienda(concepto,o.tipoServ,o.nivel)||solMatchPoliza(concepto)||solMatchServidor(concepto)||solMatchLicencia(concepto);
+    const m=solMatchTienda(concepto,o.tipoServ,o.nivel)||solMatchPoliza(concepto)||solMatchServidor(concepto)||solMatchLicencia(concepto)||solMatchSuscripcion(concepto);
     if(!m) return {nivel:'sin_precio'};
     const lq=/^\s*(\d{1,2})\s+[A-Za-zÁ-ú]/.exec(concepto);
-    const k=m.porUnidad?Math.max(1,lq?parseInt(lq[1],10):((o.asistentes||[]).length||1)):1;
+    const k=m.cantidadDeVenta?Math.max(1,Number(o.cantidad)||1):(m.porUnidad?Math.max(1,lq?parseInt(lq[1],10):((o.asistentes||[]).length||1)):1);
     const lista=m.items.reduce((a,i)=>a+i.lista,0)*k;
     const hayMax=m.items.every(i=>i.listaMax!=null);
     const listaMax=m.items.reduce((a,i)=>a+(i.listaMax||i.lista),0)*k;
     const hoy=todayLocal();
-    const descMax=Math.max(solDescMax(m.secs,o.pagoFecha||hoy),solDescMax(m.secs,hoy))+m.extraDesc;
+    let descMax=Math.max(solDescMax(m.secs,o.pagoFecha||hoy),solDescMax(m.secs,hoy))+m.extraDesc;
+    // Jp, 2026-12-01: para Suscripción Aspel el tope también sale del cotizador (lo mayor vigente).
+    if(m.cotizProducto){ descMax=Math.max(descMax, solDescMaxCotizador(m.cotizProducto,m.cotizPeriodicidad,o.pagoFecha||hoy), solDescMaxCotizador(m.cotizProducto,m.cotizPeriodicidad,hoy)); }
     const minimo=Math.round(lista*(1-descMax/100)*100)/100;
     const pagado=(o.pagoMonto>0&&o.total>0)?Math.min(o.total,o.pagoMonto):o.total;
     const tol=1*k;
@@ -43454,21 +43510,4 @@ async function descargarReporteMensual(){
   const hasta=hoy<ultimoDiaDelMes?hoy:ultimoDiaDelMes; // hasta hoy, o hasta fin de mes si ya terminó
   const desdeISO=fechaISO(primerDia), hastaISO=fechaISO(hasta);
   const titulo=`Mes de ${fechaLegible(desdeISO).split(' ').slice(1).join(' ')} — al ${fechaLegible(hastaISO)}`;
-  await generarReportePDF(desdeISO,hastaISO,titulo);
-}
-
-// ─── AUTO-LOGIN CHECK ─────────────────────────────────────────────────────────
-sb.auth.getSession().then(({data:{session}})=>{
-  if(session){ initApp(session.user); iniciarMonitorInactividad(); }
-});
-
-// Indicador de guardado en los 4 flujos con documento adjunto (Proyección y Cartera)
-try{
-  pipeGuardarNuevaActividad=conIndicadorGuardado(pipeGuardarNuevaActividad,id=>'actArchivo_'+id);
-  pipeGuardarCompletarActividad=conIndicadorGuardado(pipeGuardarCompletarActividad,id=>'actArchivoCompletar_'+id);
-  fcGuardarNuevaActividad=conIndicadorGuardado(fcGuardarNuevaActividad,id=>'fcActArchivo_'+id);
-  fcGuardarCompletarActividad=conIndicadorGuardado(fcGuardarCompletarActividad,id=>'fcActArchivoCompletar_'+id);
-}catch(e){console.error('indicador de guardado',e);}
-</script>
-</body>
-</html>
+  await generarRe
