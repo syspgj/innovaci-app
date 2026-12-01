@@ -2132,11 +2132,13 @@ async function renderAcademiaDashboard(){
 
   const nuevosAsistHtml=await academiaNuevosAsistentesHtml();
   const tallerSolHtml=await acadTallerSolBannerHtml();
+  const circuloSolHtml=await circuloSolBannerHtml();
   mc.innerHTML=`
   <div style="margin-bottom:16px;">
     <div style="font-size:18px;font-weight:600;color:var(--text);">Resumen de Academia</div>
     <div style="font-size:12px;color:var(--text3);">Cursos activos y próximos vencimientos de prácticas.</div>
   </div>
+  ${circuloSolHtml}
   ${tallerSolHtml}
   ${nuevosAsistHtml}
   <div style="margin-bottom:20px;">
@@ -15338,6 +15340,40 @@ async function enviarSolicitudTallerFiscal(){
   solCerrarModal();
   try{uiToast('✅ Solicitud enviada a Capacitación');}catch(e){}
   try{ fcCargarTallerFiscal(clienteId); }catch(e){}
+}
+// Capacitación: solicitudes de socios del Círculo por atender (Jp, 2026-12-01).
+// Va PRIMERO y marcado en rojo cuando el curso es en los próximos 7 días:
+// un socio que pide registrarse a un taller que es pasado mañana no puede
+// esperar a que alguien entre por casualidad a circulo-admin.
+async function circuloSolBannerHtml(){
+  try{
+    const {data}=await sb.from('circulo_beneficios_uso')
+      .select('id,tipo,detalle,created_at,generacion_id,circulo_membresias(nombre)')
+      .eq('estado','solicitado').limit(100);
+    const l=data||[]; if(!l.length) return '';
+    // ¿Alguna es de un curso que empieza en 7 días o menos?
+    const genIds=[...new Set(l.map(r=>r.generacion_id).filter(Boolean))];
+    let urgentes=0, proxima=null;
+    if(genIds.length){
+      const {data:gens}=await sb.from('academia_generaciones').select('id,fecha_inicio').in('id',genIds);
+      const hoy=hoyMX();
+      (gens||[]).forEach(g=>{
+        if(!g.fecha_inicio) return;
+        const dias=Math.round((new Date(g.fecha_inicio+'T00:00:00Z')-new Date(hoy+'T00:00:00Z'))/86400000);
+        if(dias<=7){
+          urgentes+=l.filter(r=>r.generacion_id===g.id).length;
+          if(proxima===null||dias<proxima) proxima=dias;
+        }
+      });
+    }
+    const rojo=urgentes>0;
+    const detalle=rojo
+      ? `${urgentes} ${urgentes===1?'es':'son'} de un curso que ${proxima<=0?'ya empezó':proxima===1?'es mañana':'empieza en '+proxima+' días'} — dales acceso hoy.`
+      : 'Socios del Círculo pidieron registro a un evento en vivo o un beneficio — valídalos y dales acceso.';
+    return `<div onclick="window.open('circulo-admin.html','_blank')" style="cursor:pointer;background:${rojo?'rgba(192,57,43,.08)':'rgba(43,108,176,.08)'};border:1px solid ${rojo?'rgba(192,57,43,.4)':'rgba(43,108,176,.35)'};border-radius:10px;padding:12px 16px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;"><span style="font-size:20px;">${rojo?'🔴':'🎥'}</span><div><div style="font-size:13px;font-weight:700;color:${rojo?'#c0392b':'#2b6cb0'};">${l.length} solicitud${l.length===1?'':'es'} de Círculo por atender</div><div style="font-size:11px;color:var(--text2);">${detalle}</div></div></div>
+      <span style="font-size:18px;color:${rojo?'#c0392b':'#2b6cb0'};">→</span></div>`;
+  }catch(e){ return ''; }
 }
 // Capacitación: bandeja de solicitudes de taller por atender (Jp, 2026-11-24).
 async function acadTallerSolBannerHtml(){

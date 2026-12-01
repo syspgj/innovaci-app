@@ -1490,17 +1490,91 @@ function abrirRegistrarEvento(beneficioId, membresiaId, nombreSocio, emailSocio,
     <div class="overlay" onclick="if(event.target===this) cerrarModal()">
       <div class="modal">
         <div class="modal-head"><h2 style="margin-bottom:0">Registrar en el evento — ${nombreSocio}</h2><button onclick="cerrarModal()">✕</button></div>
-        <div class="sub">Primero inscríbelo en Academia (Generaciones → la clave → Agregar asistente) si no lo has hecho, y luego vincula aquí esa inscripción real.${quiereLab?' También pidió Laboratorio Virtual para este curso — se habilitará junto con el registro.':''}</div>
+        <div class="sub">${quiereLab?'También pidió Laboratorio Virtual para este curso — se habilitará junto con el registro.':'Confirma su lugar en el taller.'}</div>
+        <div id="evtUnClic" style="margin-top:10px"></div>
+        <details style="margin-top:12px"><summary style="cursor:pointer;font-size:12px;color:var(--text3)">Vincular a una inscripción que ya existe en Academia</summary>
+        <div class="sub" style="margin-top:8px">Si ya lo inscribiste a mano (Generaciones → la clave → Agregar asistente), vincula aquí esa inscripción real.</div>
         <div id="evtDirecto" style="margin-top:6px"></div>
         <details style="margin-top:12px"><summary style="cursor:pointer;font-size:12px;color:var(--text3)">Buscar manualmente en Academia (otro nombre/correo)</summary>
           <div class="field" style="margin-top:8px"><label>Buscar en Academia</label><input id="evtBuscar" autocomplete="off" oninput="buscarInscripcionEvento()" placeholder="Nombre o correo del participante" value="${emailSocio||''}"></div>
           <div id="evtResultados" style="margin-top:10px"></div>
+        </details>
         </details>
         <div id="modalMsg"></div>
       </div>
     </div>
   `;
   cargarInscripcionesDirectoEvento(academiaParticipanteId||'', especialidadSocio||'');
+  pintarUnClicEvento(beneficioId);
+}
+
+// Jp, 2026-12-01: antes, registrar a un socio obligaba a salirse a Academia,
+// inscribirlo a mano, elegir el nivel de acceso a mano y volver a vincular.
+// Cuatro pasos para algo que el sistema ya sabe hacer solo: la solicitud trae
+// el generacion_id y la membresía trae el plan, y el plan ES el nivel —
+// Socio → esencial, Socio Pro → plus (si es en vivo y es Pro, el laboratorio
+// aplica, por eso va plus). Esto lo deja en un botón.
+const NIVEL_POR_PLAN={socio:'esencial',socio_pro:'plus'};
+async function pintarUnClicEvento(beneficioId){
+  const wrap=document.getElementById('evtUnClic'); if(!wrap) return;
+  const {data:b}=await sb.from('circulo_beneficios_uso')
+    .select('id,generacion_id,detalle,circulo_membresias(nombre,email,telefono,plan,cliente_cartera_id,academia_participante_id)')
+    .eq('id',beneficioId).maybeSingle();
+  if(!b||!b.generacion_id){
+    wrap.innerHTML='<div class="sub">Esta solicitud es anterior al cambio y no trae guardado el curso, así que hay que vincularla a mano abajo.</div>';
+    return;
+  }
+  const m=b.circulo_membresias||{};
+  const nivel=NIVEL_POR_PLAN[m.plan]||'esencial';
+  const {data:g}=await sb.from('academia_generaciones').select('clave,academia_cursos(nombre)').eq('id',b.generacion_id).maybeSingle();
+  wrap.innerHTML=`<div style="background:#f8f9fa;border:1px solid var(--border);border-radius:10px;padding:12px 14px">
+    <div style="font-size:12.5px;color:var(--navy);font-weight:700;margin-bottom:4px">${g?.academia_cursos?.nombre||'Curso'} <span style="font-weight:400;color:var(--text3)">(${g?.clave||''})</span></div>
+    <div style="font-size:11.5px;color:var(--text3);line-height:1.6">Se inscribe a <b>${m.nombre||'—'}</b> (${m.email||'sin correo'}) con acceso <b>${nivel}</b>, que es el que le toca por ser <b>${m.plan==='socio_pro'?'Socio Pro':'Socio'}</b>.${eventoQuiereLabActual?' Se le habilita también el Laboratorio Virtual.':''}</div>
+    <button class="btn small" style="margin-top:10px" onclick="inscribirYRegistrar('${beneficioId}')">Inscribir en Academia y registrar</button>
+  </div>`;
+}
+function letraAcceso(n){return n==='premium'?'PM':n==='plus'?'P':'E';}
+async function inscribirYRegistrar(beneficioId){
+  const btn=event?.target; if(btn){ btn.disabled=true; btn.textContent='Inscribiendo…'; }
+  const fallar=(msg)=>{ if(btn){btn.disabled=false;btn.textContent='Reintentar';} document.getElementById('modalMsg').innerHTML=`<div class="msg err">${msg}</div>`; };
+  try{
+    const {data:b}=await sb.from('circulo_beneficios_uso')
+      .select('id,generacion_id,circulo_membresias(nombre,email,telefono,plan,cliente_cartera_id)')
+      .eq('id',beneficioId).maybeSingle();
+    if(!b||!b.generacion_id) return fallar('Esta solicitud no trae el curso guardado.');
+    const m=b.circulo_membresias||{};
+    const nivel=NIVEL_POR_PLAN[m.plan]||'esencial';
+
+    const {data:pid,error:ep}=await sb.rpc('academia_find_or_create_participante',
+      {p_nombre:m.nombre,p_mail:m.email||null,p_telefono:m.telefono||null,p_cliente_id:m.cliente_cartera_id||null});
+    if(ep||!pid) return fallar('No se pudo crear el alumno: '+(ep?.message||'sin id'));
+
+    // Si ya estaba inscrito a esa generación, se reutiliza — nunca se duplica.
+    const {data:ya}=await sb.from('academia_inscripciones').select('id')
+      .eq('participante_id',pid).eq('generacion_id',b.generacion_id).maybeSingle();
+    let inscripcionId=ya?.id;
+
+    if(!inscripcionId){
+      const {data:gen,error:eg}=await sb.from('academia_generaciones')
+        .select('id,clave,curso:curso_id(nombre,sistema:sistema_id(clave,codigo_clave))').eq('id',b.generacion_id).single();
+      if(eg||!gen) return fallar('No se pudo leer la generación: '+(eg?.message||''));
+      const sis=(gen.curso?.sistema?.codigo_clave||gen.curso?.sistema?.clave||'').toUpperCase();
+      const auto=!!(gen.clave&&sis&&gen.clave.toUpperCase().startsWith(sis+'-'));
+      const ver=((gen.curso?.nombre||'').match(new RegExp(sis+'\\s*(\\d{1,2})','i'))||[])[1]||'';
+      const {data:folio,error:ef}=await sb.rpc('academia_generar_folio',
+        {p_sistema:auto?'':(sis+ver),p_generacion:gen.clave,p_acceso:letraAcceso(nivel)});
+      if(ef) return fallar('No se pudo generar el folio: '+ef.message);
+      const fila={participante_id:pid,generacion_id:b.generacion_id,nivel_acceso:nivel,tipo:'entero',folio,
+        origen:'circulo',observaciones:'Registro desde el portal de Círculo — acceso '+nivel+' por plan '+(m.plan||'socio')};
+      let {data:ins,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single();
+      if(ei&&/origen/.test(ei.message||'')){ delete fila.origen; ({data:ins,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single()); }
+      if(ei||!ins) return fallar('No se pudo inscribir: '+(ei?.message||''));
+      inscripcionId=ins.id;
+      // Deja al socio ligado a su alumno, para la próxima vez.
+      await sb.from('circulo_membresias').update({academia_participante_id:pid}).eq('id',eventoMembresiaId);
+    }
+    await registrarEnEvento(inscripcionId);
+  }catch(e){ fallar(String(e?.message||e)); }
 }
 async function cargarInscripcionesDirectoEvento(participanteId, especialidadSocio){
   const wrap=document.getElementById('evtDirecto');
