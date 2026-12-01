@@ -31083,6 +31083,292 @@ async function renderPromoVistaDirInline(){
 // ══════════════════════════════════════════════════════════════════════════════
 
 let currentFinTab='nomina';
+// ───────────────────────────────────────────────────────────────────────────
+// REPORTE MENSUAL DE VENTAS (Dirección) — Jp, 2026-12-01
+// Vista de director: cómo cerró el mes, quién vendió, de qué línea de negocio
+// y por qué canal, cómo se comportó día a día, qué dejaron las campañas y
+// qué conviene hacer el mes que entra. Fuente: fact_ingresos (ingreso facturado).
+// ───────────────────────────────────────────────────────────────────────────
+const REP_DEPTOS=[
+  {dep:'Capacitación',   rubros:['24/7','CURSOS O TALLERES EN VIVO','DIPLOMADO','DIPLOMADOS EN VIVO','CURSO EMPRESARIAL','EXTENSION DE PRACTICAS','EXTENSION PRACTICAS']},
+  {dep:'Soporte',        rubros:['POLIZA ASPEL','POLIZA','POLIZA RESGUARDO','RESGUARDO','POLIZA TOTAL O ALIADO']},
+  {dep:'Licenciamiento', rubros:['SISTEMA ASPEL','TIMBRES','RENTA ASPEL','SOFTWARE']},
+  {dep:'Infraestructura',rubros:['CLOUD','HARDWARE','IT']},
+  {dep:'Servicios',      rubros:['SERVICIO POR EVENTO','SERVICIO DE ACTUALIZACIÓN','DESARROLLO CON TERCERO','ASESORIA']},
+  {dep:'Membresías',     rubros:['CIRCULO INNOVACI']},
+];
+// Lo que cuenta como "curso" para medir campañas (lo definió Dirección: 24/7 y en vivo).
+const REP_RUBROS_CURSO=['24/7','CURSOS O TALLERES EN VIVO','DIPLOMADOS EN VIVO','DIPLOMADO'];
+// Campañas con sus fechas reales. Para agregar una nueva, se añade aquí.
+const REP_CAMPANAS=[
+  {nombre:'Buen Fin',     desde:'2026-11-13', hasta:'2026-11-20'},
+  {nombre:'Black Friday', desde:'2026-11-23', hasta:'2026-11-30'},
+];
+function repDepto(rubro){
+  const r=String(rubro||'').toUpperCase();
+  const d=REP_DEPTOS.find(x=>x.rubros.includes(r));
+  return d?d.dep:'Otros';
+}
+const REP_COLORES=['#00A99D','#0D2240','#F5A623','#5b3fa0','#E84040','#1B4D6E','#2E7D32','#b4791f','#0f8b8d','#c0392b','#7C3AED','#999'];
+let _repCharts=[], _repDatos=null, _repMes=null, _repAnio=null;
+function repDestruirCharts(){ _repCharts.forEach(c=>{try{c.destroy();}catch(e){}}); _repCharts=[]; }
+function repFin(a,m){ return new Date(a,m,0).getDate(); }
+function repISO(a,m,d){ return a+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0'); }
+const REP_MESES=['','Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+
+async function renderFinReporteMensual(){
+  const cont=finCont(); if(!cont) return;
+  if(_repMes==null){ _repMes=currentMonth; _repAnio=currentYear; }
+  cont.innerHTML='<div class="loading"><div class="spinner"></div> Armando el reporte…</div>';
+  repDestruirCharts();
+  try{ await repCargar(_repAnio,_repMes); }catch(e){ cont.innerHTML='<div style="color:#c0392b;font-size:13px;">No se pudo cargar el reporte: '+solEsc(String(e&&e.message||e))+'</div>'; return; }
+  repPintar();
+}
+function repSelMes(v){ const [a,m]=v.split('-'); _repAnio=+a; _repMes=+m; renderFinReporteMensual(); }
+
+async function repCargar(anio,mes){
+  const d1=repISO(anio,mes,1), d2=repISO(anio,mes,repFin(anio,mes));
+  const pm=mes===1?12:mes-1, pa=mes===1?anio-1:anio;
+  const p1=repISO(pa,pm,1), p2=repISO(pa,pm,repFin(pa,pm));
+  // 6 meses de tendencia
+  let ta=anio, tm=mes-5; while(tm<1){tm+=12;ta--;}
+  const t1=repISO(ta,tm,1);
+  const [{data:cur},{data:prev},{data:tend},{data:us}]=await Promise.all([
+    sb.from('fact_ingresos').select('fecha,vendedor,rubro,total,concepto,cliente,pago_via_tienda,descuento').gte('fecha',d1).lte('fecha',d2).order('fecha'),
+    sb.from('fact_ingresos').select('total').gte('fecha',p1).lte('fecha',p2),
+    sb.from('fact_ingresos').select('fecha,total').gte('fecha',t1).lte('fecha',d2),
+    sb.from('usuarios').select('nombre,rol'),
+  ]);
+  const rolDe={}; (us||[]).forEach(u=>{ if(u.nombre) rolDe[String(u.nombre).trim().toUpperCase()]=u.rol; });
+  _repDatos={rows:cur||[], prevTotal:(prev||[]).reduce((a,r)=>a+Number(r.total||0),0), prevN:(prev||[]).length, tend:tend||[], rolDe, d1, d2, anio, mes, pa, pm};
+}
+
+function repCanal(r,rolDe){
+  if(r.pago_via_tienda) return 'Tienda en línea';
+  const rol=rolDe[String(r.vendedor||'').trim().toUpperCase()]||'';
+  if(rol==='telemarketing') return 'Telemarketing';
+  if(rol==='vendedor') return 'Ventas B2B';
+  return 'Otros';
+}
+function repAgrupa(rows,fn){
+  const m={}; rows.forEach(r=>{ const k=fn(r)||'(sin dato)'; (m[k]=m[k]||{k,n:0,total:0}); m[k].n++; m[k].total+=Number(r.total||0); });
+  return Object.values(m).sort((a,b)=>b.total-a.total);
+}
+
+function repPintar(){
+  const D=_repDatos; const rows=D.rows;
+  const total=rows.reduce((a,r)=>a+Number(r.total||0),0);
+  const n=rows.length, ticket=n?total/n:0;
+  const varPct=D.prevTotal>0?((total-D.prevTotal)/D.prevTotal*100):null;
+  const prevTicket=D.prevN?D.prevTotal/D.prevN:0;
+
+  const porVend=repAgrupa(rows,r=>r.vendedor);
+  const porDepto=repAgrupa(rows,r=>repDepto(r.rubro));
+  const porRubro=repAgrupa(rows,r=>r.rubro);
+  const porCanal=repAgrupa(rows,r=>repCanal(r,D.rolDe));
+
+  // Serie diaria
+  const dias=repFin(D.anio,D.mes), serie=[], etiq=[];
+  const porDia={}; rows.forEach(r=>{ const f=String(r.fecha).slice(0,10); porDia[f]=(porDia[f]||0)+Number(r.total||0); });
+  for(let d=1;d<=dias;d++){ const f=repISO(D.anio,D.mes,d); etiq.push(String(d)); serie.push(porDia[f]||0); }
+  let mejorD=0,mejorV=0; serie.forEach((v,i)=>{ if(v>mejorV){mejorV=v;mejorD=i+1;} });
+  const diasConVenta=serie.filter(v=>v>0).length;
+
+  // Campañas (solo cursos, como lo definió Dirección)
+  const camps=REP_CAMPANAS.filter(c=>c.desde<=D.d2&&c.hasta>=D.d1);
+  const cursos=rows.filter(r=>REP_RUBROS_CURSO.includes(String(r.rubro||'').toUpperCase()));
+  const enCamp=f=>camps.find(c=>f>=c.desde&&f<=c.hasta);
+  const campRes=camps.map(c=>{
+    const rs=cursos.filter(r=>{const f=String(r.fecha).slice(0,10);return f>=c.desde&&f<=c.hasta;});
+    const t=rs.reduce((a,r)=>a+Number(r.total||0),0);
+    const ds=new Set(rs.map(r=>String(r.fecha).slice(0,10))).size;
+    return {nombre:c.nombre,desde:c.desde,hasta:c.hasta,n:rs.length,total:t,dias:ds,prom:ds?t/ds:0};
+  });
+  const base=cursos.filter(r=>!enCamp(String(r.fecha).slice(0,10)));
+  const baseT=base.reduce((a,r)=>a+Number(r.total||0),0);
+  const baseD=new Set(base.map(r=>String(r.fecha).slice(0,10))).size;
+  const baseProm=baseD?baseT/baseD:0;
+  const cursosT=cursos.reduce((a,r)=>a+Number(r.total||0),0);
+
+  const pct=v=>total>0?(v/total*100):0;
+  const kpi=(l,v,sub,color)=>`<div style="flex:1;min-width:160px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
+    <div style="font-size:11px;color:var(--text3);font-weight:600;">${l}</div>
+    <div style="font-size:20px;font-weight:700;color:${color||'var(--navy)'};margin-top:2px;">${v}</div>
+    ${sub?`<div style="font-size:10.5px;color:var(--text3);margin-top:2px;">${sub}</div>`:''}</div>`;
+  const flecha=varPct==null?'':(varPct>=0?'▲':'▼');
+  const colorVar=varPct==null?'var(--navy)':(varPct>=0?'#2E7D32':'#c0392b');
+
+  const tabla=(titulo,arr,extra)=>`<div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
+    <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:8px;">${titulo}</div>
+    <table style="width:100%;border-collapse:collapse;font-size:12px;">
+      <thead><tr><th style="text-align:left;padding:4px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border);">Concepto</th><th style="text-align:right;padding:4px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border);">Facturas</th><th style="text-align:right;padding:4px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border);">Total</th><th style="text-align:right;padding:4px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border);">%</th>${extra?`<th style="text-align:right;padding:4px 6px;color:var(--text2);font-size:11px;border-bottom:1px solid var(--border);">Ticket prom.</th>`:''}</tr></thead>
+      <tbody>${arr.map((x,i)=>`<tr style="border-bottom:1px solid #eef1f3;"><td style="padding:5px 6px;"><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${REP_COLORES[i%REP_COLORES.length]};margin-right:6px;"></span>${solEsc(x.k)}</td><td style="padding:5px 6px;text-align:right;">${x.n}</td><td style="padding:5px 6px;text-align:right;font-weight:600;">${fmt(x.total)}</td><td style="padding:5px 6px;text-align:right;color:var(--text3);">${pct(x.total).toFixed(1)}%</td>${extra?`<td style="padding:5px 6px;text-align:right;color:var(--text3);">${fmt(x.n?x.total/x.n:0)}</td>`:''}</tr>`).join('')}</tbody>
+    </table></div>`;
+
+  const opciones=[];
+  for(let i=0;i<14;i++){ let a=currentYear,m=currentMonth-i; while(m<1){m+=12;a--;} opciones.push({a,m}); }
+
+  finCont().innerHTML=`
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+    <div style="font-size:14px;font-weight:700;color:var(--navy);">📊 Reporte mensual de ventas</div>
+    <select onchange="repSelMes(this.value)" style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px;">
+      ${opciones.map(o=>`<option value="${o.a}-${o.m}" ${o.a===D.anio&&o.m===D.mes?'selected':''}>${REP_MESES[o.m]} ${o.a}</option>`).join('')}
+    </select>
+    <span style="font-size:11px;color:var(--text3);">Fuente: ingresos facturados (Finanzas)</span>
+  </div>
+
+  <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+    ${kpi('Facturado en el mes',fmt(total),`${n} facturas · ${diasConVenta} días con venta`)}
+    ${kpi('Vs. mes anterior',varPct==null?'—':`${flecha} ${Math.abs(varPct).toFixed(1)}%`,`${REP_MESES[D.pm]}: ${fmt(D.prevTotal)}`,colorVar)}
+    ${kpi('Ticket promedio',fmt(ticket),prevTicket?`mes anterior: ${fmt(prevTicket)}`:'')}
+    ${kpi('Mejor día',mejorD?`${mejorD} de ${REP_MESES[D.mes]}`:'—',mejorD?fmt(mejorV):'')}
+  </div>
+
+  <div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px;">
+    <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:6px;">Venta por día</div>
+    <div style="height:220px;"><canvas id="repChartDia"></canvas></div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px;margin-bottom:14px;">
+    <div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
+      <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:6px;">Por vendedor</div>
+      <div style="height:200px;"><canvas id="repChartVend"></canvas></div></div>
+    <div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
+      <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:6px;">Por línea de negocio</div>
+      <div style="height:200px;"><canvas id="repChartDepto"></canvas></div></div>
+    <div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
+      <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:6px;">Por canal / equipo</div>
+      <div style="height:200px;"><canvas id="repChartCanal"></canvas></div></div>
+    <div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
+      <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:6px;">Por rubro</div>
+      <div style="height:200px;"><canvas id="repChartRubro"></canvas></div></div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px;margin-bottom:14px;">
+    ${tabla('Vendedores',porVend,true)}
+    ${tabla('Líneas de negocio',porDepto,false)}
+    ${tabla('Canales',porCanal,false)}
+    ${tabla('Rubros',porRubro,false)}
+  </div>
+
+  <div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px;">
+    <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:3px;">🎯 Campañas del mes — cursos (24/7 y en vivo)</div>
+    <div style="font-size:10.5px;color:var(--text3);margin-bottom:8px;">Se compara el promedio por día con venta contra los días del mes sin campaña, para ver si la campaña realmente movió la aguja.</div>
+    ${camps.length?`<table style="width:100%;border-collapse:collapse;font-size:12px;">
+      <thead><tr><th style="text-align:left;padding:4px 6px;font-size:11px;color:var(--text2);border-bottom:1px solid var(--border);">Campaña</th><th style="text-align:left;padding:4px 6px;font-size:11px;color:var(--text2);border-bottom:1px solid var(--border);">Fechas</th><th style="text-align:right;padding:4px 6px;font-size:11px;color:var(--text2);border-bottom:1px solid var(--border);">Ventas</th><th style="text-align:right;padding:4px 6px;font-size:11px;color:var(--text2);border-bottom:1px solid var(--border);">Total</th><th style="text-align:right;padding:4px 6px;font-size:11px;color:var(--text2);border-bottom:1px solid var(--border);">Prom./día</th><th style="text-align:right;padding:4px 6px;font-size:11px;color:var(--text2);border-bottom:1px solid var(--border);">vs. día normal</th></tr></thead>
+      <tbody>${campRes.map(c=>{const lift=baseProm>0?((c.prom-baseProm)/baseProm*100):null;const col=lift==null?'var(--text3)':(lift>=0?'#2E7D32':'#c0392b');
+        return `<tr style="border-bottom:1px solid #eef1f3;"><td style="padding:5px 6px;font-weight:600;">${solEsc(c.nombre)}</td><td style="padding:5px 6px;color:var(--text3);">${solFecha(c.desde)} a ${solFecha(c.hasta)}</td><td style="padding:5px 6px;text-align:right;">${c.n}</td><td style="padding:5px 6px;text-align:right;font-weight:600;">${fmt(c.total)}</td><td style="padding:5px 6px;text-align:right;">${fmt(c.prom)}</td><td style="padding:5px 6px;text-align:right;font-weight:700;color:${col};">${lift==null?'—':(lift>=0?'+':'')+lift.toFixed(0)+'%'}</td></tr>`;}).join('')}
+      <tr style="background:#f8fafb;"><td style="padding:5px 6px;font-weight:600;">Días sin campaña</td><td style="padding:5px 6px;color:var(--text3);">resto del mes</td><td style="padding:5px 6px;text-align:right;">${base.length}</td><td style="padding:5px 6px;text-align:right;font-weight:600;">${fmt(baseT)}</td><td style="padding:5px 6px;text-align:right;">${fmt(baseProm)}</td><td style="padding:5px 6px;text-align:right;color:var(--text3);">referencia</td></tr>
+      </tbody></table>
+      <div style="font-size:11px;color:var(--text3);margin-top:7px;">Total de cursos en el mes: <b>${fmt(cursosT)}</b> (${pct(cursosT).toFixed(1)}% de la facturación).</div>`
+    :'<div style="font-size:12px;color:var(--text3);">No hay campañas registradas para este mes. Se agregan en <code>REP_CAMPANAS</code>.</div>'}
+  </div>
+
+  <div id="repLecturas"></div>`;
+
+  // ── Gráficas ──
+  const money=v=>'$'+Number(v||0).toLocaleString('es-MX',{maximumFractionDigits:0});
+  const ejeMoney={ticks:{callback:v=>money(v),font:{size:10}},grid:{color:'#eef1f3'}};
+  const colFondo=(camps,etiq)=>etiq.map((d,i)=>{
+    const f=repISO(D.anio,D.mes,i+1);
+    const c=camps.find(c=>f>=c.desde&&f<=c.hasta);
+    if(!c) return '#00A99D';
+    return c.nombre==='Black Friday'?'#0D2240':'#F5A623';
+  });
+  const cDia=document.getElementById('repChartDia');
+  if(cDia) _repCharts.push(new Chart(cDia,{type:'bar',data:{labels:etiq,datasets:[{label:'Facturado',data:serie,backgroundColor:colFondo(camps,etiq),borderRadius:3}]},
+    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>money(c.raw)}}},scales:{y:ejeMoney,x:{grid:{display:false},ticks:{font:{size:9}}}}}}));
+  const barra=(id,arr)=>{const el=document.getElementById(id); if(!el) return;
+    _repCharts.push(new Chart(el,{type:'bar',data:{labels:arr.map(x=>x.k),datasets:[{data:arr.map(x=>x.total),backgroundColor:arr.map((x,i)=>REP_COLORES[i%REP_COLORES.length]),borderRadius:3}]},
+      options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>money(c.raw)}}},scales:{x:ejeMoney,y:{grid:{display:false},ticks:{font:{size:10}}}}}}));};
+  const dona=(id,arr)=>{const el=document.getElementById(id); if(!el) return;
+    _repCharts.push(new Chart(el,{type:'doughnut',data:{labels:arr.map(x=>x.k),datasets:[{data:arr.map(x=>x.total),backgroundColor:arr.map((x,i)=>REP_COLORES[i%REP_COLORES.length])}]},
+      options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'right',labels:{font:{size:10},boxWidth:11}},tooltip:{callbacks:{label:c=>c.label+': '+money(c.raw)}}}}}));};
+  barra('repChartVend',porVend);
+  dona('repChartDepto',porDepto);
+  dona('repChartCanal',porCanal);
+  barra('repChartRubro',porRubro.slice(0,8));
+
+  repLecturas({total,n,ticket,varPct,prevTicket,porVend,porDepto,porRubro,porCanal,mejorD,mejorV,diasConVenta,dias,campRes,baseProm,cursosT,pct});
+}
+
+// Lecturas del mes: lo que Dirección necesita concluir sin tener que interpretar tablas.
+function repLecturas(x){
+  const box=document.getElementById('repLecturas'); if(!box) return;
+  const D=_repDatos;
+  const bien=[], mal=[], mejorar=[];
+  const money=v=>fmt(v||0);
+  const top=x.porVend[0], topR=x.porRubro[0], topD=x.porDepto[0];
+  const pctV=v=>x.total>0?(v/x.total*100):0;
+
+  // ── Crecimiento del mes
+  if(x.varPct!=null){
+    if(x.varPct>=10) bien.push(`La facturación creció <b>${x.varPct.toFixed(1)}%</b> contra ${REP_MESES[D.pm]} (${money(x.total)} vs ${money(D.prevTotal)}). El mes cerró al alza.`);
+    else if(x.varPct<=-10) mal.push(`La facturación cayó <b>${Math.abs(x.varPct).toFixed(1)}%</b> contra ${REP_MESES[D.pm]} (${money(x.total)} vs ${money(D.prevTotal)}). Vale la pena revisar qué dejó de venderse.`);
+    else bien.push(`La facturación quedó estable contra ${REP_MESES[D.pm]} (${x.varPct>=0?'+':''}${x.varPct.toFixed(1)}%).`);
+  }
+  // ── Volumen vs ticket: de dónde vino el crecimiento
+  if(D.prevN>0&&x.prevTicket>0){
+    const varN=(x.n-D.prevN)/D.prevN*100, varT=(x.ticket-x.prevTicket)/x.prevTicket*100;
+    if(varN>15&&varT<-10) mejorar.push(`Se vendió <b>más veces</b> (${x.n} facturas, ${varN>=0?'+':''}${varN.toFixed(0)}%) pero con <b>ticket más bajo</b> (${money(x.ticket)}, ${varT.toFixed(0)}%). El crecimiento vino de volumen, no de valor: conviene empujar venta cruzada para subir el ticket.`);
+    else if(varT>15) bien.push(`El ticket promedio subió a <b>${money(x.ticket)}</b> (${varT>=0?'+':''}${varT.toFixed(0)}% contra ${REP_MESES[D.pm]}): se están cerrando ventas de mayor valor.`);
+  }
+  // ── Concentración por rubro (riesgo de dependencia)
+  if(topR&&pctV(topR.total)>=40) mejorar.push(`<b>${solEsc(topR.k)}</b> concentra el <b>${pctV(topR.total).toFixed(0)}%</b> de la facturación (${money(topR.total)}). Es la fortaleza del negocio, pero también su punto frágil: si ese rubro tropieza, el mes se cae. Conviene crecer una segunda línea.`);
+  // ── Concentración por vendedor
+  if(top&&pctV(top.total)>=50) mejorar.push(`<b>${solEsc(top.k)}</b> hizo el <b>${pctV(top.total).toFixed(0)}%</b> de la venta (${money(top.total)}). La operación depende mucho de una sola persona; hay que nivelar al resto del equipo.`);
+  else if(top) bien.push(`<b>${solEsc(top.k)}</b> lideró el mes con ${money(top.total)} (${pctV(top.total).toFixed(0)}% del total).`);
+  // ── Vendedor rezagado
+  if(x.porVend.length>1){
+    const ult=x.porVend[x.porVend.length-1];
+    if(pctV(ult.total)<10) mal.push(`<b>${solEsc(ult.k)}</b> cerró con ${money(ult.total)} (${pctV(ult.total).toFixed(0)}% del total) en ${ult.n} facturas. Revisar si es tema de cartera asignada, de producto o de acompañamiento.`);
+  }
+  // ── Días sin venta
+  const sinVenta=x.dias-x.diasConVenta;
+  if(sinVenta>=8) mejorar.push(`Hubo <b>${sinVenta} días del mes sin una sola factura</b> (de ${x.dias}). Aun descontando fines de semana, hay huecos: una cadencia de seguimiento diaria los reduciría.`);
+  if(x.mejorD) bien.push(`El mejor día fue el <b>${x.mejorD} de ${REP_MESES[D.mes]}</b> con ${money(x.mejorV)} — vale la pena ver qué se hizo ese día y repetirlo.`);
+
+  // ── Campañas
+  x.campRes.forEach(c=>{
+    const lift=x.baseProm>0?((c.prom-x.baseProm)/x.baseProm*100):null;
+    if(lift==null) return;
+    if(lift>=20) bien.push(`<b>${solEsc(c.nombre)}</b> sí funcionó en cursos: ${money(c.total)} en ${c.n} ventas, con un promedio de ${money(c.prom)} por día contra ${money(x.baseProm)} de un día normal (<b>+${lift.toFixed(0)}%</b>).`);
+    else if(lift<=-5) mal.push(`<b>${solEsc(c.nombre)}</b> no levantó la venta de cursos: promedió ${money(c.prom)} por día contra ${money(x.baseProm)} de un día sin campaña (<b>${lift.toFixed(0)}%</b>). Se invirtió esfuerzo sin retorno medible.`);
+    else mejorar.push(`<b>${solEsc(c.nombre)}</b> quedó plana en cursos (${money(c.prom)}/día vs ${money(x.baseProm)} normal, ${lift>=0?'+':''}${lift.toFixed(0)}%). Ni sumó ni restó: o la oferta no era lo bastante atractiva, o no se comunicó lo suficiente.`);
+  });
+  // ── Comparación entre campañas
+  if(x.campRes.length>=2){
+    const ord=[...x.campRes].sort((a,b)=>b.prom-a.prom);
+    if(ord[0].prom>ord[1].prom*1.2) mejorar.push(`Entre campañas, <b>${solEsc(ord[0].nombre)}</b> rindió bastante más por día que <b>${solEsc(ord[1].nombre)}</b> (${money(ord[0].prom)} vs ${money(ord[1].prom)}). Para el año que viene conviene cargar el esfuerzo donde sí responde el cliente.`);
+  }
+  // ── Peso de cursos
+  if(x.cursosT>0&&x.pct(x.cursosT)<15) mejorar.push(`Los cursos (24/7 y en vivo) fueron solo el <b>${x.pct(x.cursosT).toFixed(1)}%</b> de la facturación (${money(x.cursosT)}) aunque concentran la mayor parte del esfuerzo de marketing. Hay que decidir: o se escala el canal, o se reequilibra la inversión.`);
+
+  // ── Recomendaciones para el mes que entra
+  const prox=D.mes===12?1:D.mes+1;
+  const acciones=[];
+  if(topR&&pctV(topR.total)>=40) acciones.push(`Fijar una meta específica para la segunda línea de negocio (hoy <b>${solEsc(x.porDepto[1]?x.porDepto[1].k:'—')}</b>), para no depender tanto de ${solEsc(topR.k)}.`);
+  if(top&&pctV(top.total)>=50) acciones.push(`Repartir cartera o acompañar en campo al vendedor de menor cierre: la meta es que nadie quede por debajo del 25% del total.`);
+  const buena=x.campRes.filter(c=>x.baseProm>0&&((c.prom-x.baseProm)/x.baseProm*100)>=20);
+  const mala=x.campRes.filter(c=>x.baseProm>0&&((c.prom-x.baseProm)/x.baseProm*100)<=-5);
+  if(buena.length) acciones.push(`Repetir el formato de <b>${buena.map(c=>solEsc(c.nombre)).join(' y ')}</b> en la campaña de ${REP_MESES[prox]} (fue la que sí movió cursos).`);
+  if(mala.length) acciones.push(`No repetir tal cual <b>${mala.map(c=>solEsc(c.nombre)).join(' y ')}</b>: o se cambia la oferta, o se cambia el canal de difusión.`);
+  if(sinVenta>=8) acciones.push(`Poner una meta de actividad diaria (llamadas/seguimientos) para cerrar los ${sinVenta} días en blanco.`);
+  if(x.ticket>0) acciones.push(`Meta sugerida para ${REP_MESES[prox]}: <b>${money(x.total*1.1)}</b> (+10% sobre ${REP_MESES[D.mes]}), equivalente a ${Math.ceil(x.total*1.1/x.ticket)} facturas al ticket actual.`);
+  acciones.push(`Diciembre es mes de cierre fiscal y aguinaldos: conviene anticipar renovaciones de pólizas y empujar lo que el cliente necesita antes del 31.`);
+
+  const lista=(arr,color,icono,titulo)=>arr.length?`<div style="background:#fff;border:1px solid var(--border);border-left:4px solid ${color};border-radius:10px;padding:12px 14px;margin-bottom:10px;">
+    <div style="font-size:12px;font-weight:700;color:${color};margin-bottom:6px;">${icono} ${titulo}</div>
+    ${arr.map(t=>`<div style="font-size:12px;color:var(--text);line-height:1.55;margin-bottom:5px;">• ${t}</div>`).join('')}</div>`:'';
+
+  box.innerHTML=`<div style="font-size:13px;font-weight:700;color:var(--navy);margin:4px 0 8px;">🧭 Lecturas del mes</div>
+    ${lista(bien,'#2E7D32','✅','Qué salió bien')}
+    ${lista(mal,'#c0392b','⚠️','Qué no salió bien')}
+    ${lista(mejorar,'#B45309','🔧','Qué conviene mejorar')}
+    ${lista(acciones,'#1B4D6E','🎯','Qué hacer en '+REP_MESES[prox])}
+    <div style="font-size:10.5px;color:var(--text3);margin-top:2px;">Las lecturas se calculan solas con los datos del mes; son un punto de partida para la junta, no un veredicto.</div>`;
+}
+
 const FIN_TABS=[
   {id:'nomina',    label:'👥 Nómina'},
   {id:'admin',     label:'📋 Administración'},
@@ -31093,6 +31379,7 @@ const FIN_TABS=[
   {id:'timbres',label:'🎟 Timbres'},
   {id:'licencias',label:'🔑 Licencias prepago'},
   {id:'catalogo',label:'📦 Catálogo'},
+  {id:'reporte',label:'📊 Reporte mensual'},
 ];
 
 function renderFinanzas(){
@@ -31137,6 +31424,7 @@ function dispatchFinTab(id){
   else if(id==='timbres') renderFinTimbres();
   else if(id==='licencias') renderFinLicencias();
   else if(id==='catalogo') renderFinCatalogo();
+  else if(id==='reporte') renderFinReporteMensual();
 }
 
 // ─── SHARED HELPERS ──────────────────────────────────────────────────────────
