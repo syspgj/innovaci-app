@@ -1510,26 +1510,36 @@ function abrirRegistrarEvento(beneficioId, membresiaId, nombreSocio, emailSocio,
 
 // Jp, 2026-12-01: antes, registrar a un socio obligaba a salirse a Academia,
 // inscribirlo a mano, elegir el nivel de acceso a mano y volver a vincular.
-// Cuatro pasos para algo que el sistema ya sabe hacer solo: la solicitud trae
-// el generacion_id y la membresía trae el plan, y el plan ES el nivel —
-// Socio → esencial, Socio Pro → plus (si es en vivo y es Pro, el laboratorio
-// aplica, por eso va plus). Esto lo deja en un botón.
-const NIVEL_POR_PLAN={socio:'esencial',socio_pro:'plus'};
+// Cuatro pasos para algo que el sistema ya sabe solo. Esto lo deja en un botón.
+//
+// El nivel NO sale del plan: sale de si el socio pidió laboratorio. El plan es
+// el TECHO (un Socio nunca puede tener plus), pero 'plus' ES el laboratorio
+// —prácticas y acreditación— y el socio tiene uno solo a la vez. Si se le
+// pusiera plus por el puro hecho de ser Pro, se le gastaría su laboratorio
+// cada vez que se registra a un taller, sin haberlo pedido.
+function nivelDeSocio(plan, quiereLab){
+  return (plan==='socio_pro' && quiereLab) ? 'plus' : 'esencial';
+}
 async function pintarUnClicEvento(beneficioId){
   const wrap=document.getElementById('evtUnClic'); if(!wrap) return;
   const {data:b}=await sb.from('circulo_beneficios_uso')
-    .select('id,generacion_id,detalle,circulo_membresias(nombre,email,telefono,plan,cliente_cartera_id,academia_participante_id)')
+    .select('id,generacion_id,detalle,quiere_laboratorio,circulo_membresias(nombre,email,telefono,plan,cliente_cartera_id,academia_participante_id)')
     .eq('id',beneficioId).maybeSingle();
   if(!b||!b.generacion_id){
     wrap.innerHTML='<div class="sub">Esta solicitud es anterior al cambio y no trae guardado el curso, así que hay que vincularla a mano abajo.</div>';
     return;
   }
   const m=b.circulo_membresias||{};
-  const nivel=NIVEL_POR_PLAN[m.plan]||'esencial';
+  const nivel=nivelDeSocio(m.plan, b.quiere_laboratorio);
   const {data:g}=await sb.from('academia_generaciones').select('clave,academia_cursos(nombre)').eq('id',b.generacion_id).maybeSingle();
   wrap.innerHTML=`<div style="background:#f8f9fa;border:1px solid var(--border);border-radius:10px;padding:12px 14px">
     <div style="font-size:12.5px;color:var(--navy);font-weight:700;margin-bottom:4px">${g?.academia_cursos?.nombre||'Curso'} <span style="font-weight:400;color:var(--text3)">(${g?.clave||''})</span></div>
-    <div style="font-size:11.5px;color:var(--text3);line-height:1.6">Se inscribe a <b>${m.nombre||'—'}</b> (${m.email||'sin correo'}) con acceso <b>${nivel}</b>, que es el que le toca por ser <b>${m.plan==='socio_pro'?'Socio Pro':'Socio'}</b>.${eventoQuiereLabActual?' Se le habilita también el Laboratorio Virtual.':''}</div>
+    <div style="font-size:11.5px;color:var(--text3);line-height:1.6">Se inscribe a <b>${m.nombre||'—'}</b> (${m.email||'sin correo'}) con acceso <b>${nivel}</b>.
+      ${nivel==='plus'
+        ? 'Va <b>plus</b> porque es Socio Pro y pidió el Laboratorio Virtual para este curso — se le habilita aquí y queda ocupado su único acceso de laboratorio.'
+        : (m.plan==='socio_pro'
+            ? 'Va <b>esencial</b>: es Socio Pro pero <b>no</b> pidió laboratorio para este curso, así que su acceso de laboratorio queda libre para otro.'
+            : 'Es <b>Socio</b>, y el plan Socio no incluye Laboratorio Virtual.')}</div>
     <button class="btn small" style="margin-top:10px" onclick="inscribirYRegistrar('${beneficioId}')">Inscribir en Academia y registrar</button>
   </div>`;
 }
@@ -1539,11 +1549,11 @@ async function inscribirYRegistrar(beneficioId){
   const fallar=(msg)=>{ if(btn){btn.disabled=false;btn.textContent='Reintentar';} document.getElementById('modalMsg').innerHTML=`<div class="msg err">${msg}</div>`; };
   try{
     const {data:b}=await sb.from('circulo_beneficios_uso')
-      .select('id,generacion_id,circulo_membresias(nombre,email,telefono,plan,cliente_cartera_id)')
+      .select('id,generacion_id,quiere_laboratorio,circulo_membresias(nombre,email,telefono,plan,cliente_cartera_id)')
       .eq('id',beneficioId).maybeSingle();
     if(!b||!b.generacion_id) return fallar('Esta solicitud no trae el curso guardado.');
     const m=b.circulo_membresias||{};
-    const nivel=NIVEL_POR_PLAN[m.plan]||'esencial';
+    const nivel=nivelDeSocio(m.plan, b.quiere_laboratorio);
 
     const {data:pid,error:ep}=await sb.rpc('academia_find_or_create_participante',
       {p_nombre:m.nombre,p_mail:m.email||null,p_telefono:m.telefono||null,p_cliente_id:m.cliente_cartera_id||null});
@@ -1565,7 +1575,7 @@ async function inscribirYRegistrar(beneficioId){
         {p_sistema:auto?'':(sis+ver),p_generacion:gen.clave,p_acceso:letraAcceso(nivel)});
       if(ef) return fallar('No se pudo generar el folio: '+ef.message);
       const fila={participante_id:pid,generacion_id:b.generacion_id,nivel_acceso:nivel,tipo:'entero',folio,
-        origen:'circulo',observaciones:'Registro desde el portal de Círculo — acceso '+nivel+' por plan '+(m.plan||'socio')};
+        origen:'circulo',observaciones:'Registro desde el portal de Círculo — acceso '+nivel+' ('+(m.plan||'socio')+(b.quiere_laboratorio?', pidió Laboratorio Virtual':', sin laboratorio')+')'};
       let {data:ins,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single();
       if(ei&&/origen/.test(ei.message||'')){ delete fila.origen; ({data:ins,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single()); }
       if(ei||!ins) return fallar('No se pudo inscribir: '+(ei?.message||''));
