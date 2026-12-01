@@ -32654,6 +32654,91 @@ function setRubroMultiTodos(lista){
   renderIngresosTabla();
 }
 
+
+// ── Cruce de movimientos del banco sin identificar (Jp, 2026-12-01) ─────────
+// Un movimiento no casa cuando: (a) la factura tiene VARIAS PARTIDAS y en
+// fact_ingresos hay una fila por partida, así que hay que sumar por folio; o
+// (b) un solo depósito pagó DOS facturas. Esto propone ambos casos y el
+// cruce contra el pago que capturó el vendedor en su solicitud.
+function ingMoneda(v){ return fmt(Number(v||0)); }
+async function ingBuscarCoincidencias(id){
+  const r=(window._fiRows||[]).find(x=>x.id===id); if(!r) return;
+  const monto=Number(r.total||0), fRef=r.fecha_pago||r.fecha;
+  solModal('<div style="font-size:13px;color:var(--text3);">Buscando coincidencias…</div>',820);
+  const dSuma=(f,d)=>{const x=new Date(f+'T12:00:00');x.setDate(x.getDate()+d);return x.toLocaleDateString('en-CA');};
+  const desde=fRef?dSuma(fRef,-60):null, hasta=fRef?dSuma(fRef,45):null;
+  let facs=[], sols=[];
+  try{
+    let q=sb.from('fact_ingresos').select('folio,cliente,fecha,fecha_pago,total,conciliado,concepto').not('folio','is',null);
+    if(desde) q=q.gte('fecha_pago',desde).lte('fecha_pago',hasta);
+    const {data}=await q.limit(1500); facs=data||[];
+    const {data:s}=await sb.from('solicitudes_factura')
+      .select('cliente_nombre,concepto,monto_total,pago_monto,pago_fecha,factura_folio,vendedor_nombre')
+      .gte('pago_monto',monto-1).lte('pago_monto',monto+1).limit(20);
+    sols=s||[];
+  }catch(e){}
+  // Agrupa por folio (suma de partidas)
+  const porFolio={};
+  facs.forEach(f=>{ const k=f.folio; (porFolio[k]=porFolio[k]||{folio:k,cliente:f.cliente,fecha:f.fecha,fecha_pago:f.fecha_pago,total:0,partidas:0,conciliado:f.conciliado,conceptos:[]});
+    porFolio[k].total+=Number(f.total||0); porFolio[k].partidas++; if(f.concepto) porFolio[k].conceptos.push(f.concepto); });
+  const folios=Object.values(porFolio);
+  const cerca=(a,b)=>Math.abs(a-b)<1;
+  const exactas=folios.filter(f=>cerca(f.total,monto));
+  // Pares del mismo cliente
+  const pares=[];
+  const porCli={}; folios.forEach(f=>{ const c=(f.cliente||'').trim().toUpperCase(); (porCli[c]=porCli[c]||[]).push(f); });
+  Object.values(porCli).forEach(arr=>{
+    for(let i=0;i<arr.length;i++) for(let j=i+1;j<arr.length;j++)
+      if(cerca(arr[i].total+arr[j].total,monto)) pares.push([arr[i],arr[j]]);
+  });
+
+  const filaF=f=>`<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;border-top:1px solid #eef1f3;padding:6px 0;">
+    <div style="font-size:12px;"><b>${solEsc(f.folio)}</b> · ${solEsc(f.cliente||'')}
+      <div style="font-size:10.5px;color:var(--text3);">${f.partidas} partida${f.partidas>1?'s':''} · factura ${solFecha(f.fecha)} · pago ${f.fecha_pago?solFecha(f.fecha_pago):'—'}${f.conciliado?' · <span style="color:#2E7D32;">ya conciliada</span>':''}</div></div>
+    <div style="white-space:nowrap;font-weight:700;">${ingMoneda(f.total)}</div></div>`;
+
+  let html=`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">🔎 Coincidencias del movimiento</div>
+    <div style="font-size:11.5px;color:var(--text3);margin-bottom:10px;">${solEsc(String(r.cliente||'').slice(0,90))} · <b>${ingMoneda(monto)}</b> · ${fRef?solFecha(fRef):'sin fecha'}</div>`;
+
+  if(exactas.length){
+    html+=`<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:9px 12px;margin-bottom:10px;">
+      <div style="font-size:12px;font-weight:700;color:#166534;margin-bottom:2px;">✅ Factura completa que cuadra exacto (sumando sus partidas)</div>
+      ${exactas.map(f=>filaF(f)+`<div style="text-align:right;margin-top:4px;"><button onclick="ingConciliarCon('${r.id}','${f.folio}')" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">Conciliar y quitar el movimiento</button></div>`).join('')}</div>`;
+  }
+  if(pares.length){
+    html+=`<div style="background:#fff8f0;border:1px solid #f0b37e;border-radius:8px;padding:9px 12px;margin-bottom:10px;">
+      <div style="font-size:12px;font-weight:700;color:#B45309;margin-bottom:2px;">🔗 Dos facturas del mismo cliente que suman el depósito</div>
+      ${pares.slice(0,6).map(p=>filaF(p[0])+filaF(p[1])+`<div style="text-align:right;margin-top:4px;"><button onclick="ingConciliarCon('${r.id}','${p[0].folio}','${p[1].folio}')" style="background:#B45309;color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">Conciliar las dos y quitar el movimiento</button></div>`).join('<div style="height:7px;"></div>')}</div>`;
+  }
+  if(sols.length){
+    html+=`<div style="background:#f3fafa;border:1px solid #b9dede;border-radius:8px;padding:9px 12px;margin-bottom:10px;">
+      <div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:2px;">🧾 Pagos capturados por el vendedor con ese mismo monto</div>
+      ${sols.map(s=>`<div style="border-top:1px solid #e3eeee;padding:5px 0;font-size:12px;">${solEsc(s.cliente_nombre||'')} · <b>${ingMoneda(s.pago_monto)}</b> · ${s.pago_fecha?solFecha(s.pago_fecha):''}${s.factura_folio?` · factura ${solEsc(s.factura_folio)}`:''}<div style="font-size:10.5px;color:var(--text3);">${solEsc(String(s.concepto||'').slice(0,90))} · ${solEsc(s.vendedor_nombre||'')}</div></div>`).join('')}</div>`;
+  }
+  if(!exactas.length&&!pares.length&&!sols.length){
+    html+=`<div style="background:#fef2f2;border:1px solid #f1a1a1;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12px;color:#991b1b;">
+      No encontré ninguna factura (completa ni en pares del mismo cliente) ni pago capturado que cuadre con ${ingMoneda(monto)}. Lo más probable es que sea un <b>ingreso sin facturar</b> o un depósito que no es venta.</div>`;
+  }
+  html+=`<div style="text-align:right;margin-top:6px;"><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:7px 14px;font-size:12px;cursor:pointer;">Cerrar</button></div>`;
+  solModal(html,820);
+}
+// Marca la(s) factura(s) como conciliadas y elimina el movimiento duplicado del banco.
+async function ingConciliarCon(movId,...folios){
+  if(!confirm(`Se van a marcar como conciliadas ${folios.length>1?'las facturas':'la factura'} ${folios.join(' y ')} y se eliminará el movimiento del banco (su importe ya está contado en la factura).\n\n¿Continuar?`)) return;
+  try{
+    const {error:e1}=await sb.from('fact_ingresos').update({cobrado:true,conciliado:true}).in('folio',folios);
+    if(e1) throw e1;
+    const {error:e2}=await sb.from('fact_ingresos').delete().eq('id',movId);
+    if(e2) throw e2;
+    solCerrarModal();
+    uiToast('✓ Conciliado con '+folios.join(' y ')+'; movimiento eliminado');
+    // Quita la fila de la memoria y marca las facturas en pantalla, para no recargar todo.
+    window._fiRows=(window._fiRows||[]).filter(x=>x.id!==movId);
+    (window._fiRows||[]).forEach(x=>{ if(folios.includes(x.folio)){ x.conciliado=true; x.cobrado=true; } });
+    renderIngresosTabla();
+  }catch(e){ alert('No se pudo completar: '+(e.message||e)); }
+}
+
 function renderIngresosTabla(){
   const ac=adminCont();if(!ac)return;
   const fi=window._fiRows||[];
@@ -32804,6 +32889,7 @@ function renderIngresosTabla(){
               ${r.xml_path?`<button onclick="verXMLGuardado('${r.xml_path}')" title="Ver/descargar XML" style="background:none;border:1px solid var(--border);color:var(--text3);border-radius:4px;padding:2px 5px;font-size:10px;cursor:pointer;">📄</button>
               <button onclick="generarPDFDesdeStorage('${r.xml_path}')" title="Armar el PDF a partir del XML" style="background:none;border:1px solid var(--border);color:var(--text3);border-radius:4px;padding:2px 5px;font-size:10px;cursor:pointer;">🖨️</button>`:''}
               ${r.pdf_path?`<button onclick="verPdfFacturaGuardado('${r.pdf_path}')" title="PDF de la factura (el de Aspel)" style="background:none;border:1px solid #1D5FA8;color:#1D5FA8;border-radius:4px;padding:2px 5px;font-size:10px;cursor:pointer;">📕</button>`:''}
+              ${!r.folio?`<button onclick="ingBuscarCoincidencias('${r.id}')" title="Buscar con qué factura casa este movimiento" style="background:none;border:1px solid var(--teal);color:var(--teal);border-radius:5px;padding:2px 6px;font-size:10px;cursor:pointer;font-family:'Inter',sans-serif;font-weight:700;">🔎</button>`:''}
               <button onclick="eliminarFactIngreso('${r.id}')" style="background:none;border:1px solid rgba(232,64,64,0.3);color:var(--red);border-radius:5px;padding:2px 6px;font-size:10px;cursor:pointer;font-family:'Inter',sans-serif;">✕</button>
             </div>
           </td>
