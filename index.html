@@ -37709,9 +37709,11 @@ async function renderSolFacturaVendedor(){
       ${solFld('RFC del cliente',`<input id="sfRfc" style="${SOL_INPUT_STYLE}text-transform:uppercase;">`)}
       ${solFld('Total a facturar (con IVA)',`<input id="sfTotal" type="number" step="0.01" placeholder="0.00" style="${SOL_INPUT_STYLE}">`)}
     </div>
+    <div id="sfProductoEditBlock">
     ${solFld('Tipo de servicio',`<select id="sfTipoServ" onchange="solTipoServCambio()" style="${SOL_INPUT_STYLE}"><option value="">— Elige el tipo —</option>${TIPOS_SERVICIO.map(t=>`<option value="${solEsc(t)}">${solEsc(t)}</option>`).join('')}</select>`,'Elige primero el tipo, igual que en Negocios. Si es Curso o Diplomado en Vivo o 24/7, te pediré los datos del alumno y no podrás enviar sin ellos.')}
     ${solFld('Concepto / curso o servicio',`<input id="sfConcepto" list="sfConceptoLista" placeholder="Elige del catálogo o escribe" style="${SOL_INPUT_STYLE}" onfocus="solCargarCatalogoConcepto()"><datalist id="sfConceptoLista"></datalist><select id="sfConceptoSel" onchange="solConceptoSelCambio()" style="${SOL_INPUT_STYLE}display:none;"></select>`,'Empieza a escribir para ver el catálogo del tipo elegido (en vivo: solo los que tienen generación vigente). En Licenciamiento Aspel y Timbres solo se elige del catálogo.')}
     <div style="margin:-6px 0 10px;"><button type="button" onclick="solLicenciaPicker()" style="background:#0D2240;color:#fff;border:none;border-radius:6px;padding:6px 12px;font-size:11px;font-weight:700;cursor:pointer;">🧩 Armar licencia Aspel</button> <span style="font-size:10.5px;color:var(--text3);">SAE · COI · Banco · PROD — precio 2026 y tope de descuento vigente</span></div>
+    </div>
     ${solFld('Liga de la oportunidad en el CRM',`<input id="sfCrm" placeholder="http://crminn.dynns.com/..." style="${SOL_INPUT_STYLE}">`)}
     <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;margin-bottom:10px;padding:9px 12px;background:#fffbea;border:1px solid #f3dc8a;border-radius:8px;cursor:pointer;"><input type="checkbox" id="sfPublicoGral" onchange="solPublicoGralCambio()" style="margin-top:2px;"><span><b>El cliente no requiere factura → facturar a Violeta</b><br><span style="color:var(--text3);">Se usan los datos fiscales de Violeta (Tania Violeta Olague Sánchez). El comprador real sigue siendo el cliente que elegiste. Administración lo ve marcado.</span></span></label>
     <div id="sfBloquePago" style="background:#f8fafb;border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:10px;">
@@ -38411,12 +38413,26 @@ function solCandadosNegocio(n){
       parts.map((p,i)=>`<div style="display:flex;justify-content:space-between;gap:10px;font-size:12px;padding:3px 0;border-top:1px solid #e3eeee;"><span><b>Partida ${i+1}</b> · ${solEsc(p.producto||'')}${p.tipo?` <span style="color:var(--text3);">(${solEsc(p.tipo)})</span>`:''}</span><span style="white-space:nowrap;">${p.subtotal!=null?fmt(p.subtotal):''}</span></div>`).join('')+
       `<div style="display:flex;justify-content:space-between;gap:10px;font-size:12px;font-weight:700;padding:5px 0 1px;border-top:2px solid #cfe0e0;margin-top:3px;"><span>Total a facturar (con IVA)</span><span>${fmt(n.monto_total)}</span></div>`;
   }
-  // Núm. de pedido Shopify: inhabilitado cuando NO viene de la tienda
+  // Tipo de servicio + Concepto: ya salen en el panel de arriba; aquí se OCULTAN los
+  // controles editables (Jp, 2026-12-01: "¿para qué sigue viniendo abajo el concepto?").
+  const editBlock=document.getElementById('sfProductoEditBlock');
+  if(editBlock) editBlock.style.display='none';
+  // El concepto (texto) se re-asegura para el envío: el select de catálogo lo vaciaba cuando
+  // eran 2 partidas unidas (no es un solo ítem del catálogo) → causaba "Falta el concepto".
+  const cc=document.getElementById('sfConcepto');
+  if(cc){ const conc=parts.map(p=>p.producto).filter(Boolean).join(' + '); if(conc) cc.value=conc; }
+  // Total a facturar: viene de Negocios, solo lectura.
+  const tot=document.getElementById('sfTotal');
+  if(tot){ tot.readOnly=true; tot.style.background='#f2f5f5'; tot.title='Viene de Negocios; se corrige en Negocios.'; }
+  // Núm. de pedido Shopify: inhabilitado cuando NO viene de la tienda.
   const sp=document.getElementById('sfShopPedido');
   if(sp && !window._sfShop){ sp.value=''; sp.disabled=true; sp.readOnly=false; sp.style.background='#eef0f0'; sp.placeholder='Solo pedidos de la tienda'; }
-  if(userProfile?.rol==='director') return; // Dirección puede corregir todo
-  const bl=(id)=>{const e=document.getElementById(id);if(!e)return;if(e.tagName==='SELECT')e.disabled=true;else e.readOnly=true;e.style.background='#f2f5f5';e.title='Viene de Negocios; solo Dirección puede cambiarlo.';};
-  ['sfTipoServ','sfConcepto','sfTotal'].forEach(bl);
+}
+function solDesligarNegocio(){
+  window._sfPipe=null;
+  ['sfPipeBox','sfNegocioResumen'].forEach(id=>{const e=document.getElementById(id);if(e)e.style.display='none';});
+  const eb=document.getElementById('sfProductoEditBlock'); if(eb) eb.style.display='';
+  const tot=document.getElementById('sfTotal'); if(tot){ tot.readOnly=false; tot.style.background=''; }
 }
 function solAplicarNegociacion(n){
   window._sfPipe=n;
@@ -38439,7 +38455,7 @@ function solAplicarNegociacion(n){
   const pid=n.oportunidades_crm?.crm_potentialid;
   if(pid) set('sfCrm',`${CRM_BASE_URL_FE}/index.php?module=Potentials&view=Detail&record=${String(pid).split('x').pop()}&app=SALES`);
   const box=document.getElementById('sfPipeBox');
-  if(box){box.style.display='block';box.innerHTML=`<div style="font-size:12px;background:#eef6f6;border:1px solid #b9dede;border-radius:8px;padding:8px 12px;">📊 Ligada a la negociación de Proyección: <b>${solEsc(n.producto||'')}</b> · ${fmt(n.monto_total)} · ${solEsc(n.estatus||'')}${n.oportunidades_crm?.crm_folio?` · CRM ${solEsc(n.oportunidades_crm.crm_folio)}`:' · <span style="color:#B45309;">sin oportunidad en el CRM (no se dejará comentario allá)</span>'} <span onclick="window._sfPipe=null;document.getElementById('sfPipeBox').style.display='none';" style="cursor:pointer;text-decoration:underline;color:var(--text3);margin-left:6px;">desligar</span></div>`;}
+  if(box){box.style.display='block';box.innerHTML=`<div style="font-size:12px;background:#eef6f6;border:1px solid #b9dede;border-radius:8px;padding:8px 12px;">📊 Ligada a la negociación de Proyección: <b>${solEsc(n.producto||'')}</b> · ${fmt(n.monto_total)} · ${solEsc(n.estatus||'')}${n.oportunidades_crm?.crm_folio?` · CRM ${solEsc(n.oportunidades_crm.crm_folio)}`:' · <span style="color:#B45309;">sin oportunidad en el CRM (no se dejará comentario allá)</span>'} <span onclick="solDesligarNegocio()" style="cursor:pointer;text-decoration:underline;color:var(--text3);margin-left:6px;">desligar</span></div>`;}
   solCandadosNegocio(n);
 }
 function solPublicoGralCambio(){
