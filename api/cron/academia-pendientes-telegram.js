@@ -1,0 +1,114 @@
+// api/cron/academia-pendientes-telegram.js
+//
+// Resumen diario a Telegram (canal "Capacitación INN") con TODOS los pendientes
+// de Capacitación, no solo los de Círculo Innovaci.
+//
+// Jp, 2026-12-01: "el reporte que llega a Telegram solo trae Círculo Innovaci y
+// no los demás pendientes — alumnos nuevos, pendientes de notificar, de
+// inscribir en Nodo". Causa: ese reporte (api/cron/academia-nuevos-asistentes)
+// se manda por CORREO con Resend a capacitacion@innovaci.com.mx, nunca por
+// Telegram; el único que iba a Telegram era el de Círculo. Esto lo arregla.
+//
+// Tres bloques:
+//   1) Alumnos nuevos por atender  (atendido_at is null)
+//   2) Pendientes de inscribir en Nodo/Odoo  (odoo_inscrito_at is null)
+//   3) Fallas de inscripción en Nodo  (odoo_error no nulo) — se listan aparte
+//
+// Env (ya existen, las usa Círculo): SUPABASE_SERVICE_ROLE_KEY,
+//   TELEGRAM_BOT_TOKEN, TELEGRAM_CAPACITACION_CHAT_ID, CRON_SECRET (opcional)
+// Prueba a mano: GET /api/cron/academia-pendientes-telegram?dryRun=1
+
+const SURL = 'https://ydwouspzneacxfixlmmv.supabase.co';
+const esc = (x) => String(x == null ? '' : x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+async function sbGet(path, skey) {
+  const r = await fetch(`${SURL}/rest/v1/${path}`, { headers: { apikey: skey, Authorization: `Bearer ${skey}` } });
+  if (!r.ok) throw new Error(`Supabase ${r.status}: ${(await r.text()).slice(0, 300)}`);
+  return r.json();
+}
+
+async function mandarTelegram(token, chatId, texto) {
+  const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, text: texto, parse_mode: 'HTML', disable_web_page_preview: true }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) throw new Error('Telegram: ' + JSON.stringify(j).slice(0, 300));
+  return j;
+}
+
+const SEL = 'id,nivel_acceso,folio,created_at,atendido_at,odoo_inscrito_at,odoo_error,origen,vendedor_nombre_original'
+  + ',participante:participante_id(nombre,mail)'
+  + ',generacion:generacion_id(clave,curso:curso_id(nombre))';
+
+function dias(x) { return Math.floor((Date.now() - new Date(x).getTime()) / 86400000); }
+
+// Una línea por alumno; marca en rojo lo que ya lleva 2+ días esperando.
+function linea(x) {
+  const p = x.participante || {}, g = x.generacion || {};
+  const d = dias(x.created_at);
+  const edad = d >= 2 ? `⚠️ hace ${d} días` : d === 1 ? 'ayer' : 'hoy';
+  const curso = g.curso?.nombre || g.clave || 'sin generación';
+  return `• <b>${esc(p.nombre || 'sin nombre')}</b> — ${esc(curso)}`
+    + `\n   ${esc(x.nivel_acceso || '')}${x.folio ? ' · ' + esc(x.folio) : ''} · ${edad}`;
+}
+
+function bloque(titulo, filas, tope) {
+  if (!filas.length) return '';
+  const muestra = filas.slice(0, tope).map(linea).join('\n');
+  const resto = filas.length > tope ? `\n   …y ${filas.length - tope} más` : '';
+  return `\n\n<b>${titulo} (${filas.length})</b>\n${muestra}${resto}`;
+}
+
+export default async function handler(req, res) {
+  try {
+    const cronSecret = process.env.CRON_SECRET;
+    if (cronSecret) {
+      const auth = req.headers['authorization'] || '';
+      if (auth !== `Bearer ${cronSecret}` && req.query?.secret !== cronSecret) {
+        return res.status(401).json({ ok: false, error: 'No autorizado' });
+      }
+    }
+    const skey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const token = process.env.TELEGRAM_BOT_TOKEN;
+    const chatId = process.env.TELEGRAM_CAPACITACION_CHAT_ID;
+    if (!skey) return res.status(200).json({ ok: false, error: 'Falta SUPABASE_SERVICE_ROLE_KEY' });
+    const dryRun = req.query?.dryRun === '1';
+    if (!dryRun && (!token || !chatId)) {
+      return res.status(200).json({ ok: false, error: 'Faltan TELEGRAM_BOT_TOKEN o TELEGRAM_CAPACITACION_CHAT_ID' });
+    }
+
+    // Solo lo vivo: inscripciones de los últimos 120 días, para no arrastrar historia.
+    const desde = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
+    const rows = await sbGet(
+      `academia_inscripciones?created_at=gte.${desde}&order=created_at.asc&limit=1000&select=${SEL}`,
+      skey
+    );
+
+    const sinAtender = rows.filter((x) => !x.atendido_at);
+    const sinNodo = rows.filter((x) => !x.odoo_inscrito_at && !x.odoo_error);
+    const conError = rows.filter((x) => !x.odoo_inscrito_at && x.odoo_error);
+
+    if (!sinAtender.length && !sinNodo.length && !conError.length) {
+      return res.status(200).json({ ok: true, pendientes: 0, enviado: false });
+    }
+
+    let texto = '🎓 <b>Pendientes de Capacitación</b>';
+    texto += bloque('🆕 Alumnos nuevos por atender', sinAtender, 10);
+    texto += bloque('📘 Por inscribir en Nodo', sinNodo, 10);
+    if (conError.length) {
+      texto += `\n\n<b>❌ Fallaron al inscribir en Nodo (${conError.length})</b>\n`
+        + conError.slice(0, 5).map((x) => `• <b>${esc(x.participante?.nombre || '')}</b> — ${esc(String(x.odoo_error).slice(0, 90))}`).join('\n');
+    }
+    texto += '\n\nSe marcan como atendidos en Academia → Resumen.\nhttps://os.innovaci.com.mx';
+
+    const resumen = { sin_atender: sinAtender.length, sin_nodo: sinNodo.length, con_error: conError.length };
+    if (dryRun) return res.status(200).json({ ok: true, dryRun: true, ...resumen, texto });
+
+    await mandarTelegram(token, chatId, texto);
+    return res.status(200).json({ ok: true, enviado: true, ...resumen });
+  } catch (e) {
+    return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
+  }
+}

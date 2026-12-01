@@ -749,19 +749,33 @@ async function calcNoiAsistenteMes(usuarioId, anio, mes){
   const ini=`${anio}-${String(mes).padStart(2,'0')}-01`;
   const ld=new Date(anio,mes,0).getDate();
   const fin=`${anio}-${String(mes).padStart(2,'0')}-${String(ld).padStart(2,'0')}`;
-  let susc=0;
+  // (a) Altas manuales de suscripción, por cliente
+  const subsPorCli={}; let susc=0;
   const {data:sis}=await sb.from('suscripciones_sistemas').select('id').eq('clave','NOI_ASISTENTE');
   const sisId=sis&&sis[0]?.id;
   if(sisId){
     const {data}=await sb.from('suscripciones_cartera')
-      .select('id,clientes_cartera!inner(vendedor_asignado)')
+      .select('id,cliente_id,clientes_cartera!inner(vendedor_asignado)')
       .eq('sistema_id',sisId).eq('origen','alta_manual_vendedor')
       .eq('clientes_cartera.vendedor_asignado',usuarioId)
       .gte('created_at',ini+'T00:00:00').lte('created_at',fin+'T23:59:59');
-    susc=(data||[]).length;
+    (data||[]).forEach(r=>{ const k=r.cliente_id||('sin-cliente-'+r.id); subsPorCli[k]=(subsPorCli[k]||0)+1; susc++; });
   }
-  const prepago=await calcPrepagoClavesMes(usuarioId, anio, mes, /NOI/i);
-  return {count:susc+prepago, susc, prepago};
+  // (b) Claves de prepago, por cliente
+  const pre=await calcPrepagoClavesMes(usuarioId, anio, mes, /NOI/i);
+  const prePorCli=pre.porCliente||{}; const prepago=pre.total||0;
+  // CANDADO ANTI-PAGO DOBLE (Jp, 2026-12-01): una misma venta puede quedar
+  // registrada por los DOS lados — alta manual de suscripción Y clave de prepago
+  // (caso Gestión de Energía). Antes se sumaban y pagaban $400 por una sola venta.
+  // Ahora, por cliente, cuenta el MAYOR de las dos fuentes, no la suma.
+  const clientes=new Set([...Object.keys(subsPorCli),...Object.keys(prePorCli)]);
+  let count=0, duplicados=0;
+  clientes.forEach(k=>{
+    const a=subsPorCli[k]||0, b=prePorCli[k]||0;
+    count+=Math.max(a,b);
+    duplicados+=(a+b)-Math.max(a,b);
+  });
+  return {count, susc, prepago, duplicados};
 }
 // Cuenta claves de prepago (licencias_claves) de un producto para un vendedor en
 // el mes, por fecha_facturacion; el vendedor sale de la solicitud de factura que
@@ -777,9 +791,12 @@ async function calcPrepagoClavesMes(usuarioId, anio, mes, productoRe){
   const claves=(cl||[]).filter(r=>productoRe.test(r.producto||'') && r.solicitud_id && r.estatus!=='cancelada');
   if(!claves.length) return 0;
   const solIds=[...new Set(claves.map(r=>r.solicitud_id))];
-  const {data:sols}=await sb.from('solicitudes_factura').select('id,vendedor_id').in('id',solIds);
-  const vendBySol={}; (sols||[]).forEach(s=>{vendBySol[s.id]=s.vendedor_id;});
-  return claves.filter(r=>vendBySol[r.solicitud_id]===usuarioId).length;
+  const {data:sols}=await sb.from('solicitudes_factura').select('id,vendedor_id,cliente_cartera_id').in('id',solIds);
+  const vendBySol={}, cliBySol={}; (sols||[]).forEach(s=>{vendBySol[s.id]=s.vendedor_id;cliBySol[s.id]=s.cliente_cartera_id;});
+  const mias=claves.filter(r=>vendBySol[r.solicitud_id]===usuarioId);
+  const porCliente={};
+  mias.forEach(r=>{ const k=cliBySol[r.solicitud_id]||('sol-'+r.solicitud_id); porCliente[k]=(porCliente[k]||0)+1; });
+  return {total:mias.length, porCliente};
 }
 // Corte de octubre 2026 (Jp, 2026-10-23): a partir de este mes, la comisión
 // principal de Manuel y Dulce usa el dato real de Finanzas en vez del
@@ -9690,7 +9707,7 @@ async function renderVendorMiMes(){
   // ── BONOS ADICIONALES ──────────────────────────────────────────────────────
   const deptoPctReal=metaDepto>0?totalDeptoSvc/metaDepto:0;
   // 1) Bono Siigo Fiscal (suscripción tot.sf + prepago por fecha de facturación)
-  const sfPrepagoCant=await calcPrepagoClavesMes(currentUser.id, currentYear, currentMonth, /FISCAL/i);
+  const sfPrepagoCant=(await calcPrepagoClavesMes(currentUser.id, currentYear, currentMonth, /FISCAL/i)).total;
   const bonoSF=calcBonoSiigoFiscal((tot.sf||0)+sfPrepagoCant, currentYear, currentMonth, deptoPctReal);
   // 1b) Bono NOI Asistente — $200 por cada uno agregado (suscripción + prepago)
   const noiMes=await calcNoiAsistenteMes(currentUser.id, currentYear, currentMonth);
@@ -20545,7 +20562,7 @@ async function renderDirectorVendedores(){
   if(usaFinanzasRealMesV){
     await Promise.all(vendedores.map(async u=>{
       try{ noiPorVendedorV[u.id]=(await calcNoiAsistenteMes(u.id,currentYear,currentMonth)).count; }catch(e){ noiPorVendedorV[u.id]=0; }
-      try{ sfPrepagoPorVendedorV[u.id]=await calcPrepagoClavesMes(u.id,currentYear,currentMonth,/FISCAL/i); }catch(e){ sfPrepagoPorVendedorV[u.id]=0; }
+      try{ sfPrepagoPorVendedorV[u.id]=(await calcPrepagoClavesMes(u.id,currentYear,currentMonth,/FISCAL/i)).total; }catch(e){ sfPrepagoPorVendedorV[u.id]=0; }
     }));
   }
   const totalSvcPreliminarV=vendedores.reduce((s,u)=>{
@@ -33567,8 +33584,11 @@ function fiToggleAlumnoBlock(p='fi'){
   fiAplicarResumenSolicitud(p,fiRubroNecesitaAlumno(r));
   const bloqueCirc=document.getElementById(p+'CirculoBloque');
   if(bloqueCirc) bloqueCirc.style.display=fiRubroEsCirculo(r)?'block':'none';
+  // Jp, 2026-12-01: el costo de tercero ya no es exclusivo de CURSO EMPRESARIAL.
+  // Caso BERICAP: una implementación que se terceriza con otro distribuidor — de
+  // $11,000 facturados, $8,000 son del socio y solo $3,000 son margen que comisiona.
   const bloqueLic=document.getElementById(p+'LicenciasBloque');
-  if(bloqueLic) bloqueLic.style.display=(String(r||'').toUpperCase().trim()==='CURSO EMPRESARIAL')?'block':'none';
+  if(bloqueLic) bloqueLic.style.display=String(r||'').trim()?'block':'none';
 }
 
 async function fiSugerirAlumno(p='fi'){
@@ -33711,9 +33731,9 @@ async function fiSugerirSocioCirculo(p='fi'){
 function fiCirculoHtml(p='fi'){
   return `
     <div id="${p}LicenciasBloque" style="display:none;margin-bottom:10px;padding:10px 12px;background:rgba(245,166,35,0.07);border:1px dashed #F5A623;border-radius:8px;">
-      <div style="font-size:11px;font-weight:700;color:#B9770E;margin-bottom:4px;">🧾 Costo de licencias incluido en el curso (no se desglosa al cliente)</div>
+      <div style="font-size:11px;font-weight:700;color:#B9770E;margin-bottom:4px;">💸 Costo de tercero incluido en esta venta (no comisiona)</div>
       <input id="${p}CostoLicencias" type="number" min="0" step="0.01" placeholder="0.00" style="width:160px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;">
-      <div style="font-size:10px;color:var(--text3);margin-top:4px;">Se resta de las <b>ventas por servicio</b> del vendedor y de su comisión. <b>No</b> cambia el valor de la factura.</div>
+      <div style="font-size:10px;color:var(--text3);margin-top:4px;">Lo que de esta venta <b>no se queda Innovaci</b>: licencias incluidas en un curso, un servicio que se terceriza con otro distribuidor, viáticos, etc. Se resta de la <b>base de comisión</b> del vendedor (subtotal − descuento − este costo). <b>No</b> cambia el valor de la factura ni lo que se le cobra al cliente.</div>
     </div>
     <div id="${p}CirculoBloque" style="display:none;margin-bottom:10px;padding:10px 12px;background:rgba(0,169,157,0.05);border:1px dashed var(--teal);border-radius:8px;">
       <div style="font-size:11px;color:var(--text3);margin-bottom:4px;font-weight:500;">Socio de Círculo Innovaci — compra directa (solo lo esencial; fechas/plan/especialidad se completan después en Círculo Innovaci)</div>
@@ -33987,7 +34007,7 @@ async function guardarFactIngreso(){
   const {data:newRow,error}=await sb.from('fact_ingresos').insert({
     anio:currentYear,mes:currentMonth,fecha,folio,serie,cliente,vendedor,concepto,rubro,
     subtotal_original,descuento,subtotal_final,iva,total,forma_pago,estatus,fecha_pago,cobrado,conciliado:false,
-    costo_licencias:(String(rubro||'').toUpperCase().trim()==='CURSO EMPRESARIAL')?(Math.max(0,parseFloat(document.getElementById('fiCostoLicencias')?.value)||0)):0,
+    costo_licencias:Math.max(0,parseFloat(document.getElementById('fiCostoLicencias')?.value)||0),
     cliente_cartera_id,academia_participante_id
   }).select().single();
   if(error){alert('Error: '+error.message);return;}
@@ -34987,7 +35007,7 @@ async function guardarEdicionIngreso(){
     subtotal_original:parseFloat(document.getElementById('eiiSubOrig')?.value)||0,
     descuento:parseFloat(document.getElementById('eiiDescuento')?.value)||0,
     subtotal_final:parseFloat(document.getElementById('eiiSubFin')?.value)||0,
-    costo_licencias:(String(document.getElementById('eiiRubro')?.value||'').toUpperCase().trim()==='CURSO EMPRESARIAL')?(Math.max(0,parseFloat(document.getElementById('eiiCostoLicencias')?.value)||0)):0,
+    costo_licencias:Math.max(0,parseFloat(document.getElementById('eiiCostoLicencias')?.value)||0),
     iva:parseFloat(document.getElementById('eiiIva')?.value)||0,
     total:parseFloat(document.getElementById('eiiTotal')?.value)||0,
     forma_pago:document.getElementById('eiiFormaPago')?.value||null,
