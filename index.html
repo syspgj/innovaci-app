@@ -38305,21 +38305,26 @@ async function solCargarGeneraciones(){
 async function solLeerCotizacion(input){
   const f=input.files?.[0];const est=document.getElementById('sfCotizEstado');
   if(!f||!est) return;
-  if(COTIZ_SOLO_LIGAR){ est.style.color='var(--text2)'; est.textContent='📎 Cotización adjuntada. Por ahora solo se adjunta; el concepto y los montos salen del catálogo, no del PDF.'; return; }
-  est.style.color='var(--teal)';est.textContent='Leyendo cotización...';
+  // Jp, 2026-12-01: aunque la cotización sea "solo ligar" (no reescribe concepto/montos),
+  // SÍ leemos el FOLIO de SAE (C-INN…) para llenar el número de cotización y no capturarlo.
+  const soloFolio=COTIZ_SOLO_LIGAR;
+  est.style.color='var(--teal)';est.textContent='Leyendo folio de la cotización…';
   try{
     const b64=await new Promise((ok,ko)=>{const rd=new FileReader();rd.onload=()=>ok(String(rd.result).split(',')[1]||'');rd.onerror=ko;rd.readAsDataURL(f);});
     const {data:sess}=await sb.auth.getSession();
     const resp=await fetch('/api/solicitud-leer-cotizacion',{method:'POST',headers:{'content-type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({archivoBase64:b64,mediaType:f.type||'application/pdf'})});
     let d={};try{d=await resp.json();}catch(e){}
-    if(!resp.ok||!d.ok){est.style.color='#c0392b';est.textContent='No se pudo leer ('+(d.error||resp.status)+'). Captura el folio a mano.';return;}
+    if(!resp.ok||!d.ok){est.style.color='var(--text2)';est.textContent='📎 Cotización adjuntada'+(soloFolio?' (no pude leer el folio; captúralo a mano)':'')+'.';return;}
     const x=d.datos||{};const partes=[];
-    if(x.folio){document.getElementById('sfCotiz').value=x.folio;partes.push('folio '+x.folio);}
-    if(x.total&&!parseFloat(document.getElementById('sfTotal').value)){document.getElementById('sfTotal').value=x.total;partes.push('total '+fmt(x.total));}
-    if(x.concepto&&!document.getElementById('sfConcepto').value.trim()){document.getElementById('sfConcepto').value=x.concepto;partes.push('concepto');}
+    const cot=document.getElementById('sfCotiz');
+    if(x.folio&&cot&&!cot.value){cot.value=x.folio;partes.push('folio '+x.folio);}
+    if(!soloFolio){
+      if(x.total&&!parseFloat(document.getElementById('sfTotal').value)){document.getElementById('sfTotal').value=x.total;partes.push('total '+fmt(x.total));}
+      if(x.concepto&&!document.getElementById('sfConcepto').value.trim()){document.getElementById('sfConcepto').value=x.concepto;partes.push('concepto');}
+    }
     est.style.color='var(--text2)';
-    est.textContent=partes.length?'✅ Leí: '+partes.join(', ')+'. Verifícalo antes de enviar.':'No encontré datos claros; captúralos a mano.';
-  }catch(e){est.style.color='#c0392b';est.textContent='Error al leer: '+(e?.message||e);}
+    est.textContent=partes.length?'✅ Leí '+partes.join(', ')+'. Verifícalo antes de enviar.':(soloFolio?'📎 Cotización adjuntada. (No encontré el folio; captúralo a mano.)':'No encontré datos claros; captúralos a mano.');
+  }catch(e){est.style.color='var(--text2)';est.textContent='📎 Cotización adjuntada.';}
 }
 // Prefill desde Proyección (negociación Cerrada-Ganada → "mandar a facturación")
 async function solAplicarPrefill(){
@@ -39190,6 +39195,7 @@ function solTarjeta(r,modo){
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
       ${r.comprobante_path?btn('📎 Comprobante',`solVerArchivo('${solEsc(r.comprobante_path)}')`):''}
       ${r.cotizacion_pdf_path?btn('📄 Cotización',`solVerArchivo('${solEsc(r.cotizacion_pdf_path)}')`):''}
+      ${!cancel&&r.cotizacion_sae?btn('📋 Copiar cotización',`solCopiarCotiz('${r.id}')`):''}
       ${cancel?'<span style="font-size:11px;color:var(--text3);font-weight:600;align-self:center;">🚫 Solicitud cancelada — sin acciones</span>':''}
       ${!cancel&&r.crm_link?`<a href="${solEsc(r.crm_link)}" target="_blank" rel="noopener" style="border:1px solid var(--border);border-radius:6px;padding:5px 11px;font-size:11px;font-weight:600;color:var(--text2);text-decoration:none;">🔗 CRM</a>`:''}
       ${!cancel&&(esDir||esAdm)?btn('📋 Copiar datos',`solCopiarDatos('${r.id}')`):''}
@@ -39927,6 +39933,11 @@ function solCopiarDatos(id){
   const aV=String(r.notas||'').startsWith(SOL_PG_MARCA);
   const t=[aV?`Cliente (facturar a): ${SOL_VIOLETA.nombre}`:`Cliente: ${r.num_cliente?r.num_cliente+' ':''}${r.cliente_nombre}`,aV?`Comprador real (el cliente no requiere factura): ${r.cliente_nombre}`:'',`RFC: ${r.rfc}`,aV?`C.P.: ${SOL_VIOLETA.cp}`:'',`Forma de pago: ${r.forma_pago}`,r.shopify_pedido?`Pedido Shopify: ${r.shopify_pedido}`:'',`Método de pago: ${r.metodo_pago}`,`Uso de CFDI: ${r.uso_cfdi}`,`Régimen: ${r.regimen}`,`Cotización SAE: ${r.cotizacion_sae}`,`Concepto: ${r.concepto}`,`Total: ${fmt(r.monto_total)}`,r.notas?`Notas: ${r.notas}`:''].filter(Boolean).join('\n');
   (navigator.clipboard?.writeText(t)||Promise.reject()).then(()=>alert('Datos copiados.')).catch(()=>prompt('Copia los datos:',t));
+}
+function solCopiarCotiz(id){
+  const r=_solRows.find(x=>x.id===id);if(!r||!r.cotizacion_sae) return;
+  const t=String(r.cotizacion_sae).trim();
+  (navigator.clipboard?.writeText(t)||Promise.reject()).then(()=>uiToast('✓ Cotización copiada: '+t)).catch(()=>prompt('Copia el número de cotización:',t));
 }
 function solComprobanteModal(id){
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:10px;">📎 Comprobante de pago</div>

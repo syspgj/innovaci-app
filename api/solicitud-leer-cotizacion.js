@@ -33,7 +33,7 @@ async function sesionValida(req) {
 
 const PROMPT = `Este documento es una cotización de un sistema Aspel SAE de un proveedor mexicano de software.
 Responde SOLO con un objeto JSON (sin texto adicional ni markdown):
-{"folio":"folio de la cotización tal como aparece, por ejemplo C-INN13309, o null","total":número total con IVA sin símbolos ni comas, o null,"subtotal":número del subtotal ANTES de IVA sin símbolos ni comas, o null,"cliente":"nombre del cliente o null","concepto":"descripción breve de TODO lo cotizado (une las partidas con ' + '), o null","partidas":[{"descripcion":"descripción de la partida tal como aparece","cantidad":número o 1,"importe":importe de la partida antes de IVA, o null}]}
+{"folio":"el folio de la cotización. PRIORIZA el folio de SAE con formato C-INN seguido de dígitos (por ejemplo C-INN13644). Si no hay un folio C-INN pero sí uno del sistema con formato P- seguido de números (por ejemplo P-20261130-2105), usa ese. Si no hay ninguno, null","total":número total con IVA sin símbolos ni comas, o null,"subtotal":número del subtotal ANTES de IVA sin símbolos ni comas, o null,"cliente":"nombre del cliente o null","concepto":"descripción breve de TODO lo cotizado (une las partidas con ' + '), o null","partidas":[{"descripcion":"descripción de la partida tal como aparece","cantidad":número o 1,"importe":importe de la partida antes de IVA, o null}]}
 "partidas" lleva UNA entrada por cada renglón de producto o servicio de la cotización (puede haber varias en una misma cotización). Si no se distinguen, usa [].
 No inventes datos: si algo no se ve con claridad, usa null.`;
 
