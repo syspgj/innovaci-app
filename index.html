@@ -36819,6 +36819,13 @@ function solFecha(f){if(!f)return '';const p=String(f).slice(0,10).split('-');re
 let _shpRows=[],_shpFiltro='nuevos',_shpMap={},_shpCat=[],_shpGens=[],_shpGenSel={},_shpGenVerArch=false;
 const SHP_ESTADO={nuevo:['Nuevo','#1976D2'],atendiendo:['En atención','#B45309'],enviado_facturar:['Enviado a facturar','#2E7D32'],facturado:['Facturado','#1B5E20'],en_academia:['Ya en Academia','#6A1B9A'],descartado:['Descartado','#888']};
 function shpClave(l){return l.sku||('var-'+(l.variante_id||l.producto_id||''));}
+// Jp, 2026-12-01: el SKU de Shopify puede añadirse o cambiarse después de que ya hubo
+// pedidos. Como la clave es "SKU, si no var-<variante_id>", al poner un SKU la clave
+// cambiaba y el casado que ya existía quedaba huérfano: el mismo producto aparecía dos
+// veces para casar y los pedidos viejos se resolvían distinto que los nuevos.
+// Ahora se prueban TODAS las claves posibles de la línea, en orden.
+function shpClaves(l){const a=[];if(l.sku)a.push(String(l.sku));if(l.variante_id)a.push('var-'+l.variante_id);if(l.producto_id)a.push('var-'+l.producto_id);return a;}
+function shpMapDe(mapa,l){if(!mapa||!l)return undefined;for(const k of shpClaves(l)){if(mapa[k])return mapa[k];}return undefined;}
 function shpNivelSku(sku){const s=String(sku||'').toUpperCase();return /AE$/.test(s)?'esencial':/AP$/.test(s)?'plus':'';}
 function shpEsDir(){return userProfile?.rol==='director';}
 // Nivel de acceso que el cliente compró en la tienda (por SKU/variante de las líneas del pedido). '' si no se puede saber.
@@ -36829,7 +36836,7 @@ async function solNivelDeTienda(pedidoId){
     if(!p) return '';
     const {data:mp}=await sb.from('shopify_producto_map').select('clave,nivel');const mapa={};(mp||[]).forEach(m=>mapa[m.clave]=m);
     for(const l of (p.lineas||[])){
-      const m=mapa[shpClave(l)]; if(m?.nivel) return m.nivel;
+      const m=shpMapDe(mapa,l); if(m?.nivel) return m.nivel;
       const ns=shpNivelSku(l.sku); if(ns) return ns;
       const v=String(l.variante||'').toLowerCase(); const nv=/premium/.test(v)?'premium':/plus/.test(v)?'plus':/esencial/.test(v)?'esencial':''; if(nv) return nv;
     }
@@ -36973,7 +36980,7 @@ function shpClienteHtml(p){
 function shpTarjeta(p){
   const pg=shpPagoInfo(p);const est=SHP_ESTADO[shpEtapa(p)]||['',''];
   const me=userProfile?.id||currentUser?.id;
-  const lineas=(p.lineas||[]).map(l=>{const m=_shpMap[shpClave(l)];
+  const lineas=(p.lineas||[]).map(l=>{const m=shpMapDe(_shpMap,l);
     return `<div style="font-size:12px;">• ${l.cantidad>1?l.cantidad+' × ':''}${solEsc(l.titulo)}${l.variante&&l.variante!=='Default Title'?' ('+solEsc(l.variante)+')':''} · ${fmt(l.precio)} ${m&&m.catalogo_item_id?`<span style="color:#2E7D32;">🔗 ${solEsc(m.concepto||'catálogo')}${m.nivel?' · '+solEsc(m.nivel):''}</span>`:'<span style="color:#B45309;">sin vincular al catálogo</span>'}</div>`;}).join('');
   const tel=String(p.telefono||'').replace(/\D/g,'');const wa=tel?(tel.length===10?'52'+tel:tel):'';
   const mio=p.atiende_id===me;
@@ -37064,7 +37071,7 @@ function shpProductoCatalogo(tipo,concepto){
   }catch(e){return concepto;}
 }
 function shpConceptoDePedido(p){
-  return (p.lineas||[]).map(l=>{const m=_shpMap[shpClave(l)];return (m&&m.concepto)||l.titulo;}).join(' + ')||'Pedido tienda '+p.numero;
+  return (p.lineas||[]).map(l=>{const m=shpMapDe(_shpMap,l);return (m&&m.concepto)||l.titulo;}).join(' + ')||'Pedido tienda '+p.numero;
 }
 // Pide/confirma los datos de la cuenta nueva (prellenados con los del pedido)
 function shpDatosCuentaNueva(p){
@@ -37348,6 +37355,24 @@ async function shpPintarMapeo(){
   const vistas={};
   _shpRows.forEach(p=>(p.lineas||[]).forEach(l=>{const k=shpClave(l);if(!vistas[k]) vistas[k]={clave:k,titulo:l.titulo,sku:l.sku,variante:l.variante,precio:l.precio};}));
   Object.values(_shpMap).forEach(m=>{if(!vistas[m.clave]) vistas[m.clave]={clave:m.clave,titulo:m.titulo,sku:m.clave}; const v=vistas[m.clave]; if(!v.variante) v.variante=m.variante; if(!v.precio) v.precio=m.precio; v.tipo=m.tipo_producto;});
+  // Jp, 2026-12-01: una misma variante puede haber generado DOS claves (pedidos viejos
+  // sin SKU -> var-<variante_id>; pedidos nuevos con SKU -> el SKU). Se agrupan por
+  // variante_id y se deja UNA sola fila: la que ya esté casada, prefiriendo la del SKU.
+  { const porVar={};
+    _shpRows.forEach(p=>(p.lineas||[]).forEach(l=>{ if(!l.variante_id) return;
+      (porVar[l.variante_id]=porVar[l.variante_id]||new Set()).add(shpClave(l)); }));
+    Object.values(porVar).forEach(set=>{
+      const claves=[...set].filter(k=>vistas[k]);
+      if(claves.length<2) return;
+      const esSku=k=>!/^var-/.test(k);
+      const mapeadas=claves.filter(k=>_shpMap[k]);
+      const quedarse=mapeadas.find(esSku)||mapeadas[0]||claves.find(esSku)||claves[0];
+      claves.forEach(k=>{ if(k===quedarse) return;
+        if(!vistas[quedarse].sku&&vistas[k].sku) vistas[quedarse].sku=vistas[k].sku;
+        if(!vistas[quedarse].precio&&vistas[k].precio) vistas[quedarse].precio=vistas[k].precio;
+        delete vistas[k]; });
+    });
+  }
   const todas=Object.values(vistas).sort((a,b)=>String(a.titulo).localeCompare(String(b.titulo)));
   const pend=todas.filter(x=>shpEstadoVinc(x)!=='completa');
   const comp=todas.length-pend.length;
@@ -37586,7 +37611,7 @@ async function solAplicarPrefillShopify(id){
   if(!p) return;
   window._sfShop=p;
   const {data:mp}=await sb.from('shopify_producto_map').select('*');const mapa={};(mp||[]).forEach(m=>mapa[m.clave]=m);
-  const ms=(p.lineas||[]).map(l=>mapa[shpClave(l)]);
+  const ms=(p.lineas||[]).map(l=>shpMapDe(mapa,l));
   const concepto=(p.lineas||[]).map((l,i)=>ms[i]?.concepto||l.titulo).join(' + ');
   const nivelVar=(p.lineas||[]).map(l=>{const v=String(l.variante||'').toLowerCase();return /premium/.test(v)?'premium':/plus/.test(v)?'plus':/esencial/.test(v)?'esencial':'';}).find(Boolean)||'';
   const nivel=ms.find(m=>m?.nivel)?.nivel||(p.lineas||[]).map(l=>shpNivelSku(l.sku)).find(Boolean)||nivelVar;
@@ -38167,7 +38192,7 @@ function solAcadEditarModal(id){
       if(box&&r.shopify_pedido_id){
         const [{data:p},{data:mp}]=await Promise.all([sb.from('shopify_pedidos').select('lineas').eq('id',r.shopify_pedido_id).single(),sb.from('shopify_producto_map').select('clave,generacion_ids')]);
         const mapa={};(mp||[]).forEach(m=>mapa[m.clave]=m);
-        const linked=[...new Set((p?.lineas||[]).flatMap(l=>mapa[shpClave(l)]?.generacion_ids||[]))];
+        const linked=[...new Set((p?.lineas||[]).flatMap(l=>shpMapDe(mapa,l)?.generacion_ids||[]))];
         if(linked.length){
           if(!window._solGens) await solCargarGeneraciones();
           const {data:gl}=await sb.from('academia_generaciones').select('id,curso_id').in('id',linked);
@@ -38628,9 +38653,9 @@ async function solPedidoMatchInfo(sfShop,total,generaciones){
   let mapa={};
   try{ const {data:mp}=await sb.from('shopify_producto_map').select('clave,concepto,titulo,generacion_ids'); (mp||[]).forEach(m=>mapa[m.clave]=m); }catch(e){}
   const lineas=sfShop.lineas||[];
-  const pedidoConcepto=lineas.map(l=>{const m=mapa[shpClave(l)]; return (m&&m.concepto)||l.titulo;}).join(' + ');
+  const pedidoConcepto=lineas.map(l=>{const m=shpMapDe(mapa,l); return (m&&m.concepto)||l.titulo;}).join(' + ');
   const esperadas=new Set();
-  lineas.forEach(l=>{ const m=mapa[shpClave(l)]; ((m&&m.generacion_ids)||[]).forEach(g=>esperadas.add(g)); });
+  lineas.forEach(l=>{ const m=shpMapDe(mapa,l); ((m&&m.generacion_ids)||[]).forEach(g=>esperadas.add(g)); });
   // Jp, 2026-11-30: los talleres de regalo (promo Black Friday) no vienen en el pedido,
   // así que se excluyen de la comparación para que no marquen falsa diferencia.
   const enviadas=new Set((generaciones||[]).map(g=>g.id).filter(id=>id&&!PROMO_BF_GENSET.has(id)));
