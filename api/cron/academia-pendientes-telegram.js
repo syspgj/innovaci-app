@@ -38,7 +38,7 @@ async function mandarTelegram(token, chatId, texto) {
   return j;
 }
 
-const SEL = 'id,nivel_acceso,folio,created_at,atendido_at,odoo_inscrito_at,odoo_error,origen,vendedor_nombre_original'
+const SEL = 'id,nivel_acceso,folio,created_at,atendido_at,odoo_inscrito_at,odoo_error,origen,vendedor_nombre_original,contactado_at,espera_motivo'
   + ',participante:participante_id(nombre,mail)'
   + ',generacion:generacion_id(clave,curso:curso_id(nombre))';
 
@@ -86,16 +86,30 @@ export default async function handler(req, res) {
       skey
     );
 
-    const sinAtender = rows.filter((x) => !x.atendido_at);
+    // Pendiente "sin tocar" vs "esperando al cliente": no es lo mismo que nadie lo
+    // haya atendido a que ya le escribimos y falte que el cliente conteste.
+    const sinAtender = rows.filter((x) => !x.atendido_at && !x.contactado_at);
+    const esperando = rows.filter((x) => !x.atendido_at && x.contactado_at);
     const sinNodo = rows.filter((x) => !x.odoo_inscrito_at && !x.odoo_error);
     const conError = rows.filter((x) => !x.odoo_inscrito_at && x.odoo_error);
 
-    if (!sinAtender.length && !sinNodo.length && !conError.length) {
+    if (!sinAtender.length && !esperando.length && !sinNodo.length && !conError.length) {
       return res.status(200).json({ ok: true, pendientes: 0, enviado: false });
     }
 
     let texto = '🎓 <b>Pendientes de Capacitación</b>';
     texto += bloque('🆕 Alumnos nuevos por atender', sinAtender, 10);
+    if (esperando.length) {
+      // Los que ya se contactaron: se listan aparte y se resalta a quién ya hay que insistirle.
+      const viejos = esperando.filter((x) => dias(x.contactado_at) >= 3);
+      texto += `\n\n<b>⏳ Esperando respuesta del cliente (${esperando.length})</b>`
+        + (viejos.length ? `\n   ${viejos.length} con 3+ días sin contestar — conviene insistir` : '')
+        + '\n' + esperando.slice(0, 8).map((x) => {
+            const p = x.participante || {};
+            return `• <b>${esc(p.nombre || '')}</b> — ${esc(x.espera_motivo || 'sin nota')} · hace ${dias(x.contactado_at)} d`;
+          }).join('\n')
+        + (esperando.length > 8 ? `\n   …y ${esperando.length - 8} más` : '');
+    }
     texto += bloque('📘 Por inscribir en Nodo', sinNodo, 10);
     if (conError.length) {
       texto += `\n\n<b>❌ Fallaron al inscribir en Nodo (${conError.length})</b>\n`
@@ -103,7 +117,7 @@ export default async function handler(req, res) {
     }
     texto += '\n\nSe marcan como atendidos en Academia → Resumen.\nhttps://os.innovaci.com.mx';
 
-    const resumen = { sin_atender: sinAtender.length, sin_nodo: sinNodo.length, con_error: conError.length };
+    const resumen = { sin_atender: sinAtender.length, esperando: esperando.length, sin_nodo: sinNodo.length, con_error: conError.length };
     if (dryRun) return res.status(200).json({ ok: true, dryRun: true, ...resumen, texto });
 
     await mandarTelegram(token, chatId, texto);

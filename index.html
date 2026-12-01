@@ -1670,7 +1670,7 @@ async function academiaNuevosAsistentesHtml(){
   let rows=[];
   try{
     const {data,error}=await sb.from('academia_inscripciones')
-      .select('id,generacion_id,nivel_acceso,folio,created_at,atencion,vendedor_nombre_original,odoo_inscrito_at,odoo_error,participante:participante_id(nombre,mail,telefono),generacion:generacion_id(clave,curso:curso_id(nombre,modalidad,tipo))')
+      .select('id,generacion_id,nivel_acceso,folio,created_at,atencion,vendedor_nombre_original,odoo_inscrito_at,odoo_error,contactado_at,espera_motivo,participante:participante_id(nombre,mail,telefono),generacion:generacion_id(clave,curso:curso_id(nombre,modalidad,tipo))')
       .eq('origen','facturacion').is('atendido_at',null).order('created_at',{ascending:true});
     if(error) return /origen|atendido/.test(error.message||'')?'<div style="margin-bottom:16px;padding:10px 14px;border:1px solid var(--border);border-radius:8px;font-size:12px;color:var(--text3);">Falta correr <b>sql_academia_nuevos_asistentes.sql</b> en Supabase para ver los nuevos asistentes de facturación.</div>':'';
     rows=data||[];
@@ -1707,6 +1707,9 @@ async function academiaNuevosAsistentesHtml(){
       <div style="display:flex;gap:6px;justify-content:flex-end;align-items:center;flex-wrap:wrap;">
         ${at.bienvenida_at?`<span title="Bienvenida enviada" style="font-size:11px;color:var(--teal);font-weight:700;">✉ Enviada ${new Date(at.bienvenida_at).toLocaleDateString('es-MX',{day:'2-digit',month:'short'}).replace('.','')}</span>`:`<button onclick="academiaEnviarBienvenida('${r.id}',this)" style="background:#fff;color:var(--navy);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;">✉ Enviar bienvenida</button>`}
         ${!r.odoo_inscrito_at?`<button onclick="academiaInscribirOdooUno('${r.id}',this)" title="Inscribir a este alumno en su curso de Odoo" style="background:#5b3fa0;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;">🎓 Inscribir en Odoo</button>`:''}
+        ${r.contactado_at
+          ? `<span title="Se le escribió el ${new Date(r.contactado_at).toLocaleString('es-MX')}${r.espera_motivo?' · '+esc(r.espera_motivo):''}" style="font-size:11px;color:#B45309;background:#fff7ed;border:1px solid #fdba74;border-radius:10px;padding:3px 9px;font-weight:700;cursor:pointer;" onclick="academiaEsperaCliente('${r.id}',true)">⏳ Esperando al cliente · ${Math.max(0,Math.floor((Date.now()-new Date(r.contactado_at).getTime())/86400000))} d</span>`
+          : `<button onclick="academiaEsperaCliente('${r.id}')" title="Ya le escribimos y estamos esperando su respuesta: deja de contarse como pendiente sin tocar" style="background:#fff;color:#B45309;border:1px solid #fdba74;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;">⏳ Esperando al cliente</button>`}
         <button onclick="academiaNuevoAtendido('${r.id}')" style="background:${e.estado==='completado'?'var(--teal)':'#fff'};color:${e.estado==='completado'?'#fff':'var(--text2)'};border:1px solid ${e.estado==='completado'?'var(--teal)':'var(--border)'};border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;">${e.estado==='completado'?'✔ Cerrar':'Cerrar sin completar'}</button>
       </div>
     </div>`;};
@@ -1770,6 +1773,20 @@ async function academiaProbarOdoo(btn){
   finally{if(btn){btn.disabled=false;btn.textContent=txt;}}
 }
 // Jp, 2026-11-23: inscribir en Odoo a UN solo alumno desde su fila.
+// Jp, 2026-12-01: "ya se les contactó, ya se les mandó, pero no han confirmado".
+// Marca que la pelota está del lado del cliente: sigue pendiente, pero deja de
+// contarse como "nadie lo ha tocado". Volver a pulsarlo lo regresa a sin tocar.
+async function academiaEsperaCliente(id, quitar){
+  const motivo = quitar ? null : (prompt('¿Qué le pediste al cliente? (opcional)\nEj. datos del participante, confirmación de acceso','datos del participante')||'').trim()||null;
+  if(!quitar && motivo===null && !confirm('¿Marcar como "esperando al cliente" sin nota?')) return;
+  const patch = quitar
+    ? {contactado_at:null, contactado_por:null, espera_motivo:null}
+    : {contactado_at:new Date().toISOString(), contactado_por:(userProfile?.id||currentUser?.id||null), espera_motivo:motivo};
+  const {error}=await sb.from('academia_inscripciones').update(patch).eq('id',id);
+  if(error){ alert('No se pudo guardar: '+error.message); return; }
+  uiToast(quitar?'Vuelve a pendiente sin contactar':'⏳ Marcado como esperando al cliente');
+  academiaRefrescarNuevos();
+}
 async function academiaInscribirOdooUno(id,btn){
   const txt=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent='Inscribiendo…';}
   try{
