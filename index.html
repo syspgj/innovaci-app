@@ -873,6 +873,10 @@ function fmtFecha(iso){if(!iso)return null;const[y,m,d]=iso.split('-');return`${
 function fmtK(n){return n>=1000?'$'+(n/1000).toFixed(0)+'K':'$'+Math.round(n);}
 // Fecha local del dispositivo (evita bug UTC que cambia la fecha a las 6 PM en México)
 function todayLocal(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+// Jp, 2026-12-01: las fechas de CORTE del negocio (fin de promoción, cierre de combo)
+// se evalúan en hora de México, no en la del equipo ni en UTC. Si no, a las 9:40 p.m.
+// del 30 en México ya era día 1 en UTC y el combo se cerraba antes de tiempo.
+function hoyMX(){try{return new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());}catch(e){return todayLocal();}}
 // Jp, 2026-10-14: "la hora también estaría bien que inmediatamente
 // seleccionara la hora que está en ese momento, sin que yo le dé el
 // relojito" — usada para pre-llenar el campo hora al abrir "Programar
@@ -10445,12 +10449,12 @@ async function catProyCargar(){
     // de soporte Aspel se toma de operaciones (ficha rica) abajo.
     const RUBRO_A_TIPO={'POLIZA ASPEL':'Póliza','POLIZA RESGUARDO':'Póliza','POLIZA TOTAL O ALIADO':'Póliza','CLOUD':'Servidor Cloud','SISTEMA ASPEL':'Licenciamiento Aspel','TIMBRES':'Timbres','CURSO EMPRESARIAL':'Curso Empresarial','SERVICIO POR EVENTO':'Servicio por Evento','SERVICIO DE ACTUALIZACIÓN':'Servicio por Evento','DESARROLLO CON TERCERO':'Servicio por Evento','RENTA ASPEL':'Suscripción Aspel','IT':'IT','CIRCULO INNOVACI':'Membresías'};
     const {data,error}=await sb.from('catalogo_items')
-      .select('codigo,nombre,familia,rubro_ingreso,precio_lista,precio_sin_iva,precio_con_iva,incluye,descripcion_comercial,requisitos_cliente,atributos')
+      .select('codigo,nombre,familia,rubro_ingreso,precio_lista,precio_sin_iva,precio_con_iva,precio_promo_sin_iva,precio_promo_con_iva,promo_inicio,promo_fin,incluye,descripcion_comercial,requisitos_cliente,atributos')
       .eq('activo',true).order('nombre');
     CAT_PROY=error?[]:((data||[]).filter(c=>RUBRO_A_TIPO[c.rubro_ingreso]).map(c=>({
       tipo_servicio:RUBRO_A_TIPO[c.rubro_ingreso], nombre:c.nombre,
       grupo:(c.atributos&&(c.atributos.sistema||c.atributos.grupo))||c.familia||null,
-      precio:(c.precio_sin_iva!=null?c.precio_sin_iva:c.precio_lista), precio_con:c.precio_con_iva, clave:c.codigo, solo_para:null, orden:0,
+      ...(x=>({precio:x.sin, precio_con:x.con, precio_origen:x.origenSin, precio_origen_con:x.origenCon, en_promo:x.enPromo}))(catPrecioEfectivo(c)), clave:c.codigo, solo_para:null, orden:0,
       obs:c.incluye||c.descripcion_comercial, req:c.requisitos_cliente})));
     // Jp, 2026-11-11: los cursos/talleres/diplomados se eligen del catálogo único (el mismo que Shopify),
     // para que la solicitud de facturación llegue ya ligada a su generación de Academia.
@@ -10503,7 +10507,7 @@ async function catProyCargar(){
             const ligadas=new Set();ids.forEach(i=>(mapaGens[i]||new Set()).forEach(g=>ligadas.add(g)));
             const vig=[...ligadas].filter(g=>vigIds.has(g));
             if(!vig.length) return; // sin generación vigente: no se ofrece
-            if(typeof solEsCombo==='function'&&solEsCombo(x.nombre)&&todayLocal()>=COMBO_NOI_FIN) return; // combo cerrado el 30-nov
+            if(typeof solEsCombo==='function'&&solEsCombo(x.nombre)&&hoyMX()>COMBO_NOI_FIN) return; // el 30-nov todavía se vende; cierra el 1-dic
             const fechas=vig.map(g=>gensInfo[g]?.fecha_inicio).filter(Boolean).sort();
             if(fechas.length) etiqueta=' — '+fechas.map(fechaCorta).join(' + ');
           }
@@ -10581,6 +10585,30 @@ async function catProyRecargar(){
 function catProyItems(tipo){
   const me=((typeof userProfile!=='undefined'&&userProfile&&userProfile.nombre)||'').toLowerCase();
   return (CAT_PROY||[]).filter(c=>c.tipo_servicio===tipo&&(!c.solo_para||me.includes(c.solo_para.toLowerCase())));
+}
+// Jp, 2026-12-01: PRECIO DE ORIGEN vs PRECIO CON PROMOCIÓN.
+// precio_sin_iva/precio_con_iva = precio de origen (lista). precio_promo_* = precio con
+// promoción; si está vigente, ESE es el precio que se cobra y contra el que se valida
+// (así una venta en promoción no pide autorización de Dirección). Fechas nulas = vigente.
+function catPromoVigente(c,hoy){
+  if(!c) return false;
+  if(c.precio_promo_sin_iva==null&&c.precio_promo_con_iva==null) return false;
+  const h=hoy||hoyMX();
+  if(c.promo_inicio&&h<c.promo_inicio) return false;
+  if(c.promo_fin&&h>c.promo_fin) return false;
+  return true;
+}
+function catPrecioEfectivo(c){
+  const n=v=>(v==null||v===''||isNaN(Number(v)))?null:Number(v);
+  const origenSin=n(c.precio_sin_iva)!=null?n(c.precio_sin_iva):n(c.precio_lista);
+  const origenCon=n(c.precio_con_iva);
+  if(catPromoVigente(c)){
+    let pSin=n(c.precio_promo_sin_iva), pCon=n(c.precio_promo_con_iva);
+    if(pSin==null&&pCon!=null) pSin=Math.round(pCon/1.16*100)/100;
+    if(pCon==null&&pSin!=null) pCon=Math.round(pSin*1.16*100)/100;
+    return {sin:(pSin!=null?pSin:origenSin), con:(pCon!=null?pCon:origenCon), origenSin, origenCon, enPromo:true};
+  }
+  return {sin:origenSin, con:origenCon, origenSin, origenCon, enPromo:false};
 }
 // Jp, 2026-11-28: precio del catálogo para autollenar el subtotal (null si no tiene).
 function catProyPrecio(tipo,nombre){
@@ -37798,8 +37826,8 @@ const SOL_RE_CURSO=/CURSO|DIPLOMADO|TALLER|COMBO|CIERRE COMPLETO|AGUINALDO|MASTE
 // A partir del 30-nov ya no se puede mandar a facturar; se factura cada taller por separado.
 const COMBO_NOI_FIN='2026-11-30';
 function solEsCombo(c){const t=String(c||'');return /COMBO|CIERRE COMPLETO/i.test(t)&&/AGUINALDO|CIERRE/i.test(t);}
-function solComboCerrado(c){return solEsCombo(c)&&todayLocal()>=COMBO_NOI_FIN;}
-const SOL_MSG_COMBO_CERRADO='El combo NOI 2026 (Aguinaldo + Cierre de Año) dejó de venderse el 30 de noviembre. Factura cada taller por separado.';
+function solComboCerrado(c){return solEsCombo(c)&&hoyMX()>COMBO_NOI_FIN;}
+const SOL_MSG_COMBO_CERRADO='El combo NOI 2026 (Aguinaldo + Cierre de Año) se vendió hasta el 30 de noviembre. Factura cada taller por separado.';
 // ¿Este concepto lleva alumno en Academia? Con tipo de servicio elegido manda el tipo (24/7 y en vivo SÍ; lo demás NO);
 // sin tipo (p. ej. al reparar una solicitud vieja) se infiere por el nombre.
 function solRequiereAcademia(concepto,tipo){
@@ -41720,21 +41748,36 @@ function catOrdenar(col){_catOrden=_catOrden.c===col?{c:col,asc:!_catOrden.asc}:
 async function catGuardarPrecio(id,valor,el,campo){
   // Jp, 2026-11-30: dos casillas por producto — precio_sin_iva y precio_con_iva. Al capturar
   // una, si la otra está vacía se deriva con 16% (sin×1.16 / con÷1.16). Ambas quedan editables.
-  campo=(campo==='precio_con_iva')?'precio_con_iva':'precio_sin_iva';
+  // Jp, 2026-12-01: también se editan aquí el precio con promoción y su vigencia.
+  const CAMPOS=['precio_sin_iva','precio_con_iva','precio_promo_sin_iva','precio_promo_con_iva'];
+  const FECHAS=['promo_inicio','promo_fin'];
+  if(FECHAS.includes(campo)){
+    const it0=_catItems.find(x=>x.id===id); if(!it0) return;
+    const f=String(valor).trim()||null; const prev=it0[campo]; it0[campo]=f;
+    if(el){el.style.background='#fffbe6';}
+    const {error:e0}=await sb.from('catalogo_items').update({[campo]:f,updated_at:new Date().toISOString()}).eq('id',id);
+    if(e0){ it0[campo]=prev; if(el){el.style.background='#fde8e8';el.title='No se pudo guardar: '+e0.message;} return; }
+    if(el){el.style.background='#e8f7ee';setTimeout(()=>{if(el)el.style.background='';},900);}
+    return;
+  }
+  campo=CAMPOS.includes(campo)?campo:'precio_sin_iva';
+  const esPromo=campo.startsWith('precio_promo');
   const v=String(valor).trim()===''?null:Number(valor);
   if(v!=null&&(isNaN(v)||v<0)){ if(el){el.style.borderColor='#c0392b';} return; }
-  const it=_catItems.find(x=>x.id===id); if(!it) return; const prevS=it.precio_sin_iva,prevC=it.precio_con_iva;
+  const it=_catItems.find(x=>x.id===id); if(!it) return;
+  const prevS=it.precio_sin_iva,prevC=it.precio_con_iva,prevPS=it.precio_promo_sin_iva,prevPC=it.precio_promo_con_iva;
   it[campo]=v;
   const patch={[campo]:v,updated_at:new Date().toISOString()};
   if(v!=null){
-    if(campo==='precio_sin_iva' && it.precio_con_iva==null){ it.precio_con_iva=Math.round(v*1.16*100)/100; patch.precio_con_iva=it.precio_con_iva; }
-    if(campo==='precio_con_iva' && it.precio_sin_iva==null){ it.precio_sin_iva=Math.round(v/1.16*100)/100; patch.precio_sin_iva=it.precio_sin_iva; }
+    const par=esPromo?['precio_promo_sin_iva','precio_promo_con_iva']:['precio_sin_iva','precio_con_iva'];
+    if(campo===par[0] && it[par[1]]==null){ it[par[1]]=Math.round(v*1.16*100)/100; patch[par[1]]=it[par[1]]; }
+    if(campo===par[1] && it[par[0]]==null){ it[par[0]]=Math.round(v/1.16*100)/100; patch[par[0]]=it[par[0]]; }
   }
   if(el){el.style.borderColor='var(--border)';el.style.background='#fffbe6';}
   const {error}=await sb.from('catalogo_items').update(patch).eq('id',id);
-  if(error){ it.precio_sin_iva=prevS; it.precio_con_iva=prevC; if(el){el.style.background='#fde8e8';el.title='No se pudo guardar: '+error.message;} return; }
+  if(error){ it.precio_sin_iva=prevS; it.precio_con_iva=prevC; it.precio_promo_sin_iva=prevPS; it.precio_promo_con_iva=prevPC; if(el){el.style.background='#fde8e8';el.title='No se pudo guardar: '+error.message;} return; }
   if(el){el.style.background='#e8f7ee';setTimeout(()=>{if(el)el.style.background='';},900);}
-  if(patch.precio_con_iva!==undefined||patch.precio_sin_iva!==undefined) catPintarTablaItems();
+  if(Object.keys(patch).some(k=>k.startsWith('precio'))) catPintarTablaItems();
 }
 function catPintarItems(){
   const fams=[...new Set(_catItems.map(i=>i.familia||'(sin familia)'))].sort();
@@ -41756,12 +41799,12 @@ function catPintarTablaItems(){
   if(_catSoloRev)L=L.filter(i=>!i.revisado);
   if(q)L=L.filter(i=>catNorm(i.codigo+' '+i.nombre).includes(q)||i._al.some(a=>a.alias_norm.includes(q)));
   const {c,asc}=_catOrden,d=asc?1:-1;
-  const val=i=>c==='alias'?i._al.length:c==='uso'?i._uso:c==='precio'?(+i.precio_sin_iva||0):c==='precio_con'?(+i.precio_con_iva||0):String(i[c]||'').toLowerCase();
+  const val=i=>c==='alias'?i._al.length:c==='uso'?i._uso:c==='precio'?(+i.precio_sin_iva||0):c==='precio_con'?(+i.precio_con_iva||0):c==='precio_promo'?(+i.precio_promo_con_iva||0):String(i[c]||'').toLowerCase();
   L.sort((a,b)=>{const x=val(a),y=val(b);return (x<y?-1:x>y?1:0)*d;});
   const th=(k,l,al)=>`<th onclick="catOrdenar('${k}')" style="padding:8px 10px;text-align:${al||'left'};font-size:11px;color:var(--text2);cursor:pointer;white-space:nowrap;border-bottom:1px solid var(--border);background:#f8fafb;">${l}${_catOrden.c===k?(_catOrden.asc?' ▲':' ▼'):''}</th>`;
   document.getElementById('catConteo').textContent=L.length+' de '+_catItems.length;
-  box.innerHTML=`<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr>${th('codigo','Código')}${th('nombre','Nombre')}${th('familia','Familia')}${th('rubro_ingreso','Rubro ingreso')}${th('precio','Precio (sin IVA)','right')}${th('precio_con','Precio (con IVA)','right')}${th('alias','Alias','right')}${th('uso','Usos en ingresos','right')}${th('revisado','Estado')}<th style="border-bottom:1px solid var(--border);background:#f8fafb;"></th></tr></thead><tbody>
-  ${L.map(i=>`<tr style="border-bottom:1px solid #eef1f3;"><td style="padding:7px 10px;font-family:'JetBrains Mono',monospace;font-size:11px;">${solEsc(i.codigo)}</td><td style="padding:7px 10px;font-weight:600;">${solEsc(i.nombre)}${i.activo?'':' <span style="color:#999;font-weight:400;">(inactivo)</span>'}</td><td style="padding:7px 10px;">${solEsc(i.familia||'')}</td><td style="padding:7px 10px;">${solEsc(i.rubro_ingreso||'')}</td><td style="padding:7px 10px;text-align:right;"><input type="number" step="0.01" min="0" value="${i.precio_sin_iva!=null?i.precio_sin_iva:''}" placeholder="—" onchange="catGuardarPrecio('${i.id}',this.value,this,'precio_sin_iva')" style="width:90px;padding:4px 6px;border:1px solid var(--border);border-radius:5px;font-size:11px;text-align:right;"></td><td style="padding:7px 10px;text-align:right;"><input type="number" step="0.01" min="0" value="${i.precio_con_iva!=null?i.precio_con_iva:''}" placeholder="—" onchange="catGuardarPrecio('${i.id}',this.value,this,'precio_con_iva')" style="width:90px;padding:4px 6px;border:1px solid #c7b8e8;border-radius:5px;font-size:11px;text-align:right;background:#faf8ff;"></td><td style="padding:7px 10px;text-align:right;">${i._al.length}</td><td style="padding:7px 10px;text-align:right;">${i._uso}</td><td style="padding:7px 10px;">${i.revisado?'<span style="background:#E8F5E9;color:#2E7D32;padding:2px 8px;border-radius:10px;font-size:11px;">Revisado</span>':'<span style="background:#FFF3E0;color:#B45309;padding:2px 8px;border-radius:10px;font-size:11px;">Por revisar</span>'}</td><td style="padding:7px 10px;text-align:right;"><button onclick="catEditarModal('${i.id}')" style="border:1px solid var(--border);background:#fff;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer;">Abrir</button></td></tr>`).join('')||'<tr><td colspan="10" style="padding:20px;text-align:center;color:var(--text3);">Sin resultados</td></tr>'}
+  box.innerHTML=`<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr>${th('codigo','Código')}${th('nombre','Nombre')}${th('familia','Familia')}${th('rubro_ingreso','Rubro ingreso')}${th('precio','Precio (sin IVA)','right')}${th('precio_con','Precio (con IVA)','right')}${th('precio_promo','Promo (con IVA)','right')}<th style="padding:8px 10px;text-align:left;font-size:11px;color:var(--text2);white-space:nowrap;border-bottom:1px solid var(--border);background:#f8fafb;">Vigencia promo</th>${th('alias','Alias','right')}${th('uso','Usos en ingresos','right')}${th('revisado','Estado')}<th style="border-bottom:1px solid var(--border);background:#f8fafb;"></th></tr></thead><tbody>
+  ${L.map(i=>`<tr style="border-bottom:1px solid #eef1f3;"><td style="padding:7px 10px;font-family:'JetBrains Mono',monospace;font-size:11px;">${solEsc(i.codigo)}</td><td style="padding:7px 10px;font-weight:600;">${solEsc(i.nombre)}${i.activo?'':' <span style="color:#999;font-weight:400;">(inactivo)</span>'}</td><td style="padding:7px 10px;">${solEsc(i.familia||'')}</td><td style="padding:7px 10px;">${solEsc(i.rubro_ingreso||'')}</td><td style="padding:7px 10px;text-align:right;"><input type="number" step="0.01" min="0" value="${i.precio_sin_iva!=null?i.precio_sin_iva:''}" placeholder="—" onchange="catGuardarPrecio('${i.id}',this.value,this,'precio_sin_iva')" style="width:90px;padding:4px 6px;border:1px solid var(--border);border-radius:5px;font-size:11px;text-align:right;"></td><td style="padding:7px 10px;text-align:right;"><input type="number" step="0.01" min="0" value="${i.precio_con_iva!=null?i.precio_con_iva:''}" placeholder="—" onchange="catGuardarPrecio('${i.id}',this.value,this,'precio_con_iva')" style="width:90px;padding:4px 6px;border:1px solid #c7b8e8;border-radius:5px;font-size:11px;text-align:right;background:#faf8ff;"></td><td style="padding:7px 10px;text-align:right;"><input type="number" step="0.01" min="0" value="${i.precio_promo_con_iva!=null?i.precio_promo_con_iva:''}" placeholder="—" title="Precio con promoción (con IVA). Si está vigente, es el que se cobra y contra el que se valida." onchange="catGuardarPrecio('${i.id}',this.value,this,'precio_promo_con_iva')" style="width:90px;padding:4px 6px;border:1px solid #f0b37e;border-radius:5px;font-size:11px;text-align:right;background:#fff8f0;">${catPromoVigente(i)?'<div style="font-size:9.5px;color:#B45309;font-weight:700;">vigente</div>':''}</td><td style="padding:7px 10px;white-space:nowrap;"><input type="date" value="${i.promo_inicio||''}" title="Inicio de la promoción (vacío = sin límite)" onchange="catGuardarPrecio('${i.id}',this.value,this,'promo_inicio')" style="padding:3px 4px;border:1px solid var(--border);border-radius:5px;font-size:10.5px;"> <input type="date" value="${i.promo_fin||''}" title="Fin de la promoción (vacío = sin límite)" onchange="catGuardarPrecio('${i.id}',this.value,this,'promo_fin')" style="padding:3px 4px;border:1px solid var(--border);border-radius:5px;font-size:10.5px;"></td><td style="padding:7px 10px;text-align:right;">${i._al.length}</td><td style="padding:7px 10px;text-align:right;">${i._uso}</td><td style="padding:7px 10px;">${i.revisado?'<span style="background:#E8F5E9;color:#2E7D32;padding:2px 8px;border-radius:10px;font-size:11px;">Revisado</span>':'<span style="background:#FFF3E0;color:#B45309;padding:2px 8px;border-radius:10px;font-size:11px;">Por revisar</span>'}</td><td style="padding:7px 10px;text-align:right;"><button onclick="catEditarModal('${i.id}')" style="border:1px solid var(--border);background:#fff;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer;">Abrir</button></td></tr>`).join('')||'<tr><td colspan="12" style="padding:20px;text-align:center;color:var(--text3);">Sin resultados</td></tr>'}
   </tbody></table>`;
 }
 // Jp, 2026-11-29: jalar precios de Shopify. Los precios por variante ya están
