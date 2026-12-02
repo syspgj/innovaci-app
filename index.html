@@ -1825,8 +1825,34 @@ async function academiaInscribirOdooDetalle(inscripcionId,btn){
     if(j.inscritos){ alert('✅ Inscrito en Odoo correctamente.'); }
     else if(j.ya_estaban){ alert('ℹ Este alumno ya estaba inscrito en su curso de Odoo.'); }
     else { alert('No se procesó la inscripción. Revisa que la generación tenga un curso de Odoo ligado.'); return reactivar(); }
+    // Reinstalar el acceso borra la marca de revocado: éste es el "un clic"
+    // de vuelta cuando el cliente paga tarde o fue un corte equivocado.
+    try{ await sb.from('academia_inscripciones').update({acceso_revocado_at:null,acceso_revocado_motivo:null}).eq('id',inscripcionId); }catch(e){}
     academiaVerFicha(inscripcionId);
   }catch(e){ alert('No se pudo inscribir en Odoo: '+(e.message||e)); reactivar(); }
+}
+// Jp, 2026-12-02: quitar el acceso en Nodo cuando venció. Es destructivo
+// —el alumno pierde su avance en Odoo, decisión tomada a conciencia— así que
+// va con una confirmación que lo dice sin adornos, se hace de uno en uno y
+// queda en bitácora. Se deshace con el botón "Inscribir en Odoo".
+async function academiaQuitarAccesoOdoo(inscripcionId,btn){
+  const motivo=prompt('¿Por qué se le quita el acceso?\n\nQueda guardado en su expediente.','Acceso vencido');
+  if(motivo===null) return;
+  if(!confirm('Esto le QUITA el curso en Nodo a este alumno.\n\n• Deja de poder entrar al contenido.\n• Pierde su avance en Odoo (si vuelve a contratar, empieza de cero).\n• Su expediente aquí —asistencias, prácticas, constancias— no se toca.\n\nSe puede deshacer con "Inscribir en Odoo".\n\n¿Continuar?')) return;
+  const txt=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent='Quitando…';}
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const r=await fetch('/api/odoo-desinscribir',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({inscripcion_ids:[inscripcionId],motivo:motivo||'Acceso vencido',confirmar:true})});
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok) throw new Error(j.error||('Error '+r.status));
+    if(j.errores&&j.errores.length) throw new Error(j.errores[0].error);
+    const h=(j.hechos||[])[0];
+    alert(h&&h.cursos_quitados ? '✅ Acceso retirado en Nodo.' : 'ℹ No había nada que quitar en Nodo; de todos modos quedó marcado como revocado.');
+    academiaVerFicha(inscripcionId);
+  }catch(e){
+    alert('No se pudo quitar el acceso: '+(e.message||e));
+    if(btn){btn.disabled=false;btn.textContent=txt;}
+  }
 }
 // Jp, 2026-11-25: da acceso de portal al alumno. En Odoo 19 ya no se puede
 // generar liga de signup por RPC, así que el endpoint le pone una contraseña
@@ -2339,6 +2365,21 @@ function circuloChip(part,chico){
   const plan=s.plan==='socio_pro'?'Socio Pro':'Socio';
   const tit=`Miembro de Círculo Innovaci ${s.especialidad||''} · ${plan}${s.numero_miembro?' · '+s.numero_miembro:''}${s.fecha_vencimiento?' · vence '+s.fecha_vencimiento:''}`;
   return `<span title="${tit}" style="display:inline-block;background:linear-gradient(135deg,#6B3FA0,#4b2b78);color:#fff;border-radius:20px;padding:${chico?'1px 8px':'3px 11px'};font-size:${chico?'9.5px':'11px'};font-weight:700;white-space:nowrap;vertical-align:middle;">◆ Círculo ${plan}</span>`;
+}
+// Jp, 2026-12-02: desde noviembre el acceso a las grabaciones dura 1 año.
+// acceso_contenido_hasta es la vigencia del CONTENIDO — distinta de
+// fecha_fin_laboratorio, que es la ventana de prácticas. NULL = ilimitado
+// (todo lo anterior y los cursos que un socio tiene por su membresía).
+function academiaChipVigenciaContenido(insc){
+  if(insc?.acceso_revocado_at){
+    return `<div style="margin-top:4px;"><span style="display:inline-block;background:#fdecea;color:#c0392b;border-radius:10px;padding:2px 9px;font-size:10.5px;font-weight:700;" title="${solEsc(insc.acceso_revocado_motivo||'')}">Acceso revocado</span></div>`;
+  }
+  const f=insc?.acceso_contenido_hasta;
+  if(!f) return '<div style="margin-top:4px;font-size:10.5px;color:var(--text3);">Acceso al contenido: sin vencimiento</div>';
+  const d=Math.round((new Date(f+'T00:00:00Z')-new Date(hoyMX()+'T00:00:00Z'))/86400000);
+  const col=d<0?'#c0392b':d<=30?'#b9770e':'var(--text3)';
+  const txt=d<0?`venció hace ${-d} d`:d===0?'vence hoy':`en ${d} d`;
+  return `<div style="margin-top:4px;font-size:10.5px;color:${col};font-weight:${d<=30?'700':'400'};">Acceso al contenido hasta ${fmtFecha(f)} · ${txt}</div>`;
 }
 function academiaAccesoLetra(n){return n==='premium'?'PM':n==='plus'?'P':'E';}
 function academiaPct(v){return v==null?'—':Math.round(v*100)+'%';}
@@ -4851,6 +4892,7 @@ async function academiaVerFicha(inscripcionId){
       <div style="text-align:right;">
         <div style="font-size:12px;color:var(--text3);">${insc.generacion?.curso?.sistema?.clave} · ${insc.generacion?.clave}</div>
         <div style="font-size:13px;font-weight:600;">Acceso ${academiaAccesoLabel(insc.nivel_acceso)}</div>
+        ${academiaChipVigenciaContenido(insc)}
         <div style="margin-top:8px;">
           ${insc.odoo_inscrito_at
             ? `<span style="display:inline-block;background:#e6f6ee;color:#1e8449;border-radius:10px;padding:3px 10px;font-size:11px;font-weight:700;" title="Inscrito en Odoo el ${new Date(insc.odoo_inscrito_at).toLocaleString('es-MX')}">✅ Inscrito en Odoo</span>`
@@ -4860,6 +4902,7 @@ async function academiaVerFicha(inscripcionId){
             ? `<span style="font-size:10px;color:#1e8449;">🔑 Acceso enviado ${new Date(insc.atencion.acceso_enviado_at).toLocaleDateString('es-MX')}</span> · <a href="#" onclick="academiaEnviarAccesoOdoo('${inscripcionId}',this);return false;" style="font-size:10px;color:#5b3fa0;">reenviar</a>`
             : `<button onclick="academiaEnviarAccesoOdoo('${inscripcionId}',this)" title="Crea su acceso de portal y le manda su usuario y contraseña temporal por nuestro correo" style="background:#0f8b8d;color:#fff;border:none;border-radius:7px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">🔑 Enviar acceso</button>`}</div>
           <div style="margin-top:6px;"><button onclick="academiaResetPassOdoo('${inscripcionId}',this)" title="Regenera su contraseña y se la reenvía por correo" style="background:#fff;color:#c0392b;border:1px solid #c0392b;border-radius:7px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">🔄 Resetear contraseña</button></div>
+          ${insc.odoo_inscrito_at?`<div style="margin-top:6px;"><button onclick="academiaQuitarAccesoOdoo('${inscripcionId}',this)" title="Le quita el curso en Nodo. Pierde su avance en Odoo; se puede deshacer volviéndolo a inscribir." style="background:#fff;color:#7f8c8d;border:1px solid var(--border);border-radius:7px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">⛔ Quitar acceso en Nodo</button></div>`:''}
         </div>
       </div>
     </div>
