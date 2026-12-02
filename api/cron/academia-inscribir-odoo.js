@@ -46,12 +46,23 @@ async function telegram(token, chatId, texto) {
   if (!r.ok || j.ok === false) throw new Error('Telegram: ' + JSON.stringify(j).slice(0, 300));
 }
 
-// La URL propia del despliegue. En Vercel VERCEL_URL no trae el esquema.
-function baseUrl(req) {
-  if (process.env.APP_BASE_URL) return String(process.env.APP_BASE_URL).replace(/\/+$/, '');
-  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
-  const host = req.headers['x-forwarded-host'] || req.headers.host;
-  return `https://${host}`;
+// La URL por la que el cron se llama a sí mismo.
+//
+// Jp, 2026-12-02 — ARREGLO. Esto usaba VERCEL_URL, que es la URL del
+// despliegue (innovaci-xxxxx-grupo-innovaci.vercel.app), y el proyecto tiene
+// la protección SSO de Vercel encendida en "todo menos los dominios propios".
+// O sea: desde ahí NADA responde sin iniciar sesión en Vercel. El cron pegaba
+// contra esa URL, Vercel le devolvía su propio 401 —un JSON cuyo campo
+// 'error' es un objeto, por eso el aviso decía "[object Object]"— y el alta
+// en Nodo no corría. El único host que no pide SSO es el dominio propio.
+//
+// Por eso se va SIEMPRE al dominio propio. VERCEL_URL ya no se usa: no es que
+// falle a veces, es que nunca va a funcionar mientras la protección esté
+// puesta. Las cabeceras de la petición tampoco sirven: a un cron lo invoca
+// Vercel contra el host del despliegue, no contra el dominio.
+const DOMINIO = 'https://os.innovaci.com.mx';
+function baseUrl() {
+  return String(process.env.APP_BASE_URL || DOMINIO).replace(/\/+$/, '');
 }
 
 function horas(x) { return Math.floor((Date.now() - new Date(x).getTime()) / 3600000); }
@@ -75,19 +86,30 @@ export default async function handler(req, res) {
     let resultado = { procesadas: 0, inscritos: 0, ya_estaban: 0, errores: [] };
     if (!dryRun) {
       if (!secreto) return res.status(200).json({ ok: false, error: 'Falta CRON_SECRET para llamar a odoo-inscribir' });
-      const r = await fetch(`${baseUrl(req)}/api/odoo-inscribir`, {
+      const r = await fetch(`${baseUrl()}/api/odoo-inscribir`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${secreto}` },
         body: JSON.stringify({ solo_pendientes: true, limite: LIMITE }),
       });
       const j = await r.json().catch(() => ({}));
       if (!j.ok) {
+        // El error puede venir como texto (nuestro) o como objeto (de la
+        // plataforma). String() sobre un objeto da "[object Object]", que fue
+        // exactamente lo que se estuvo avisando cuatro horas seguidas sin
+        // decir nada útil. Se aplana a algo legible.
+        const detalle = (() => {
+          const e = j.error;
+          if (!e) return `HTTP ${r.status}`;
+          if (typeof e === 'string') return e;
+          if (typeof e === 'object') return `${e.code || 'error'}: ${e.message || JSON.stringify(e).slice(0, 200)} (HTTP ${r.status})`;
+          return `${String(e)} (HTTP ${r.status})`;
+        })();
         // Que el endpoint falle entero SÍ se avisa: significa que nadie se está
         // inscribiendo y el silencio sería engañoso.
         if (BOT && CHAT) {
-          await telegram(BOT, CHAT, `🔴 <b>Alta en Nodo detenida</b>\nEl proceso automático no pudo correr: ${esc(j.error || ('error ' + r.status))}\nMientras tanto nadie se está inscribiendo en Nodo solo.`).catch(() => {});
+          await telegram(BOT, CHAT, `🔴 <b>Alta en Nodo detenida</b>\nEl proceso automático no pudo correr: ${esc(detalle)}\nMientras tanto nadie se está inscribiendo en Nodo solo.\n\nAvísenle a Dirección con este mensaje.`).catch(() => {});
         }
-        return res.status(200).json({ ok: false, error: j.error || ('Error ' + r.status) });
+        return res.status(200).json({ ok: false, error: detalle, destino: baseUrl() });
       }
       resultado = j;
     }
