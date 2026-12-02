@@ -2005,6 +2005,47 @@ async function academiaNuevoCerrarGuardar(id,motivo){
   academiaRefrescarNuevos();
 }
 
+// Lista de los accesos dados con serie pendiente de Aspel (Jp, 2026-12-02).
+// Sin esto, "se lo damos y luego vemos" se convierte en que nadie lo vuelve a
+// ver. Aparece arriba en el Resumen de Academia hasta que se cierre cada uno.
+async function acadSeriePendienteBannerHtml(){
+  const {data,error}=await sb.from('academia_inscripciones')
+    .select('id,folio,serie_pendiente_at,serie_pendiente_por,participante:participante_id(nombre),generacion:generacion_id(clave,curso:curso_id(nombre)),solicitud:serie_pendiente_solicitud_id(id,cliente_nombre,licencia_estado)')
+    .not('serie_pendiente_solicitud_id','is',null).is('serie_conciliada_at',null)
+    .order('serie_pendiente_at',{ascending:true});
+  if(error||!data||!data.length) return '';
+  const filas=data.map(r=>{
+    const yaHayClave=r.solicitud?.licencia_estado==='asignadas';
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 0;border-top:1px solid rgba(217,142,4,.18);">
+      <div style="min-width:240px;">
+        <div style="font-size:12.5px;font-weight:700;color:var(--navy);">${solEsc(r.participante?.nombre||'—')}</div>
+        <div style="font-size:11px;color:var(--text2);">${solEsc(r.generacion?.curso?.nombre||r.generacion?.clave||'')} · ${solEsc(r.folio||'')}</div>
+        <div style="font-size:10.5px;color:var(--text3);">Respaldo: ${solEsc(r.solicitud?.cliente_nombre||'venta facturada')} · desde ${fmtFecha((r.serie_pendiente_at||'').slice(0,10))}</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        ${yaHayClave?'<span style="font-size:11px;font-weight:700;color:#1e8449;">Aspel ya entregó la clave</span>':'<span style="font-size:11px;color:#D98E04;">Aspel aún no entrega</span>'}
+        <button onclick="acadSerieConciliar('${r.id}')" style="background:${yaHayClave?'#1e8449':'#fff'};color:${yaHayClave?'#fff':'var(--text2)'};border:1px solid ${yaHayClave?'#1e8449':'var(--border)'};border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">Capturar serie</button>
+      </div>
+    </div>`;
+  }).join('');
+  return `<div style="background:#FDF6E8;border:1px solid #EBD9AE;border-radius:10px;padding:12px 14px;margin-bottom:14px;">
+    <div style="font-size:13px;font-weight:800;color:#7a5c00;">⏳ Accesos con serie pendiente de Aspel (${data.length})</div>
+    <div style="font-size:11.5px;color:#7a5c00;margin:3px 0 4px;">Ya tienen su taller porque la venta está facturada, pero falta la clave de prepago. En cuanto Aspel la entregue, captúrala aquí para cerrarlos.</div>
+    ${filas}
+  </div>`;
+}
+async function acadSerieConciliar(inscripcionId){
+  const serie=prompt('Captura la serie que entregó Aspel para este acceso:');
+  if(serie===null) return;
+  const v=String(serie).trim().toUpperCase();
+  if(v.length<4) return alert('La serie se ve incompleta. Captúrala completa o cancela.');
+  const {error}=await sb.from('academia_inscripciones').update({
+    serie_conciliada_at:new Date().toISOString(), serie_conciliada_valor:v,
+  }).eq('id',inscripcionId);
+  if(error) return alert('No se pudo guardar: '+error.message);
+  try{uiToast('✅ Serie capturada · '+v);}catch(e){}
+  renderAcademiaDashboard();
+}
 async function renderAcademiaDashboard(){
   academiaDispararChequeoEvaluaciones();
   const mc=document.getElementById('mainContent');
@@ -2201,11 +2242,13 @@ async function renderAcademiaDashboard(){
   const nuevosAsistHtml=await academiaNuevosAsistentesHtml();
   const tallerSolHtml=await acadTallerSolBannerHtml();
   const circuloSolHtml=await circuloSolBannerHtml();
+  const seriePendHtml=await acadSeriePendienteBannerHtml();
   mc.innerHTML=`
   <div style="margin-bottom:16px;">
     <div style="font-size:18px;font-weight:600;color:var(--text);">Resumen de Academia</div>
     <div style="font-size:12px;color:var(--text3);">Cursos activos y próximos vencimientos de prácticas.</div>
   </div>
+  ${seriePendHtml}
   ${circuloSolHtml}
   ${tallerSolHtml}
   ${nuevosAsistHtml}
@@ -4215,11 +4258,13 @@ function academiaPintarParticipantes(){
 // registros de Innovaci (sistemas de cartera o suscripciones). Igual que un
 // socio de Círculo entra a un curso por su membresía.
 function acadBeneficioNoiModal(generacionId){
-  window._benNoiGen=generacionId; window._benNoiVal=null;
+  window._benNoiGen=generacionId; window._benNoiVal=null; window._benNoiRespaldo=null;
   solModal(`<div style="font-size:16px;font-weight:800;margin-bottom:2px;">🎁 Acceso por beneficio — NOI Asistente</div>
    <div style="font-size:12px;color:var(--text3);margin-bottom:14px;">Da acceso al taller sin venta, validando que el cliente tenga una serie de NOI Asistente vigente que Innovaci tenga en registros (sistemas de cartera o suscripciones).</div>
-   ${solFld('Número de serie de NOI Asistente',`<div style="display:flex;gap:8px;"><input id="bnSerie" style="${SOL_INPUT_STYLE}" placeholder="Ej. JMLOGISTIC" oninput="window._benNoiVal=null;var b=document.getElementById('bnResult');if(b)b.innerHTML='';"><button onclick="acadBeneficioNoiValidar()" style="background:#0D2240;color:#fff;border:none;border-radius:6px;padding:0 16px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;">Validar</button></div>`)}
+   ${solFld('Número de serie de NOI Asistente',`<div style="display:flex;gap:8px;"><input id="bnSerie" style="${SOL_INPUT_STYLE}" placeholder="Ej. JMLOGISTIC" oninput="window._benNoiVal=null;window._benNoiRespaldo=null;var b=document.getElementById('bnResult');if(b)b.innerHTML='';"><button onclick="acadBeneficioNoiValidar()" style="background:#0D2240;color:#fff;border:none;border-radius:6px;padding:0 16px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;">Validar</button></div>`)}
    <div id="bnResult" style="margin:-4px 0 10px;"></div>
+   <div id="bnRespaldoWrap" style="display:none;margin:-2px 0 10px;"></div>
+   <div style="text-align:right;margin:-4px 0 8px;"><button type="button" onclick="acadBenefNoiAbrirRespaldo()" style="background:none;border:none;color:var(--teal);font-size:11.5px;font-weight:700;cursor:pointer;padding:0;text-decoration:underline;">¿La serie todavía no llega de Aspel?</button></div>
    <div style="height:1px;background:var(--border);margin:6px 0 12px;"></div>
    <div style="font-size:12px;color:var(--text2);font-weight:700;margin-bottom:8px;">Datos del asistente que tomará el taller</div>
    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;">
@@ -4228,6 +4273,70 @@ function acadBeneficioNoiModal(generacionId){
    </div>
    ${solFld('Correo',`<input id="bnMail" type="email" style="${SOL_INPUT_STYLE}">`)}
    <div style="display:flex;gap:8px;margin-top:6px;"><button id="bnOk" onclick="acadBeneficioNoiGuardar()" style="background:#6B3FA0;color:#fff;border:none;border-radius:8px;padding:9px 18px;font-size:13px;font-weight:700;cursor:pointer;">Dar acceso</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 14px;cursor:pointer;">Cancelar</button></div>`);
+}
+// ── SERIE QUE AÚN NO LLEGA DE ASPEL (Jp, 2026-12-02) ────────────────────────
+// Planteado por Manuel en la reunión: hay NOI Asistente ya vendidos, cobrados y
+// facturados, pero Aspel todavía no entrega la clave de prepago. Sin serie la
+// app no dejaba registrar al asistente, y la autorización de Dirección tampoco
+// lo desbloqueaba: el candado estaba en el código, no en un permiso.
+//
+// El candado existe por una buena razón —no regalar el taller a quien no tiene
+// el sistema— así que no se quita: se cambia la prueba. En vez de la serie, el
+// respaldo es la VENTA FACTURADA. Si hay una solicitud de factura de NOI
+// Asistente a nombre de ese cliente, la venta está probada y el acceso procede.
+//
+// Queda marcado como serie pendiente y ligado a esa solicitud, para que cuando
+// Aspel entregue la clave se pueda cerrar el círculo en vez de que se nos
+// pierda el rastro.
+async function acadBenefNoiAbrirRespaldo(){
+  const w=document.getElementById('bnRespaldoWrap');
+  if(!w) return;
+  if(w.style.display==='block'){ w.style.display='none'; return; }
+  w.style.display='block';
+  w.innerHTML=`<div style="background:#FDF6E8;border:1px solid #EBD9AE;border-radius:8px;padding:11px 12px;">
+    <div style="font-size:12px;color:#7a5c00;line-height:1.5;margin-bottom:8px;">
+      Si Aspel todavía no entrega la clave pero la venta <b>ya está facturada</b>, puedes dar el acceso respaldándolo con esa venta. Queda marcado como <b>serie pendiente</b> y ligado a la factura.
+    </div>
+    <div style="display:flex;gap:8px;">
+      <input id="bnRespBuscar" placeholder="Busca por nombre del cliente" style="${SOL_INPUT_STYLE}" onkeydown="if(event.key==='Enter'){event.preventDefault();acadBenefNoiBuscarVentas();}">
+      <button type="button" onclick="acadBenefNoiBuscarVentas()" style="background:#0D2240;color:#fff;border:none;border-radius:6px;padding:0 16px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;">Buscar</button>
+    </div>
+    <div id="bnRespLista" style="margin-top:8px;"></div>
+  </div>`;
+  setTimeout(()=>{ document.getElementById('bnRespBuscar')?.focus(); },50);
+}
+async function acadBenefNoiBuscarVentas(){
+  const q=(document.getElementById('bnRespBuscar')?.value||'').trim();
+  const caja=document.getElementById('bnRespLista');
+  if(!caja) return;
+  if(q.length<3){ caja.innerHTML='<span style="font-size:11.5px;color:var(--red);">Escribe al menos 3 letras del nombre del cliente.</span>'; return; }
+  caja.innerHTML='<span style="font-size:11.5px;color:var(--text3);">Buscando ventas facturadas…</span>';
+  const {data,error}=await sb.from('solicitudes_factura')
+    .select('id,cliente_nombre,concepto,created_at,estatus,licencia_estado')
+    .ilike('cliente_nombre','%'+q+'%')
+    .or('concepto.ilike.%asistente%,concepto.ilike.%ASISTENTE%')
+    .order('created_at',{ascending:false}).limit(12);
+  if(error){ caja.innerHTML='<span style="font-size:11.5px;color:var(--red);">'+solEsc(error.message)+'</span>'; return; }
+  if(!data||!data.length){ caja.innerHTML='<span style="font-size:11.5px;color:var(--text3);">No hay ventas de NOI Asistente a nombre de ese cliente. Revisa cómo está escrito el nombre en la factura.</span>'; return; }
+  caja.innerHTML=data.map(r=>{
+    const et=(r.licencia_estado==='asignadas')?'<span style="color:#1e8449;font-weight:700;">clave ya asignada</span>':'<span style="color:#D98E04;font-weight:700;">sin clave todavía</span>';
+    return `<div style="border:1px solid var(--border);border-radius:7px;padding:8px 10px;margin-bottom:6px;background:#fff;">
+      <div style="font-size:12px;font-weight:700;color:var(--navy);">${solEsc(r.cliente_nombre||'—')}</div>
+      <div style="font-size:11px;color:var(--text2);margin:2px 0;">${solEsc((r.concepto||'').slice(0,120))}</div>
+      <div style="font-size:10.5px;color:var(--text3);">${fmtFecha((r.created_at||'').slice(0,10))} · ${solEsc(r.estatus||'')} · ${et}</div>
+      <button type="button" onclick="acadBenefNoiElegirRespaldo('${r.id}','${solEsc((r.cliente_nombre||'').replace(/'/g,"\\'"))}','${solEsc(((r.concepto||'').slice(0,70)).replace(/'/g,"\\'"))}')" style="margin-top:5px;background:var(--teal);color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">Usar esta venta como respaldo</button>
+    </div>`;
+  }).join('');
+}
+function acadBenefNoiElegirRespaldo(id,cliente,concepto){
+  window._benNoiRespaldo={id,texto:(cliente||'')+' · '+(concepto||'')};
+  window._benNoiVal=null; // el respaldo sustituye a la validación de serie
+  const box=document.getElementById('bnResult');
+  if(box) box.innerHTML=`<div style="background:#FDF6E8;border:1px solid #EBD9AE;border-radius:8px;padding:9px 12px;font-size:12px;color:#7a5c00;">
+    🧾 Se dará el acceso con <b>serie pendiente</b>, respaldado por la venta de <b>${solEsc(cliente)}</b>.
+    <button type="button" onclick="window._benNoiRespaldo=null;document.getElementById('bnResult').innerHTML='';" style="background:none;border:none;color:#7a5c00;font-size:11px;text-decoration:underline;cursor:pointer;padding:0 0 0 6px;">quitar</button>
+  </div>`;
+  const w=document.getElementById('bnRespaldoWrap'); if(w) w.style.display='none';
 }
 async function acadBeneficioNoiValidar(){
   const serie=document.getElementById('bnSerie')?.value?.trim();
@@ -4269,13 +4378,18 @@ async function acadBeneficioNoiGeneracionesDelGrupo(generacionId){
   return [generacionId, ...ids.filter(x=>x!==generacionId)];
 }
 
-async function acadBeneficioNoiInscribir({generacionId,nombre,mail,tel,serie,clienteCarteraId,serieFuente,serieCliente}){
+async function acadBeneficioNoiInscribir({generacionId,nombre,mail,tel,serie,clienteCarteraId,serieFuente,serieCliente,respaldoSolicitudId,respaldoTexto}){
   try{
     const {data:pid,error:ep}=await sb.rpc('academia_find_or_create_participante',{p_nombre:nombre,p_mail:mail||null,p_telefono:tel||null,p_cliente_id:clienteCarteraId||null});
     if(ep||!pid) return {ok:false,error:'No se pudo crear el participante: '+(ep?.message||'sin id')};
 
     const generaciones=await acadBeneficioNoiGeneracionesDelGrupo(generacionId);
-    const obs='Acceso por beneficio NOI Asistente · serie '+String(serie||'').toUpperCase()+(serieFuente?' · '+(serieFuente==='cartera'?'sistema en cartera':'suscripción'):'')+(serieCliente?' · titular: '+serieCliente:'');
+    const obs = respaldoSolicitudId
+      ? ('Acceso por beneficio NOI Asistente · SERIE PENDIENTE DE ASPEL · respaldado por la venta facturada '+(respaldoTexto||'')+' · se concilia cuando llegue la clave')
+      : ('Acceso por beneficio NOI Asistente · serie '+String(serie||'').toUpperCase()+(serieFuente?' · '+(serieFuente==='cartera'?'sistema en cartera':'suscripción'):'')+(serieCliente?' · titular: '+serieCliente:''));
+    const extraSerie = respaldoSolicitudId
+      ? {serie_pendiente_solicitud_id:respaldoSolicitudId, serie_pendiente_at:new Date().toISOString(), serie_pendiente_por:(userProfile?.nombre||currentUser?.email||null)}
+      : {};
 
     const hechas=[], nuevas=[], errores=[];
     let principal=null, yaExistiaPrincipal=false;
@@ -4294,7 +4408,7 @@ async function acadBeneficioNoiInscribir({generacionId,nombre,mail,tel,serie,cli
       const ver=((gen.curso?.nombre||'').match(new RegExp(sis+'\\s*(\\d{1,2})','i'))||[])[1]||'';
       const {data:folio,error:ef}=await sb.rpc('academia_generar_folio',{p_sistema:auto?'':(sis+ver),p_generacion:gen.clave,p_acceso:academiaAccesoLetra('esencial')});
       if(ef){ errores.push('Folio de '+gen.clave+': '+ef.message); continue; }
-      const fila={participante_id:pid,generacion_id:gid,nivel_acceso:'esencial',tipo:'entero',folio,origen:'beneficio_noi',observaciones:obs};
+      const fila={participante_id:pid,generacion_id:gid,nivel_acceso:'esencial',tipo:'entero',folio,origen:'beneficio_noi',observaciones:obs,...extraSerie};
       let {data:insNueva,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single();
       if(ei&&/origen/.test(ei.message||'')){ delete fila.origen; ({data:insNueva,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single()); }
       if(ei){ errores.push(gen.clave+': '+ei.message); continue; }
@@ -4326,17 +4440,29 @@ async function acadBeneficioNoiGuardar(){
   const tel=document.getElementById('bnTel')?.value?.trim()||null;
   const btn=document.getElementById('bnOk');
   if(!nombre) return alert('Captura el nombre del asistente que tomará el taller.');
-  const val=await acadBeneficioNoiValidar();
-  if(!val||!val.ok) return; // el cuadro ya muestra el motivo
+
+  // Dos caminos válidos: la serie vigente de siempre, o —cuando Aspel todavía
+  // no entrega la clave— una venta facturada que respalde el acceso.
+  const resp=window._benNoiRespaldo||null;
+  let val=null;
+  if(resp){
+    if(!confirm('Vas a dar el acceso SIN serie validada, respaldado por:\n\n'+resp.texto+'\n\nQueda marcado como "serie pendiente" y ligado a esa venta, para cerrarlo cuando Aspel entregue la clave.\n\n¿Continuar?')) return;
+  } else {
+    val=await acadBeneficioNoiValidar();
+    if(!val||!val.ok) return; // el cuadro ya muestra el motivo
+  }
   if(btn){btn.disabled=true;btn.textContent='Dando acceso…';}
   const reactivar=()=>{if(btn){btn.disabled=false;btn.textContent='Dar acceso';}};
-  const r=await acadBeneficioNoiInscribir({generacionId,nombre,mail,tel,serie,clienteCarteraId:val.cliente_cartera_id,serieFuente:val.fuente,serieCliente:val.cliente_nombre});
+  const r=await acadBeneficioNoiInscribir({generacionId,nombre,mail,tel,serie,
+    clienteCarteraId:val?val.cliente_cartera_id:null,
+    serieFuente:val?val.fuente:null, serieCliente:val?val.cliente_nombre:null,
+    respaldoSolicitudId:resp?resp.id:null, respaldoTexto:resp?resp.texto:null});
   if(!r.ok){ alert(r.error||'No se pudo dar el acceso.'); return reactivar(); }
   solCerrarModal();
   // El beneficio puede abarcar varios talleres; se dice en cuántos quedó para
   // que quien lo registró no tenga que ir a comprobarlo generación por generación.
   const _n=(r.talleres||[]).length;
-  const _extra=_n>1?(' · quedó en '+_n+' talleres del beneficio'):'';
+  const _extra=(_n>1?(' · quedó en '+_n+' talleres del beneficio'):'')+(resp?' · ⏳ serie pendiente de Aspel':'');
   try{uiToast((r.yaExistia?('ℹ Ya tenía acceso · folio '+r.folio):('✅ Acceso dado por beneficio · folio '+r.folio))+_extra);}catch(e){}
   if(r.errores&&r.errores.length) alert('Se dio el acceso al taller solicitado, pero algo falló en otro del mismo beneficio:\n\n'+r.errores.join('\n')+'\n\nRevísalo en esa generación.');
   academiaVerGeneracion(generacionId);
