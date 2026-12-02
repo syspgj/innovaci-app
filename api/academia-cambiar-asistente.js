@@ -40,8 +40,18 @@ export const config = { maxDuration: 60 };
 
 const SURL = process.env.SUPABASE_URL || 'https://ydwouspzneacxfixlmmv.supabase.co';
 const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+// Los avisos van por donde ya los venimos mandando (Jp, 2026-12-02):
+// Capacitación por su grupo de Telegram —es quien opera Nodo y emite
+// constancias, y lo primero que necesita saber es que no debe emitir una a
+// nombre del anterior—, y Ventas por correo al vendedor de la inscripción,
+// igual que las claves de licencia.
 const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const TG_CHAT = process.env.TELEGRAM_CHAT_DIPLOMADOS || process.env.TELEGRAM_CHAT_ID;
+const TG_CAPA = process.env.TELEGRAM_CAPACITACION_CHAT_ID || process.env.TELEGRAM_CHAT_ID;
+const RESEND = process.env.RESEND_API_KEY;
+const FROM_EMAIL = process.env.ACADEMIA_BIENVENIDA_FROM || 'Academia Innovaci <academia@os.innovaci.com.mx>';
+const CAPA_EMAIL = process.env.CAPACITACION_EMAIL || 'capacitacion@innovaci.com.mx';
+const LOGO_URL = 'https://os.innovaci.com.mx/img/propuesta-logo.png';
+const APP_URL = process.env.APP_URL || 'https://os.innovaci.com.mx';
 
 const uuidRe = /^[0-9a-f-]{36}$/i;
 const mailRe = /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i;
@@ -101,17 +111,68 @@ async function llamarInterno(req, ruta, body) {
   const j = await r.json().catch(() => ({}));
   return { status: r.status, ...j };
 }
-async function telegram(texto) {
-  if (!TG_TOKEN || !TG_CHAT) return false;
+async function telegramCapa(texto) {
+  if (!TG_TOKEN || !TG_CAPA) return false;
   const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: TG_CHAT, text: texto, parse_mode: 'HTML', disable_web_page_preview: true }),
+    body: JSON.stringify({ chat_id: TG_CAPA, text: texto, parse_mode: 'HTML', disable_web_page_preview: true }),
   }).catch(() => null);
   return !!(r && r.ok);
 }
 
-const SEL_INSC = 'id,folio,generacion_id,participante_id,odoo_inscrito_at,odoo_partner_id,atencion,'
-  + 'participante:participante_id(id,nombre,mail,telefono,cliente_cartera_id)';
+// Correo al vendedor, con la misma envoltura centrada de tabla anidada que el
+// resto de los correos (Outlook ignora max-width en un div).
+function correoHtml({ titulo, banda, saludo, cuerpo, pie }) {
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(titulo)}</title></head>
+<body style="margin:0;padding:0;background:#eef2f5;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef2f5;padding:24px 12px;">
+  <tr><td align="center">
+    <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:600px;max-width:600px;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e3e9ee;">
+      <tr><td align="center" style="padding:26px 24px 10px;background:#ffffff;">
+        <img src="${LOGO_URL}" alt="Innovaci" width="180" style="display:block;width:180px;max-width:70%;height:auto;">
+      </td></tr>
+      <tr><td align="center" style="background:#0D2240;padding:16px 24px;">
+        <div style="font-family:Arial,Helvetica,sans-serif;font-size:19px;font-weight:800;color:#ffffff;">${esc(banda)}</div>
+      </td></tr>
+      <tr><td style="padding:24px 28px 6px;font-family:Arial,Helvetica,sans-serif;">
+        <p style="margin:0 0 14px;font-size:15px;color:#1A2332;line-height:1.6;">${saludo}</p>
+        ${cuerpo}
+      </td></tr>
+      ${pie ? `<tr><td style="padding:4px 28px 10px;font-family:Arial,Helvetica,sans-serif;">
+        <p style="margin:0;font-size:13px;color:#5b6b7a;line-height:1.65;">${pie}</p></td></tr>` : ''}
+      <tr><td align="center" style="padding:22px 24px 26px;">
+        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;font-weight:700;color:#0D2240;">Grupo Innovaci</div>
+        <div style="font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#8BA0B8;margin-top:2px;">Academia Innovaci · Innovaci OS</div>
+      </td></tr>
+    </table>
+  </td></tr>
+</table></body></html>`;
+}
+function tablaDatos(filas) {
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e3e9ee;border-radius:10px;margin:4px 0 12px;">`
+    + filas.map(([k, v]) => `<tr>
+        <td style="padding:8px 12px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#8BA0B8;border-bottom:1px solid #f0f4f7;width:40%;">${esc(k)}</td>
+        <td style="padding:8px 12px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1A2332;border-bottom:1px solid #f0f4f7;">${v}</td>
+      </tr>`).join('')
+    + `</table>`;
+}
+async function correoVendedor(vendedorId, asunto, html) {
+  if (!RESEND || !vendedorId) return { ok: false, motivo: 'sin vendedor o sin RESEND_API_KEY' };
+  let vend = null;
+  try { vend = (await sbGet(`usuarios?id=eq.${vendedorId}&select=nombre,email`))[0]; } catch (e) { return { ok: false, motivo: String(e.message) }; }
+  if (!vend || !vend.email) return { ok: false, motivo: 'el vendedor no tiene correo registrado' };
+  const r = await fetch('https://api.resend.com/emails', {
+    method: 'POST', headers: { Authorization: `Bearer ${RESEND}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: FROM_EMAIL, to: [vend.email], cc: [CAPA_EMAIL], reply_to: CAPA_EMAIL, subject: asunto, html }),
+  }).catch(() => null);
+  if (!r || !r.ok) return { ok: false, motivo: 'Resend ' + (r ? r.status : 'sin respuesta'), a: vend.email };
+  return { ok: true, a: vend.email, nombre: vend.nombre };
+}
+
+const SEL_INSC = 'id,folio,generacion_id,participante_id,odoo_inscrito_at,odoo_partner_id,atencion,vendedor_id,vendedor_nombre_original,'
+  + 'participante:participante_id(id,nombre,mail,telefono,cliente_cartera_id,cliente:cliente_cartera_id(razon_social)),'
+  + 'generacion:generacion_id(clave,curso:curso_id(nombre))';
 
 async function candados(inscripcionId) {
   const [asis, cons] = await Promise.all([
@@ -175,17 +236,50 @@ export default async function handler(req, res) {
       }
       const cambio = fila && fila[0];
 
-      const aviso = `🔁 <b>Cambio de asistente — requiere autorización</b>\n\n`
+      const curso = `${insc.generacion?.curso?.nombre || ''} · ${insc.generacion?.clave || ''}`.trim();
+      const cuenta = insc.participante?.cliente?.razon_social || '';
+
+      // 1) Capacitación, por su grupo de Telegram: es quien opera Nodo y emite
+      //    constancias, y lo urgente es que no emita una a nombre del anterior.
+      const tg = await telegramCapa(`🔁 <b>Cambio de asistente — pendiente de autorización</b>\n\n`
         + `Inscripción: <b>${esc(insc.folio)}</b>\n`
+        + (curso ? `Curso: ${esc(curso)}\n` : '')
+        + (cuenta ? `Cuenta: ${esc(cuenta)}\n` : '')
         + `Asistente actual: ${esc(p.nombre || '—')} (${esc(p.mail || '—')})\n`
         + `Asistente correcto: <b>${esc(nombre)}</b> (${esc(mail)})\n`
         + `Motivo: ${esc(motivo)}\n`
         + (c.asistencias ? `\n⚠️ Ya hay ${c.asistencias} asistencia(s) capturada(s) del asistente actual.\n` : '')
-        + `\nLo pidió: ${esc(quien)}\nAutoriza en la app, en la ficha de la inscripción.`;
-      const ok = await telegram(aviso);
-      if (ok && cambio) await sbPatch(`academia_cambios_asistente?id=eq.${cambio.id}`, { telegram_avisado_at: new Date().toISOString() });
+        + `\n<b>No emitan constancia de esta inscripción hasta que se resuelva.</b>\n`
+        + `\nLo pidió: ${esc(quien)} · Lo autoriza Dirección en la ficha de la inscripción.`);
 
-      return res.status(200).json({ ok: true, cambio_id: cambio && cambio.id, estado: 'pendiente', avisos: { telegram: ok }, candados: c });
+      // 2) Ventas, por correo al vendedor de la inscripción — salvo que sea
+      //    quien lo está pidiendo, para no mandarle su propio aviso.
+      let mailVend = { ok: false, motivo: 'lo pidió el mismo vendedor' };
+      const vendEmail = (insc.vendedor_id ? ((await sbGet(`usuarios?id=eq.${insc.vendedor_id}&select=email`))[0] || {}).email : '') || '';
+      if (!vendEmail || vendEmail.toLowerCase() !== quien.toLowerCase()) {
+        mailVend = await correoVendedor(insc.vendedor_id,
+          `🔁 Cambio de asistente en proceso — ${insc.folio}`,
+          correoHtml({
+            titulo: 'Cambio de asistente en proceso',
+            banda: '🔁 Cambio de asistente en proceso',
+            saludo: `Se pidió cambiar al asistente de una inscripción de tu cartera. Está <strong>pendiente de autorización de Dirección</strong>.`,
+            cuerpo: tablaDatos([
+              ['Inscripción', `<strong>${esc(insc.folio)}</strong>`],
+              ...(curso ? [['Curso', esc(curso)]] : []),
+              ...(cuenta ? [['Cuenta', esc(cuenta)]] : []),
+              ['Asistente actual', esc(p.nombre || '—')],
+              ['Asistente correcto', `<strong>${esc(nombre)}</strong><br>${esc(mail)}${tel ? ' · ' + esc(tel) : ''}`],
+              ['Motivo', esc(motivo)],
+              ['Lo pidió', esc(quien)],
+            ]),
+            pie: `La factura <strong>no cambia</strong>: el cliente que compró sigue siendo el mismo. Cuando se autorice, el sistema inscribe al asistente correcto y le manda sus accesos. Puedes seguirlo en <a href="${APP_URL}" style="color:#00A99D;">Innovaci OS</a>.`,
+          }));
+      }
+
+      if (tg && cambio) await sbPatch(`academia_cambios_asistente?id=eq.${cambio.id}`, { telegram_avisado_at: new Date().toISOString() });
+
+      return res.status(200).json({ ok: true, cambio_id: cambio && cambio.id, estado: 'pendiente',
+        avisos: { telegram_capacitacion: tg, correo_vendedor: mailVend }, candados: c });
     }
 
     // ---------------------------------------------------------------- RECHAZAR
@@ -196,11 +290,32 @@ export default async function handler(req, res) {
       const cam = filas && filas[0];
       if (!cam) return res.status(404).json({ ok: false, error: 'La solicitud no existe.' });
       if (cam.estado !== 'pendiente') return res.status(200).json({ ok: false, error: `La solicitud ya está en "${cam.estado}".` });
+      const motivoRech = limpio(body.motivo);
       await sbPatch(`academia_cambios_asistente?id=eq.${cid}`, {
         estado: 'rechazado', resuelto_por: quienId, resuelto_por_nombre: quien,
-        resuelto_at: new Date().toISOString(), resolucion_motivo: limpio(body.motivo) || null,
+        resuelto_at: new Date().toISOString(), resolucion_motivo: motivoRech || null,
       });
-      return res.status(200).json({ ok: true, estado: 'rechazado' });
+      const insR = (await sbGet(`academia_inscripciones?id=eq.${cam.inscripcion_id}&select=${SEL_INSC}`))[0] || {};
+      const tgR = await telegramCapa(`🚫 <b>Cambio de asistente rechazado</b>\n\n`
+        + `Inscripción: <b>${esc(insR.folio || '—')}</b>\n`
+        + `Se pedía: ${esc(cam.nombre_antes || '—')} → ${esc(cam.nombre_nuevo)}\n`
+        + (motivoRech ? `Motivo del rechazo: ${esc(motivoRech)}\n` : '')
+        + `\nNo cambió nada. El asistente sigue siendo el de siempre.\nLo rechazó: ${esc(quien)}`);
+      const mailR = await correoVendedor(insR.vendedor_id,
+        `🚫 Cambio de asistente rechazado — ${insR.folio || ''}`,
+        correoHtml({
+          titulo: 'Cambio de asistente rechazado',
+          banda: '🚫 Cambio de asistente rechazado',
+          saludo: `Dirección <strong>no autorizó</strong> el cambio de asistente que se había pedido. No cambió nada: el asistente sigue siendo el que ya estaba.`,
+          cuerpo: tablaDatos([
+            ['Inscripción', `<strong>${esc(insR.folio || '—')}</strong>`],
+            ['Se pedía cambiar a', `${esc(cam.nombre_antes || '—')} → ${esc(cam.nombre_nuevo)}`],
+            ...(motivoRech ? [['Motivo del rechazo', esc(motivoRech)]] : []),
+            ['Lo rechazó', esc(quien)],
+          ]),
+          pie: `Si hace falta, puedes volver a pedirlo desde la ficha de la inscripción con la información corregida.`,
+        }));
+      return res.status(200).json({ ok: true, estado: 'rechazado', avisos: { telegram_capacitacion: tgR, correo_vendedor: mailR } });
     }
 
     // ---------------------------------------------------------------- AUTORIZAR
@@ -330,13 +445,41 @@ export default async function handler(req, res) {
       aplicado_at: ahora, resultado: { pasos, cambio_de_persona: cambioDePersona },
     });
 
-    await telegram(`✅ <b>Cambio de asistente aplicado</b>\n\n`
-      + `Inscripción: <b>${esc(insc.folio)}</b>\n`
-      + `${esc(anterior.nombre || '—')} → <b>${esc(nuevo.nombre)}</b> (${esc(mail)})\n`
-      + `Autorizó: ${esc(quien)}\n`
-      + `Ya se le mandó acceso y bienvenida a su nombre.`);
+    const cursoA = `${insc.generacion?.curso?.nombre || ''} · ${insc.generacion?.clave || ''}`.trim();
+    const cuentaA = insc.participante?.cliente?.razon_social || '';
+    const fallas = pasos.filter((x) => x.error || x.ok === false);
 
-    return res.status(200).json({ ok: true, estado: 'aplicado', participante_id: nuevo.id, cambio_de_persona: cambioDePersona, pasos });
+    const tgA = await telegramCapa(`✅ <b>Cambio de asistente aplicado</b>\n\n`
+      + `Inscripción: <b>${esc(insc.folio)}</b>\n`
+      + (cursoA ? `Curso: ${esc(cursoA)}\n` : '')
+      + (cuentaA ? `Cuenta: ${esc(cuentaA)}\n` : '')
+      + `${esc(anterior.nombre || '—')} → <b>${esc(nuevo.nombre)}</b>\n`
+      + `${esc(mail)}${cam.telefono_nuevo ? ' · ' + esc(cam.telefono_nuevo) : ''}\n`
+      + `\nYa se le mandó acceso y bienvenida a su nombre, y la constancia sale con este nombre.\n`
+      + (cambioDePersona ? `El anterior quedó fuera de este curso en Nodo (sus otros cursos no se tocaron).\n` : '')
+      + (fallas.length ? `\n⚠️ Quedó por revisar: ${esc(fallas.map((x) => x.paso).join(', '))}\n` : '')
+      + `\nAutorizó: ${esc(quien)}`);
+
+    const mailA = await correoVendedor(insc.vendedor_id,
+      `✅ Cambio de asistente aplicado — ${insc.folio}`,
+      correoHtml({
+        titulo: 'Cambio de asistente aplicado',
+        banda: '✅ Cambio de asistente aplicado',
+        saludo: `Dirección autorizó el cambio. La inscripción ya quedó a nombre del asistente correcto y <strong>ya se le mandaron sus accesos y su bienvenida</strong>.`,
+        cuerpo: tablaDatos([
+          ['Inscripción', `<strong>${esc(insc.folio)}</strong>`],
+          ...(cursoA ? [['Curso', esc(cursoA)]] : []),
+          ...(cuentaA ? [['Cuenta', esc(cuentaA)]] : []),
+          ['Asistente anterior', esc(anterior.nombre || '—')],
+          ['Asistente ahora', `<strong>${esc(nuevo.nombre)}</strong><br>${esc(mail)}${cam.telefono_nuevo ? ' · ' + esc(cam.telefono_nuevo) : ''}`],
+          ['Autorizó', esc(quien)],
+        ]),
+        pie: `La factura <strong>no cambió</strong>: el cliente que compró sigue siendo el mismo. La constancia saldrá a nombre del asistente nuevo.`
+          + (fallas.length ? ` <strong>Ojo:</strong> quedó por revisar ${esc(fallas.map((x) => x.paso).join(', '))} — Capacitación ya está enterada.` : ''),
+      }));
+
+    return res.status(200).json({ ok: true, estado: 'aplicado', participante_id: nuevo.id, cambio_de_persona: cambioDePersona,
+      pasos, avisos: { telegram_capacitacion: tgA, correo_vendedor: mailA } });
   } catch (e) {
     return res.status(500).json({ ok: false, error: String((e && e.message) || e) });
   }
