@@ -32993,6 +32993,133 @@ function bancoParsear(wb){
   return {hoja, mes, anio, movs, rupturas};
 }
 
+
+// ============ PAGOS DE LA TIENDA (Shopify) → DEPÓSITOS AL BANCO ============
+// Jp, 2026-12-02. Los cobros con tarjeta no llegan al banco uno por uno: Shopify
+// los junta en un PAYOUT y deposita la SUMA NETA, ya descontada su comisión.
+// Por eso nunca cuadran 1:1 contra las facturas y por eso la conciliación los
+// tenía que apartar. Con el export de transacciones de Shopify se puede cerrar
+// el círculo: cada payout es un depósito esperado, y se busca en el estado de
+// cuenta a ver si ya cayó.
+//
+// Comprobado contra noviembre: los payouts empatan al centavo
+// ($6,757.76 · $2,501.06 · $2,497.09 · $1,536.06 · $1,443.53).
+//
+// El CSV trae: Transaction Date, Type, Order, Payout Status, Payout Date,
+// Payout ID, Amount, Fee, Net. Se agrupa por Payout ID.
+function tiendaParsearCSV(texto){
+  const lineas=texto.split(/\r?\n/).filter(l=>l.trim());
+  if(!lineas.length) throw new Error('El archivo está vacío.');
+  // Partir respetando comillas.
+  const corta=(l)=>{const o=[];let a='',q=false;for(const ch of l){if(ch==='"'){q=!q;}else if(ch===','&&!q){o.push(a);a='';}else a+=ch;}o.push(a);return o.map(x=>x.trim());};
+  const cab=corta(lineas[0]).map(h=>h.replace(/^﻿/,''));
+  const col=n=>cab.indexOf(n);
+  const iFecha=col('Transaction Date'), iTipo=col('Type'), iPedido=col('Order'),
+        iEstado=col('Payout Status'), iFPayout=col('Payout Date'), iId=col('Payout ID'),
+        iMonto=col('Amount'), iFee=col('Fee'), iNeto=col('Net');
+  if(iNeto<0||iId<0||iEstado<0) throw new Error('No reconozco las columnas. ¿Es el export de transacciones de pagos de Shopify?');
+  const num=v=>{const n=parseFloat(String(v||'').replace(/[^0-9.\-]/g,''));return Number.isFinite(n)?n:0;};
+  const tx=[];
+  for(let i=1;i<lineas.length;i++){
+    const c=corta(lineas[i]); if(!c[iFecha]) continue;
+    tx.push({fecha:String(c[iFecha]||'').slice(0,10), tipo:c[iTipo]||'', pedido:c[iPedido]||'',
+      estado:c[iEstado]||'', fechaPayout:String(c[iFPayout]||'').slice(0,10), payoutId:c[iId]||'',
+      monto:num(c[iMonto]), fee:num(c[iFee]), neto:num(c[iNeto])});
+  }
+  // Agrupar. Lo que todavía no tiene Payout ID se junta por fecha estimada.
+  const g={};
+  tx.forEach(t=>{
+    const k=t.payoutId||`sin-id|${t.estado}|${t.fechaPayout}`;
+    const d=g[k]||(g[k]={id:t.payoutId||null, estado:t.estado, fecha:t.fechaPayout, n:0, bruto:0, fee:0, neto:0, pedidos:[]});
+    d.n++; d.bruto+=t.monto; d.fee+=t.fee; d.neto+=t.neto;
+    if(t.pedido) d.pedidos.push(t.pedido);
+  });
+  const payouts=Object.values(g).map(p=>({...p, bruto:+p.bruto.toFixed(2), fee:+p.fee.toFixed(2), neto:+p.neto.toFixed(2)}))
+    .sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)));
+  return {tx, payouts};
+}
+
+function tiendaArchivoElegido(input){
+  const file=input.files&&input.files[0]; input.value='';
+  if(!file) return;
+  const box=document.getElementById('tiendaMsg');
+  box.innerHTML='<div style="font-size:12px;color:var(--text3);">Leyendo…</div>';
+  const fr=new FileReader();
+  fr.onload=async e=>{
+    try{
+      const {tx,payouts}=tiendaParsearCSV(String(e.target.result||''));
+      if(!payouts.length) throw new Error('No encontré transacciones.');
+      // ¿Ya cayó cada payout? Se busca un abono del banco con el mismo NETO.
+      const {data:movs}=await sb.from('banco_movimientos')
+        .select('id,fecha,abono,concepto').gt('abono',0).limit(3000);
+      const porMonto={};
+      (movs||[]).forEach(m=>{const k=Number(m.abono).toFixed(2);(porMonto[k]=porMonto[k]||[]).push(m);});
+      payouts.forEach(p=>{ p._banco=(porMonto[p.neto.toFixed(2)]||[])[0]||null; });
+
+      const pagados=payouts.filter(p=>p.estado==='paid');
+      const transito=payouts.filter(p=>p.estado==='in_transit');
+      const pendientes=payouts.filter(p=>p.estado!=='paid'&&p.estado!=='in_transit');
+      const porCaer=[...transito,...pendientes].reduce((a,p)=>a+p.neto,0);
+      const comision=payouts.reduce((a,p)=>a+p.fee,0);
+      const hayBanco=(movs||[]).length>0;
+
+      const fila=p=>{
+        const est=p.estado==='paid'
+          ? (p._banco?'<span style="color:var(--green);font-weight:700;">✓ ya cayó al banco</span>'
+                      :(hayBanco?'<span style="color:var(--red);font-weight:700;">⚠ pagado pero NO lo encuentro en el banco</span>'
+                               :'<span style="color:var(--text3);">— carga el estado de cuenta para verificar</span>'))
+          : p.estado==='in_transit' ? '<span style="color:#b9770e;font-weight:700;">en camino</span>'
+          : '<span style="color:var(--text3);">pendiente</span>';
+        return `<tr style="border-top:1px solid var(--border);">
+          <td style="padding:7px 9px;white-space:nowrap;">${fmtFecha(p.fecha)||'—'}</td>
+          <td style="padding:7px 9px;font-size:10.5px;color:var(--text3);">${p.n} cobro${p.n===1?'':'s'}${p.pedidos.length?' · '+p.pedidos.slice(0,3).join(' '):''}</td>
+          <td style="padding:7px 9px;text-align:right;color:var(--text3);">${fmt(p.bruto)}</td>
+          <td style="padding:7px 9px;text-align:right;color:#c0392b;">−${fmt(p.fee)}</td>
+          <td style="padding:7px 9px;text-align:right;font-weight:700;">${fmt(p.neto)}</td>
+          <td style="padding:7px 9px;">${est}</td></tr>`;
+      };
+
+      box.innerHTML=`
+        <div style="border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:#fafbfc;">
+          <div style="font-size:13px;font-weight:700;color:var(--navy);">${solEsc(file.name)}</div>
+          <div style="font-size:12px;color:var(--text2);margin-top:5px;line-height:1.7;">
+            ${tx.length} cobros agrupados en <b>${payouts.length} depósitos</b> ·
+            ${pagados.length} ya depositados · ${transito.length} en camino · ${pendientes.length} pendientes
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:12px;">
+            <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:11px 13px;">
+              <div style="font-size:10px;color:var(--text3);text-transform:uppercase;font-weight:700;">Por caer a la cuenta</div>
+              <div style="font-size:18px;font-weight:800;color:#b9770e;">${fmt(porCaer)}</div>
+              <div style="font-size:10.5px;color:var(--text3);">en camino + pendientes</div>
+            </div>
+            <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:11px 13px;">
+              <div style="font-size:10px;color:var(--text3);text-transform:uppercase;font-weight:700;">Comisión de la tienda</div>
+              <div style="font-size:18px;font-weight:800;color:#c0392b;">${fmt(comision)}</div>
+              <div style="font-size:10.5px;color:var(--text3);">ya descontada del depósito</div>
+            </div>
+          </div>
+          <div style="overflow-x:auto;margin-top:12px;">
+            <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+              <thead><tr style="background:var(--bg2,#f5f6f8);text-align:left;">
+                <th style="padding:7px 9px;">Depósito</th><th>Cobros</th>
+                <th style="text-align:right;">Bruto</th><th style="text-align:right;">Comisión</th>
+                <th style="text-align:right;">Neto</th><th>Estado</th></tr></thead>
+              <tbody>${payouts.map(fila).join('')}</tbody>
+            </table>
+          </div>
+          <div style="font-size:11px;color:var(--text3);margin-top:10px;line-height:1.6;">
+            El banco recibe el <b>neto</b>, no el bruto: por eso un cobro de $799 en la tienda llega como $768.03.
+            La diferencia es la comisión y conviene registrarla como gasto, porque hoy no aparece en ningún lado.
+            ${hayBanco?'':'<br>Carga primero el estado de cuenta arriba para que pueda decirte cuáles ya cayeron.'}
+          </div>
+        </div>`;
+    }catch(err){
+      box.innerHTML=`<div style="background:#fdecea;border:1px solid rgba(231,76,60,.35);border-radius:8px;padding:10px 12px;font-size:12px;color:#c0392b;">No pude leer el archivo: ${solEsc(err.message||err)}</div>`;
+    }
+  };
+  fr.readAsText(file);
+}
+
 let _bancoPrevio=null;
 
 async function renderAdminBanco(){
@@ -33036,6 +33163,24 @@ function bancoPintar(){
       </div>
     </div>
     <div id="bancoImportMsg" style="margin-top:12px;"></div>
+  </div>
+
+  <div class="card" style="padding:16px;margin-bottom:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+      <div>
+        <div style="font-size:15px;font-weight:700;color:var(--navy);">Pagos de la tienda (Shopify)</div>
+        <div style="font-size:12px;color:var(--text3);margin-top:3px;max-width:620px;line-height:1.55;">
+          Los cobros con tarjeta no llegan uno por uno: Shopify los junta en un depósito y manda la suma <b>neta</b>, ya sin su comisión.
+          Sube el export de transacciones y te digo cuáles ya cayeron a la cuenta, cuáles vienen en camino y cuánto falta por entrar.
+        </div>
+      </div>
+      <div style="text-align:right;">
+        <input type="file" id="tiendaFile" accept=".csv,text/csv" style="display:none;" onchange="tiendaArchivoElegido(this)">
+        <button onclick="document.getElementById('tiendaFile').click()" style="background:#5b3fa0;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:12px;font-weight:700;cursor:pointer;">⬆ Cargar pagos de la tienda</button>
+        <div style="font-size:10.5px;color:var(--text3);margin-top:5px;">payment_transactions_export.csv</div>
+      </div>
+    </div>
+    <div id="tiendaMsg" style="margin-top:12px;"></div>
   </div>
 
   <div class="card" style="padding:16px;">
@@ -35685,11 +35830,23 @@ function abrirConciliacionBancoIng(){
 // casualidad y asignarle el depósito al cliente equivocado es peor que
 // dejarlo sin identificar.
 function concNormNombre(t){
-  return String(t||'').toUpperCase()
-    .normalize('NFD').replace(/[\u0300-\u036f]/g,'')
-    .replace(/[^A-Z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+  let s=String(t||'').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  // El banco pega la referencia al nombre: "0000001TORRES SUAREZ". Sin separar
+  // dígitos de letras, ese apellido se pierde.
+  s=s.replace(/(\d)([A-Z])/g,'$1 $2').replace(/([A-Z])(\d)/g,'$1 $2');
+  return s.replace(/[^A-Z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
 }
-const CONC_PALABRAS_VACIAS=new Set(['PAGO','SPEI','RECIBIDO','TRANSFERENCIA','DEPOSITO','TERCERO','CUENTA','BNET','REFBNTC','BMRCASH','DE','DEL','LA','EL','LOS','LAS','SA','CV','DE CV','RFC','CURSO','COMBO','FACTURA','COTIZACION','NOI','COI','SAE','ASPEL','SIIGO','TALLER','POLIZA','ANUAL','PLAN','PLANES','SERVICIO','ABONO','PAGO1','PAGO2','INNOVACI','INNOVACIONES']);
+// Probado contra noviembre: sin los nombres de bancos y sin "MEXICO" la
+// sugerencia pasó de 8 resultados (4 de ellos basura, porque "CITI MEXICO"
+// enganchaba con "BERICAP MEXICO") a 3 resultados, los 3 correctos. En esto
+// vale más precisión que cantidad: una sugerencia equivocada hace perder más
+// tiempo del que ahorra.
+const CONC_PALABRAS_VACIAS=new Set(('PAGO SPEI RECIBIDO TRANSFERENCIA DEPOSITO DEPOSITOS TERCERO TERCEROS CUENTA BNET REFBNTC BMRCASH '
+ +'DE DEL LA EL LOS LAS SA CV RFC CURSO CURSOS COMBO FACTURA FACTURAS COTIZACION NOI COI SAE ASPEL SIIGO TALLER TALLERES '
+ +'POLIZA POLIZAS ANUAL PLAN PLANES SERVICIO SERVICIOS ABONO INNOVACI INNOVACIONES MEXICO MEXICANA MEXICANO CITI BANAMEX '
+ +'BANORTE SANTANDER BAJIO SCOTIABANK BANJERCITO COMPARTAMOS BANCO BANCOMER BBVA AZTECA INBURSA AFIRME MIFEL MULTIVA '
+ +'BANREGIO HSBC SHOPIFY PAYPAL MORGAN CHEQUE CHEQUES OTRO OTRA EFECTIVO ORDEN REFERENCIA CLIENTE EMPRESA GRUPO NOMBRE '
+ +'ENERO FEBRERO MARZO ABRIL MAYO JUNIO JULIO AGOSTO SEPTIEMBRE OCTUBRE NOVIEMBRE DICIEMBRE').split(' '));
 function concTokensConcepto(concepto){
   return concNormNombre(concepto).split(' ')
     .filter(w=>w.length>=4 && !/^\d+$/.test(w) && !CONC_PALABRAS_VACIAS.has(w));
@@ -35701,7 +35858,7 @@ function concSugerenciasPorNombre(concepto, facturas){
   if(!toks.length) return [];
   const res=[];
   for(const f of facturas){
-    const cli=concNormNombre(f.cliente).split(' ').filter(w=>w.length>=4);
+    const cli=concNormNombre(f.cliente).split(' ').filter(w=>w.length>=4 && !CONC_PALABRAS_VACIAS.has(w));
     if(!cli.length) continue;
     const comunes=toks.filter(t=>cli.includes(t));
     const puntos=comunes.length>=2?comunes.length:(comunes.some(w=>w.length>=6)?1:0);
@@ -35782,13 +35939,37 @@ async function procesarExcelBancoIng(){
     const mb=abonosBanco.find(m=>!_abonosUsadosGrupo.has(m)&&Math.abs(totG-m.abono)<=1);
     if(mb){ _abonosUsadosGrupo.add(mb); fs.forEach(r=>{r._usado=true;}); }
   });
-  // Cruce por monto (±1 peso)
-  const enBancoNoSistema=[]; let cuadrados=0;
+  // Cruce por monto Y FECHA, exigiendo que sea inequívoco.
+  //
+  // Jp, 2026-12-02 — esto es lo que dejó pasar el caso de Vicente Rosas. Antes
+  // se tomaba la PRIMERA factura libre con el mismo monto, sin mirar fecha ni
+  // cliente. En noviembre 51 de los 116 abonos (44%) tienen un monto que se
+  // repite, y de $799 hubo 12 depósitos contra 31 facturas: los 12 "cuadraban"
+  // contra doce cualesquiera. El depósito de Vicente se contó como correcto
+  // contra la factura de otro cliente, y por eso el tablero nunca marcó nada.
+  //
+  // Ahora: si hay UNA sola candidata cercana en fecha, se casa. Si hay varias,
+  // o si las del mismo monto están lejos en fecha, va a AMBIGUO — ni cuadrado
+  // ni faltante — para que una persona decida. Equivocarse de cliente es peor
+  // que no casar.
+  const DIAS_CERCA=5;
+  const fechaMov=mb=>new Date(currentYear, currentMonth-1, parseInt(mb.dia,10)||1);
+  const enBancoNoSistema=[]; const ambiguos=[]; let cuadrados=0;
   abonosBanco.forEach(mb=>{
     if(_abonosUsadosGrupo.has(mb)){ cuadrados++; return; } // ya casó contra un grupo de pago
-    const match=ingRegistrados.find(r=>!r._usado&&Math.abs((r.total||0)-mb.abono)<=1);
-    if(match){match._usado=true;cuadrados++;}
-    else enBancoNoSistema.push(mb);
+    const porMonto=ingRegistrados.filter(r=>!r._usado&&Math.abs((r.total||0)-mb.abono)<=1);
+    if(!porMonto.length){ enBancoNoSistema.push(mb); return; }
+    const fm=fechaMov(mb);
+    const cerca=porMonto.filter(r=>{
+      const fp=r.fecha_pago||r.fecha; if(!fp) return true; // sin fecha: no descarta
+      return Math.abs((new Date(fp+'T00:00:00')-fm)/86400000)<=DIAS_CERCA;
+    });
+    if(cerca.length===1){ cerca[0]._usado=true; cuadrados++; return; }
+    mb._candidatas=(cerca.length?cerca:porMonto).slice(0,4);
+    mb._motivoAmbiguo = cerca.length>1
+      ? `${cerca.length} facturas del mismo monto en estos días`
+      : `${porMonto.length} factura(s) del mismo monto, pero ninguna dentro de ${DIAS_CERCA} días`;
+    ambiguos.push(mb);
   });
   // Abonos ya ligados a mano con "🔗 Ligar con facturas" (Jp, 2026-10-28 —
   // caso real: depósito de $7,999 + depósito de $500 que juntos cubren la
@@ -35825,6 +36006,7 @@ async function procesarExcelBancoIng(){
   const universoNombres=(window._fiRows||[]);
   enBancoNoSistemaOtros.forEach(m=>{ m._sug=concSugerenciasPorNombre(m.concepto, universoNombres); });
   const faltanteMonto=enBancoNoSistemaOtros.reduce((s,m)=>s+m.abono,0);
+  window._concAmbiguosIng=ambiguos;
   window._concFaltantesIng=enBancoNoSistemaOtros;
   window._concFaltantesIngTienda=enBancoNoSistemaTienda;
   window._concFaltantesIngLigado=enBancoNoSistemaLigado;
@@ -35834,7 +36016,7 @@ async function procesarExcelBancoIng(){
     mes:currentMonth, anio:currentYear,
     movBanco:abonosBanco.length, totalBanco,
     registrados:ingRegistrados.length, totalRegistrado,
-    faltan:enBancoNoSistemaOtros.length, faltanteMonto, cuadrados
+    faltan:enBancoNoSistemaOtros.length, faltanteMonto, cuadrados, ambiguos:ambiguos.length
   };
 
   resumen.innerHTML=`
@@ -35860,7 +36042,7 @@ async function procesarExcelBancoIng(){
       </div>
     </div>
     <div style="font-size:11px;color:var(--text2);margin-bottom:12px;padding:8px 12px;background:var(--surface-2,#f8f9fa);border-radius:6px;">
-      ✅ ${cuadrados} cuadrados · ⚠️ ${enBancoNoSistemaOtros.length} entradas sin registrar · 🔵 ${enSistemaNoBanco.length} en sistema sin match${enBancoNoSistemaTienda.length?` · 🛍️ ${enBancoNoSistemaTienda.length} de tienda en línea (aparte, no cuentan como faltantes)`:''}${enBancoNoSistemaLigado.length?` · ✓ ${enBancoNoSistemaLigado.length} ya ligada(s) a mano (aparte, no cuentan como faltantes)`:''}
+      ✅ ${cuadrados} cuadrados${ambiguos.length?` · 🟠 ${ambiguos.length} ambiguos (hay que elegir)`:''} · ⚠️ ${enBancoNoSistemaOtros.length} entradas sin registrar · 🔵 ${enSistemaNoBanco.length} en sistema sin match${enBancoNoSistemaTienda.length?` · 🛍️ ${enBancoNoSistemaTienda.length} de tienda en línea (aparte, no cuentan como faltantes)`:''}${enBancoNoSistemaLigado.length?` · ✓ ${enBancoNoSistemaLigado.length} ya ligada(s) a mano (aparte, no cuentan como faltantes)`:''}
     </div>
     <div style="font-size:11px;color:var(--text2);margin-bottom:12px;padding:8px 12px;background:#eef4fb;border:1px solid rgba(41,128,185,.25);border-radius:6px;line-height:1.6;">
       La comparación es sólo contra lo que <b>pasa por el banco</b>: ${ingRegistrados.length} cobrados por transferencia, efectivo o cheque.
@@ -35869,6 +36051,29 @@ async function procesarExcelBancoIng(){
     </div>`;
 
   detalle.innerHTML=`
+    ${ambiguos.length>0?`
+    <div style="font-size:12px;font-weight:700;color:#b9770e;margin-bottom:6px;">🟠 Depósitos con más de una factura posible (${ambiguos.length}, ${fmt(ambiguos.reduce((a,m)=>a+m.abono,0))})</div>
+    <div style="font-size:10.5px;color:var(--text3);margin-bottom:8px;line-height:1.55;">
+      Antes éstos se daban por cuadrados contra la primera factura del mismo monto, aunque fuera de otro cliente — así se nos fue el pago de Vicente Rosas.
+      Ahora se apartan para que elijas. No cuentan como faltantes.
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:16px;">
+      <thead><tr style="background:#fdf4e3;">
+        <th style="padding:6px 8px;text-align:center;">Día</th>
+        <th style="padding:6px 8px;text-align:right;">Monto</th>
+        <th style="padding:6px 8px;text-align:left;">Concepto (banco)</th>
+        <th style="padding:6px 8px;text-align:left;">Posibles</th>
+      </tr></thead>
+      <tbody>${ambiguos.map(m=>`<tr style="border-bottom:1px solid var(--border);">
+        <td style="padding:5px 8px;text-align:center;font-family:'JetBrains Mono',monospace;">${m.dia}</td>
+        <td style="padding:5px 8px;text-align:right;font-family:'JetBrains Mono',monospace;font-weight:700;color:#b9770e;">${fmt(m.abono)}</td>
+        <td style="padding:5px 8px;color:var(--text2);font-size:10px;">${solEsc(m.concepto).slice(0,50)}</td>
+        <td style="padding:5px 8px;font-size:10px;color:var(--text2);">
+          <div style="color:#b9770e;font-weight:600;">${solEsc(m._motivoAmbiguo||'')}</div>
+          ${(m._candidatas||[]).map(f=>`<div>• ${solEsc(f.cliente||'')} <span style="color:var(--text3);">${solEsc(f.folio||'')} · ${fmtFecha(f.fecha_pago||f.fecha)||''}</span></div>`).join('')}
+        </td>
+      </tr>`).join('')}</tbody>
+    </table>`:''}
     ${enBancoNoSistemaOtros.length>0?`
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
       <div style="font-size:12px;font-weight:700;color:#b45309;">⚠️ Entradas en banco NO registradas (${enBancoNoSistemaOtros.length})</div>
