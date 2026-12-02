@@ -4878,7 +4878,8 @@ async function academiaVerFicha(inscripcionId){
   <div class="card" style="padding:20px;margin-top:12px;">
     <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;">
       <div>
-        <div style="font-size:18px;font-weight:600;color:var(--navy);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${insc.participante?.nombre}${circuloChip(insc.participante)}<button class="cartera-subtab" style="font-size:11px;font-weight:600;padding:2px 8px;" onclick="academiaAbrirEditarParticipante('${insc.participante?.id}','${inscripcionId}')">✎ Editar</button></div>
+        <div style="font-size:18px;font-weight:600;color:var(--navy);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${insc.participante?.nombre}${circuloChip(insc.participante)}<button class="cartera-subtab" style="font-size:11px;font-weight:600;padding:2px 8px;" onclick="academiaAbrirEditarParticipante('${insc.participante?.id}','${inscripcionId}')">✎ Editar</button><button class="cartera-subtab" style="font-size:11px;font-weight:600;padding:2px 8px;" title="Es OTRA persona la que va a tomar el curso. No renombra a nadie: repunta la inscripción al asistente correcto, con autorización de Dirección." onclick="academiaAbrirCambiarAsistente('${inscripcionId}')">🔁 Cambiar asistente</button></div>
+        <div id="cambioAsistBanner"></div>
         <div style="font-size:12px;color:var(--text3);display:flex;align-items:center;gap:8px;">
           <span>${insc.participante?.mail||'—'} · ${telLimpio||'—'}</span>
           ${telLimpio?`<a href="https://wa.me/${telLimpio.length===10?'52'+telLimpio:telLimpio}" target="_blank" style="background:#25D366;color:#fff;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:600;text-decoration:none;">WhatsApp</a>`:''}
@@ -5079,6 +5080,7 @@ async function academiaVerFicha(inscripcionId){
       </div>
     </div>
   </div>`;
+  academiaCambioAsistentePend(inscripcionId);
 }
 
 function academiaToggleAccesoLab(inscripcionId){
@@ -5217,6 +5219,10 @@ async function academiaAbrirEditarParticipante(participanteId,inscripcionId){
     inscActual=insc;
   }
   const html=`
+    <div style="background:#fff8e1;border:1px solid #f0d58c;border-radius:8px;padding:9px 11px;font-size:11px;color:#7a5c00;margin-bottom:12px;line-height:1.5;">
+      Esto corrige los datos de <b>esta misma persona</b> (un nombre mal escrito, un correo con error).
+      ${inscripcionId?`Si quien va a tomar el curso es <b>otra persona</b>, no la cambies aquí: se le borraría la identidad a este registro y a los cursos y constancias que ya tenga. Usa <b>🔁 Cambiar asistente</b> en la ficha.`:'Si quien va a tomar el curso es <b>otra persona</b>, no la cambies aquí: usa <b>🔁 Cambiar asistente</b> desde la ficha de la inscripción.'}
+    </div>
     <div style="margin-bottom:10px;">${fld('Nombre completo',inp('epNombre','text','',p.nombre||''))}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
       ${fld('Correo',inp('epMail','email','',p.mail||''))}
@@ -5242,6 +5248,13 @@ async function academiaGuardarEditarParticipante(participanteId,inscripcionId){
     const {error:errNivel}=await sb.from('academia_inscripciones').update({nivel_acceso:nivelAccesoSel}).eq('id',inscripcionId);
     if(errNivel){alert('Los datos del participante se guardaron, pero no se pudo actualizar el nivel de acceso: '+errNivel.message);}
   }
+  // Jp, 2026-12-02: odoo-inscribir crea el res.partner UNA vez y nunca lo
+  // vuelve a tocar, así que una corrección aquí no llegaba a Nodo y el alumno
+  // seguía apareciendo con los datos viejos. Se empuja sin bloquear el modal.
+  try{
+    const sess=await sb.auth.getSession();
+    fetch('/api/academia-sync-odoo-nombre',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({participante_ids:[participanteId]})}).catch(()=>{});
+  }catch(e){}
   document.getElementById('modalEditarParticipante')?.remove();
   // Jp, 2026-09-08: el mismo modal se abre desde la ficha de UNA inscripción
   // (refresca esa ficha) o desde el expediente del Asistente, que agrupa
@@ -5249,6 +5262,126 @@ async function academiaGuardarEditarParticipante(participanteId,inscripcionId){
   // desde el expediente no se manda inscripcionId.
   if(inscripcionId) academiaVerFicha(inscripcionId); else academiaVerAsistente(participanteId);
 }
+// ============================================================================
+// Cambio de asistente (Jp, 2026-12-02)
+// ----------------------------------------------------------------------------
+// Nació del pedido #1819 (CASTELLANOS MAYA CONSULTORES): Dulce pidió por
+// Telegram cambiar al asistente y se resolvió a mano a medias — le cambiaron
+// el correo al registro pero no el nombre, así que a la asistente correcta le
+// llegaron dos bienvenidas con el nombre de otra persona y en Nodo quedó el
+// usuario mezclado.
+//
+// La distinción que faltaba: "✎ Editar" corrige datos de la MISMA persona;
+// meter a OTRA persona es repuntar la inscripción a otro participante, nunca
+// renombrar al anterior. Esto último le borraría la identidad a un registro
+// que puede tener otros cursos, asistencias y constancias.
+//
+// No toca la factura: el cliente que compró sigue siendo el mismo.
+// Ventas lo solicita, Dirección lo autoriza con un clic, el sistema hace todo
+// (repunta, quita al anterior de Nodo, inscribe al nuevo, manda acceso y
+// bienvenida a su nombre) y deja bitácora en academia_cambios_asistente.
+// ============================================================================
+
+async function academiaCambioAsistentePend(inscripcionId){
+  const cont=document.getElementById('cambioAsistBanner');
+  if(!cont) return;
+  const {data,error}=await sb.from('academia_cambios_asistente')
+    .select('*').eq('inscripcion_id',inscripcionId).in('estado',['pendiente','autorizado'])
+    .order('solicitado_at',{ascending:false}).limit(1);
+  const c=!error&&data&&data[0];
+  if(!c){cont.innerHTML='';return;}
+  const esDirector=userProfile?.rol==='director';
+  cont.innerHTML=`
+  <div style="background:#fff4e5;border:1px solid #f0c48c;border-radius:8px;padding:11px 13px;margin-top:10px;max-width:640px;">
+    <div style="font-size:12px;font-weight:700;color:#8a4b00;">🔁 Cambio de asistente pendiente de autorización</div>
+    <div style="font-size:11px;color:#8a4b00;margin-top:5px;line-height:1.6;">
+      <b>${solEsc(c.nombre_antes||'—')}</b> → <b>${solEsc(c.nombre_nuevo)}</b><br>
+      ${solEsc(c.mail_nuevo)}${c.telefono_nuevo?' · '+solEsc(c.telefono_nuevo):''}<br>
+      Motivo: ${solEsc(c.motivo)}<br>
+      Lo pidió ${solEsc(c.solicitado_por_nombre||'—')} · ${new Date(c.solicitado_at).toLocaleString('es-MX')}
+      ${c.tenia_asistencias?`<br><b>⚠ Ya hay ${c.tenia_asistencias} asistencia(s) capturada(s)</b> del asistente actual.`:''}
+    </div>
+    ${esDirector?`
+    <div style="margin-top:9px;display:flex;gap:8px;flex-wrap:wrap;">
+      <button onclick="academiaResolverCambioAsistente('${c.id}','${inscripcionId}',true,this)" style="background:#1e8449;color:#fff;border:none;border-radius:7px;padding:6px 13px;font-size:11px;font-weight:700;cursor:pointer;">✓ Autorizar y aplicar</button>
+      <button onclick="academiaResolverCambioAsistente('${c.id}','${inscripcionId}',false,this)" style="background:none;border:1px solid #c0392b;color:#c0392b;border-radius:7px;padding:6px 13px;font-size:11px;font-weight:700;cursor:pointer;">✕ Rechazar</button>
+    </div>`:`<div style="font-size:10px;color:#8a4b00;margin-top:8px;">Lo autoriza Dirección.</div>`}
+  </div>`;
+}
+
+async function academiaAbrirCambiarAsistente(inscripcionId){
+  const {data:insc,error}=await sb.from('academia_inscripciones')
+    .select('id,folio,participante:participante_id(id,nombre,mail,telefono),generacion:generacion_id(clave,curso:curso_id(nombre))')
+    .eq('id',inscripcionId).single();
+  if(error||!insc){alert('No se pudo cargar la inscripción: '+(error?.message||''));return;}
+  const {data:cons}=await sb.from('academia_constancias').select('folio').eq('inscripcion_id',inscripcionId);
+  if(cons&&cons.length){
+    alert(`No se puede cambiar el asistente: ya se emitió constancia (${cons.map(c=>c.folio).join(', ')}) a nombre de ${insc.participante?.nombre||'el asistente actual'}.\n\nEse documento ya salió. Tendría que resolverse cancelando y reemitiendo la constancia, con Dirección de por medio.`);
+    return;
+  }
+  const {data:asis}=await sb.from('academia_asistencias').select('id').eq('inscripcion_id',inscripcionId);
+  const nAsis=(asis||[]).length;
+  const html=`
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px;">
+      ${insc.generacion?.curso?.nombre||''} · ${insc.generacion?.clave||''} · Folio ${insc.folio}
+    </div>
+    <div style="background:#eef4ff;border:1px solid #c7d7f5;border-radius:8px;padding:9px 11px;font-size:11px;color:#2c4a7c;line-height:1.55;margin-bottom:12px;">
+      Asistente actual: <b>${solEsc(insc.participante?.nombre||'—')}</b> (${solEsc(insc.participante?.mail||'—')}).<br>
+      Esto <b>no cambia la factura</b>: el cliente que compró sigue siendo el mismo. Sólo cambia quién toma el curso.
+      ${nAsis?`<br><b>⚠ Ya hay ${nAsis} asistencia(s) capturada(s)</b> del asistente actual. Quedan registradas en esta inscripción.`:''}
+    </div>
+    <div style="margin-bottom:10px;">${fld('Nombre completo del asistente correcto',inp('caNombre','text','Como debe salir en su constancia'))}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
+      ${fld('Correo',inp('caMail','email','Con este correo entra a Nodo'))}
+      ${fld('Teléfono',inp('caTel','text','10 dígitos'))}
+    </div>
+    <div>${fld('Motivo del cambio',`<textarea id="caMotivo" rows="2" placeholder="Ej. La empresa compró a nombre del titular pero el curso lo toma otra persona." style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;font-family:'Inter',sans-serif;resize:vertical;"></textarea>`)}</div>
+    <div style="font-size:10px;color:var(--text3);margin-top:6px;">Queda pendiente de autorización de Dirección. Al autorizarse, el sistema quita al anterior del curso en Nodo, inscribe al correcto y le manda acceso y bienvenida a su nombre.</div>`;
+  mkModal('modalCambiarAsistente','🔁 Cambiar asistente de esta inscripción',html,`academiaSolicitarCambioAsistente('${inscripcionId}')`,'Enviar a autorización',true);
+}
+
+async function academiaSolicitarCambioAsistente(inscripcionId){
+  const nombre=document.getElementById('caNombre')?.value?.trim()||'';
+  const mail=(document.getElementById('caMail')?.value||'').trim().toLowerCase();
+  const telefono=document.getElementById('caTel')?.value?.trim()||'';
+  const motivo=document.getElementById('caMotivo')?.value?.trim()||'';
+  if(nombre.length<5){alert('Escribe el nombre completo del asistente correcto — es el que va a salir en su constancia.');return;}
+  if(!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(mail)){alert('El correo del asistente no es válido. Con ese correo entra a Nodo.');return;}
+  if(motivo.length<5){alert('Escribe el motivo: es lo que va a autorizar Dirección.');return;}
+  try{
+    const sess=await sb.auth.getSession();
+    const r=await fetch('/api/academia-cambiar-asistente',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({accion:'solicitar',inscripcion_id:inscripcionId,nombre,mail,telefono,motivo})});
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok){alert(j.error||'No se pudo enviar la solicitud.');return;}
+    document.getElementById('modalCambiarAsistente')?.remove();
+    alert('Solicitud enviada. Queda pendiente de autorización de Dirección.');
+    academiaVerFicha(inscripcionId);
+  }catch(e){ alert('No se pudo enviar la solicitud: '+(e?.message||e)); }
+}
+
+async function academiaResolverCambioAsistente(cambioId,inscripcionId,autorizar,btn){
+  if(autorizar){
+    if(!confirm('Al autorizar, el sistema repunta la inscripción al asistente correcto, quita al anterior del curso en Nodo, inscribe al nuevo y le manda acceso y bienvenida a su nombre.\n\n¿Autorizar?')) return;
+  }else{
+    var motivo=prompt('Motivo del rechazo (opcional):')||'';
+  }
+  const t=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent='Aplicando…';}
+  try{
+    const sess=await sb.auth.getSession();
+    const r=await fetch('/api/academia-cambiar-asistente',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify(autorizar?{accion:'autorizar',cambio_id:cambioId}:{accion:'rechazar',cambio_id:cambioId,motivo})});
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok){ alert(j.error||'No se pudo aplicar.'); if(btn){btn.disabled=false;btn.textContent=t;} return; }
+    if(autorizar){
+      const pasos=(j.pasos||[]);
+      const falla=pasos.filter(p=>p.error||p.ok===false).map(p=>`• ${p.paso}: ${p.error||'no se completó'}`).join('\n');
+      alert('Cambio aplicado.'+(falla?`\n\nQuedó pendiente por revisar:\n${falla}`:'\n\nYa se le mandó acceso y bienvenida a su nombre.'));
+    }else{
+      alert('Solicitud rechazada.');
+    }
+    academiaVerFicha(inscripcionId);
+  }catch(e){ alert('Error: '+(e?.message||e)); if(btn){btn.disabled=false;btn.textContent=t;} }
+}
+
 // Navega a la pestaña Accesos y abre el historial de la empresa vinculada
 // (Jp, 2026-09-03: los datos ya vinculados se editan/consultan desde Accesos,
 // no se duplican en la ficha del participante).
