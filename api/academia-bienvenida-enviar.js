@@ -123,7 +123,19 @@ function armarHtml({ nombre, curso, nivel, modalidad, tipo, empresa, waUrl, zoom
   const tut = TUTORIALES.length
     ? `<p style="font-size:13px;color:#374151;margin:6px 0 4px;">Mientras tanto, estos recursos te ayudarán a ir avanzando:</p><ul style="font-size:13px;color:#374151;margin:0 0 14px;padding-left:18px;">${TUTORIALES.map((t) => `<li><a href="${esc(t.url)}" style="color:#0f8b8d;">${esc(t.titulo)}</a></li>`).join('')}</ul>`
     : '';
-  return `<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#111827;">
+  // Jp, 2026-12-02: el wrapper era un <div style="max-width:600px;margin:0 auto">
+  // y varios clientes —Outlook de escritorio entre ellos— ignoran max-width y
+  // margin:auto en un <div> suelto, así que el correo se estiraba a todo el
+  // ancho del panel de lectura. Se usa el mismo patrón de <table> que ya se
+  // adoptó el 22/10 en circulo-bienvenida-correo.js: tabla exterior al 100%
+  // con align="center", tabla interior de ancho fijo. 700px en vez de 800:
+  // arriba de ~700 la línea se vuelve larga para leer, y en una pantalla
+  // chica la tabla se encoge igual.
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f8;">
+  <tr><td align="center" style="padding:24px 12px;">
+  <table role="presentation" width="700" cellpadding="0" cellspacing="0" style="width:700px;max-width:700px;font-family:Arial,Helvetica,sans-serif;">
+  <tr><td style="font-family:Arial,Helvetica,sans-serif;color:#111827;text-align:left;">
+  <div>
     <div style="background:#0d2b45;color:#fff;padding:20px 24px;border-radius:10px 10px 0 0;">
       <div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;opacity:.8;">Academia Innovaci</div>
       <div style="font-size:21px;font-weight:700;margin-top:4px;">¡Bienvenido${primero ? ', ' + primero : ''}!</div>
@@ -136,7 +148,9 @@ function armarHtml({ nombre, curso, nivel, modalidad, tipo, empresa, waUrl, zoom
       ${tut}
       <p style="font-size:13px;color:#374151;margin:8px 0 0;">Cualquier duda, responde a este correo y con gusto te ayudamos.</p>
       <p style="font-size:13px;color:#374151;margin:14px 0 0;">Un abrazo,<br><b>Academia Innovaci</b></p>
-    </div></div>`;
+    </div></div>
+  </td></tr></table>
+  </td></tr></table>`;
 }
 
 export default async function handler(req, res) {
