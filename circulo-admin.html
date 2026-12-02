@@ -166,6 +166,11 @@ h2{font-size:14px;font-weight:800;margin-bottom:16px;}
     <h2>📅 Eventos en vivo</h2>
     <div class="sub" style="margin-bottom:14px">Diplomados, cursos y talleres EN VIVO marcados "Disponible para Círculo" en Academia. Los socios piden "Quiero registrarme" desde su portal; tú validas (puedes contactarlo por WhatsApp) y, cuando ya lo inscribiste en Academia, vinculas el registro a esa inscripción real.</div>
     <div id="listaEventos"></div>
+    <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border)">
+      <h2 style="font-size:13px">👥 Quién está registrado, por evento</h2>
+      <div class="sub" style="margin-bottom:12px">Socios del Círculo ya registrados en cada taller en vivo. "En Nodo" dice si además quedaron inscritos en Academia Innovaci — sin eso, el socio no ve el curso aunque aquí diga registrado.</div>
+      <div id="listaRegistradosEvento" class="sub">Cargando…</div>
+    </div>
   </div>
 
   <div class="card">
@@ -582,6 +587,7 @@ async function mostrarApp(){
   toggleOrigen();
   cargarSocios();
   cargarSolicitudes();
+  cargarRegistradosEnVivo();
   cargarLaboratorioVirtualAsignados();
   cargarSuscripcionesRiesgo();
 }
@@ -1031,6 +1037,108 @@ function abrirEdicion(id){
 }
 function cerrarModal(){ document.getElementById('modalWrap').innerHTML=''; }
 
+// Jp, 2026-12-02: desde Círculo no había forma de ver quién de los socios ya
+// está registrado en cada curso en vivo. Se arma por generación, y cada socio
+// muestra si quedó inscrito EN NODO — que es lo que de verdad le da acceso al
+// contenido; "registrado" a secas sólo vive en la app.
+async function cargarRegistradosEnVivo(){
+  const box=document.getElementById('listaRegistradosEvento');
+  if(!box) return;
+  const {data,error}=await sb.from('circulo_beneficios_uso')
+    .select('id,estado,generacion_id,quiere_laboratorio,created_at,academia_inscripcion_id,'+
+            'circulo_membresias(id,nombre,email,telefono,numero_miembro,plan),'+
+            'academia_inscripciones(nivel_acceso,folio,odoo_inscrito_at,odoo_error)')
+    .eq('tipo','evento_en_vivo').in('estado',['registrado','solicitado'])
+    .order('created_at');
+  if(error){ box.innerHTML=`<span style="color:var(--red)">${error.message}</span>`; return; }
+  const filas=data||[];
+  if(!filas.length){ box.innerHTML='Todavía nadie se ha registrado a un evento en vivo.'; return; }
+
+  const genIds=[...new Set(filas.map(r=>r.generacion_id).filter(Boolean))];
+  const {data:gens}=await sb.from('academia_generaciones')
+    .select('id,clave,fecha_inicio,academia_cursos(nombre)').in('id',genIds);
+  const porGen=Object.fromEntries((gens||[]).map(g=>[g.id,g]));
+
+  const grupos={};
+  filas.forEach(r=>{ const k=r.generacion_id||'sin'; (grupos[k]=grupos[k]||[]).push(r); });
+  const orden=Object.keys(grupos).sort((a,b)=>
+    String(porGen[a]?.fecha_inicio||'9999').localeCompare(String(porGen[b]?.fecha_inicio||'9999')));
+
+  box.innerHTML=orden.map(k=>{
+    const g=porGen[k];
+    const lista=grupos[k];
+    const registrados=lista.filter(r=>r.estado==='registrado');
+    const pendientes=lista.filter(r=>r.estado==='solicitado');
+    const titulo=g?`${g.academia_cursos?.nombre||'Curso'} <span style="color:var(--text3);font-weight:400">· ${g.clave} · ${fdAdmin(g.fecha_inicio)}</span>`
+                 :'Solicitudes sin curso guardado';
+    const fila=(r)=>{
+      const m=r.circulo_membresias||{};
+      const i=r.academia_inscripciones;
+      let nodo;
+      if(r.estado!=='registrado') nodo='<span style="color:var(--amber);font-weight:700">Por registrar</span>';
+      else if(i?.odoo_inscrito_at) nodo='<span style="color:var(--green);font-weight:700">✓ En Nodo</span>';
+      else if(i?.odoo_error) nodo=`<span style="color:var(--red);font-weight:700" title="${String(i.odoo_error).replace(/"/g,'')}">⚠ Falló en Nodo</span>`;
+      else nodo='<span style="color:var(--red);font-weight:700">✗ NO está en Nodo</span>';
+      // Jp, 2026-12-02: que TODO el proceso se pueda cerrar desde Círculo —
+      // sin saltar a Academia para el alta en Nodo ni para mandarle su acceso.
+      const acciones=(r.estado==='registrado'&&r.academia_inscripcion_id)?`
+        ${i?.odoo_inscrito_at?'':`<button class="btn small" style="background:#5b3fa0" onclick="inscribirUnoEnOdoo('${r.academia_inscripcion_id}',this)">Inscribir en Nodo</button>`}
+        <button class="btn secondary small" onclick="enviarAccesoDesdeCirculo('${r.academia_inscripcion_id}',this)">Enviar acceso</button>`:'';
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px;padding:7px 0;border-top:1px solid #f1f3f5;flex-wrap:wrap">
+        <span><strong>${m.nombre||'—'}</strong> <span style="color:var(--text3)">(${m.numero_miembro||'—'}) · ${m.plan==='socio_pro'?'Socio Pro':'Socio'} · ${m.email||'—'}</span>
+          ${i?`<br><span style="color:var(--text3)">acceso ${i.nivel_acceso||'—'}${i.folio?' · folio '+i.folio:''}</span>`:''}
+          ${r.quiere_laboratorio?'<br><span style="color:var(--navy)">🧪 pidió Laboratorio Virtual</span>':''}</span>
+        <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">${nodo}${acciones}</span>
+      </div>`;
+    };
+    return `<div style="margin-bottom:18px">
+      <div style="font-size:12.5px;font-weight:800;color:var(--navy)">${titulo}</div>
+      <div style="font-size:11.5px;color:var(--text3);margin-bottom:2px">${registrados.length} registrado${registrados.length===1?'':'s'}${pendientes.length?` · ${pendientes.length} por registrar`:''}</div>
+      ${lista.map(fila).join('')}
+    </div>`;
+  }).join('');
+}
+// Alta en Nodo de un solo socio, desde Círculo. Idempotente.
+async function inscribirUnoEnOdoo(inscripcionId,btn){
+  const txt=btn.textContent; btn.disabled=true; btn.textContent='Inscribiendo…';
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const r=await fetch('/api/odoo-inscribir',{
+      method:'POST',
+      headers:{'content-type':'application/json',authorization:'Bearer '+(sess?.session?.access_token||'')},
+      body:JSON.stringify({inscripcion_ids:[inscripcionId]}),
+    });
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok) throw new Error(j.error||('Error '+r.status));
+    if(j.errores&&j.errores.length) throw new Error(j.errores[0].error||'Odoo rechazó el alta');
+    await cargarRegistradosEnVivo();
+  }catch(e){
+    btn.disabled=false; btn.textContent=txt;
+    alert('No se pudo inscribir en Nodo: '+String(e?.message||e));
+  }
+}
+// Le crea (o repone) su usuario de portal y le manda sus datos por correo.
+// Es el mismo endpoint que usa la ficha del alumno en Academia; sin 'forzar',
+// así que a quien ya entró alguna vez no se le pisa la contraseña.
+async function enviarAccesoDesdeCirculo(inscripcionId,btn){
+  const txt=btn.textContent; btn.disabled=true; btn.textContent='Enviando…';
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const r=await fetch('/api/odoo-acceso-alumno',{
+      method:'POST',
+      headers:{'content-type':'application/json',authorization:'Bearer '+(sess?.session?.access_token||'')},
+      body:JSON.stringify({inscripcion_id:inscripcionId}),
+    });
+    const j=await r.json().catch(()=>({}));
+    if(j.ya_activo){ btn.textContent='Ya tiene acceso'; alert('Este alumno ya entró a Academia al menos una vez, así que no se le cambia la contraseña. Si la perdió, que use "¿Olvidaste tu contraseña?" en Academia, o resetéala desde su ficha en Academia.'); return; }
+    if(!j.ok) throw new Error(j.error||('Error '+r.status));
+    btn.textContent='Acceso enviado';
+  }catch(e){
+    btn.disabled=false; btn.textContent=txt;
+    alert('No se pudo enviar el acceso: '+String(e?.message||e));
+  }
+}
+function fdAdmin(f){ return f?new Date(f+'T00:00:00').toLocaleDateString('es-MX',{day:'numeric',month:'short',year:'numeric'}):'sin fecha'; }
 // Historial completo de un socio — laboratorio, sesiones privadas,
 // acompañante/crédito y constancias (cursos ya concluidos en Academia).
 // Pedido por Jp: ver todo esto en la ficha del socio sin tener que buscarlo
@@ -1039,13 +1147,14 @@ function cerrarModal(){ document.getElementById('modalWrap').innerHTML=''; }
 async function cargarHistorialSocio(membresiaId){
   const box=document.getElementById('histSocio');
   const {data,error}=await sb.from('circulo_portal_publico')
-    .select('beneficios_usados,constancias')
+    .select('beneficios_usados,constancias,mis_cursos')
     .eq('membresia_id',membresiaId)
     .single();
   if(error){ box.innerHTML=`<span style="color:var(--red)">${error.message}</span>`; return; }
   const beneficios=data?.beneficios_usados||[];
   const constancias=data?.constancias||[];
-  if(!beneficios.length && !constancias.length){ box.innerHTML='Sin actividad todavía.'; return; }
+  const cursos=data?.mis_cursos||[];
+  if(!beneficios.length && !constancias.length && !cursos.length){ box.innerHTML='Sin actividad todavía.'; return; }
   const fh=(iso)=>iso?new Date(iso).toLocaleString('es-MX',{day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'}):'—';
   const fd=(f)=>f?new Date(f+'T00:00:00').toLocaleDateString('es-MX',{day:'numeric',month:'short',year:'numeric'}):'—';
   const filaBeneficio=(b)=>{
@@ -1071,8 +1180,27 @@ async function cargarHistorialSocio(membresiaId){
   const filaConstancia=(c)=>`<div style="font-size:12px;padding:6px 0;border-top:1px solid #f1f3f5">
     <strong>Constancia</strong> — folio ${c.folio||'—'} <span style="color:var(--text3)">· emitida ${fd(c.fecha_emision)}</span>
   </div>`;
+  // Jp, 2026-12-02: el expediente del socio tiene que incluir los cursos en
+  // los que realmente participa, no sólo los beneficios que pidió.
+  const filaCurso=(c)=>{
+    let nodo;
+    if(c.odoo_inscrito_at) nodo='<span style="color:var(--green)">✓ en Nodo</span>';
+    else if(c.odoo_error) nodo=`<span style="color:var(--red)">⚠ falló en Nodo</span>`;
+    else nodo='<span style="color:var(--red)">✗ sin alta en Nodo</span>';
+    return `<div style="font-size:12px;padding:6px 0;border-top:1px solid #f1f3f5">
+      <strong>${c.curso||'Curso'}</strong>
+      <span style="color:var(--text3)"> · ${c.modalidad==='24_7'?'24/7':'En vivo'} · ${c.generacion||'—'}</span>
+      <div style="color:var(--text2);margin-top:2px">Acceso ${c.nivel_acceso||'—'}${c.folio?' · folio '+c.folio:''} · ${nodo}${c.estatus_final?' · '+c.estatus_final:''}</div>
+    </div>`;
+  };
+  const alumno=cursos[0];
   box.innerHTML = `
+    ${cursos.length?`<div style="font-size:11.5px;font-weight:800;color:var(--navy);margin-top:4px">Cursos en Academia (${cursos.length})</div>
+      ${alumno?`<div style="font-size:11px;color:var(--text3)">Alumno vinculado: ${alumno.alumno||'—'} · ${alumno.alumno_mail||'sin correo'}</div>`:''}
+      ${cursos.map(filaCurso).join('')}`:''}
+    ${beneficios.length?`<div style="font-size:11.5px;font-weight:800;color:var(--navy);margin-top:14px">Beneficios</div>`:''}
     ${beneficios.map(filaBeneficio).join('')}
+    ${constancias.length?`<div style="font-size:11.5px;font-weight:800;color:var(--navy);margin-top:14px">Constancias</div>`:''}
     ${constancias.map(filaConstancia).join('')}
   `;
 }
@@ -1303,6 +1431,7 @@ async function aplicarCambioBeneficio(id, estadoActual, updates, nota){
   if(error){ document.getElementById('solicitudesMsg').innerHTML=`<div class="msg err">${error.message}</div>`; return false; }
   await registrarHistorialBeneficio(id, estadoActual, updates.estado, nota);
   cargarSolicitudes();
+  cargarRegistradosEnVivo();
   cargarLaboratorioVirtualAsignados();
   return true;
 }
@@ -1540,7 +1669,8 @@ async function pintarUnClicEvento(beneficioId){
         : (m.plan==='socio_pro'
             ? 'Va <b>esencial</b>: es Socio Pro pero <b>no</b> pidió laboratorio para este curso, así que su acceso de laboratorio queda libre para otro.'
             : 'Es <b>Socio</b>, y el plan Socio no incluye Laboratorio Virtual.')}</div>
-    <button class="btn small" style="margin-top:10px" onclick="inscribirYRegistrar('${beneficioId}')">Inscribir en Academia y registrar</button>
+    <div style="font-size:11px;color:var(--text3);margin-top:6px">También queda inscrito en Nodo, así que el curso le aparece al entrar a Academia.</div>
+    <button class="btn small" style="margin-top:10px" onclick="inscribirYRegistrar('${beneficioId}')">Inscribir en Academia y Nodo, y registrar</button>
   </div>`;
 }
 function letraAcceso(n){return n==='premium'?'PM':n==='plus'?'P':'E';}
@@ -1549,20 +1679,34 @@ async function inscribirYRegistrar(beneficioId){
   const fallar=(msg)=>{ if(btn){btn.disabled=false;btn.textContent='Reintentar';} document.getElementById('modalMsg').innerHTML=`<div class="msg err">${msg}</div>`; };
   try{
     const {data:b}=await sb.from('circulo_beneficios_uso')
-      .select('id,generacion_id,quiere_laboratorio,circulo_membresias(nombre,email,telefono,plan,cliente_cartera_id)')
+      .select('id,generacion_id,quiere_laboratorio,circulo_membresias(nombre,email,telefono,plan,cliente_cartera_id,academia_participante_id)')
       .eq('id',beneficioId).maybeSingle();
     if(!b||!b.generacion_id) return fallar('Esta solicitud no trae el curso guardado.');
     const m=b.circulo_membresias||{};
     const nivel=nivelDeSocio(m.plan, b.quiere_laboratorio);
 
-    const {data:pid,error:ep}=await sb.rpc('academia_find_or_create_participante',
-      {p_nombre:m.nombre,p_mail:m.email||null,p_telefono:m.telefono||null,p_cliente_id:m.cliente_cartera_id||null});
-    if(ep||!pid) return fallar('No se pudo crear el alumno: '+(ep?.message||'sin id'));
+    // Si la membresía YA está ligada a un alumno de Academia, ese es el alumno
+    // —y punto—. Antes se volvía a resolver por nombre/correo/teléfono, que es
+    // adivinar teniendo el dato: puede caer en otro participante con el mismo
+    // teléfono o crear un duplicado del mismo socio.
+    let pid=m.academia_participante_id||null;
+    if(!pid){
+      const {data:nuevo,error:ep}=await sb.rpc('academia_find_or_create_participante',
+        {p_nombre:m.nombre,p_mail:m.email||null,p_telefono:m.telefono||null,p_cliente_id:m.cliente_cartera_id||null});
+      if(ep||!nuevo) return fallar('No se pudo crear el alumno: '+(ep?.message||'sin id'));
+      pid=nuevo;
+    }
 
     // Si ya estaba inscrito a esa generación, se reutiliza — nunca se duplica.
-    const {data:ya}=await sb.from('academia_inscripciones').select('id')
+    const {data:ya}=await sb.from('academia_inscripciones').select('id,nivel_acceso')
       .eq('participante_id',pid).eq('generacion_id',b.generacion_id).maybeSingle();
     let inscripcionId=ya?.id;
+    // Y si la de antes trae otro nivel (p.ej. quedó en plus de un intento
+    // fallido, o el socio cambió de idea sobre el laboratorio), se corrige:
+    // el nivel lo manda la solicitud, no lo que haya quedado de un intento previo.
+    if(inscripcionId && ya.nivel_acceso!==nivel && ya.nivel_acceso!=='premium'){
+      await sb.from('academia_inscripciones').update({nivel_acceso:nivel}).eq('id',inscripcionId);
+    }
 
     if(!inscripcionId){
       const {data:gen,error:eg}=await sb.from('academia_generaciones')
@@ -1584,7 +1728,34 @@ async function inscribirYRegistrar(beneficioId){
       await sb.from('circulo_membresias').update({academia_participante_id:pid}).eq('id',eventoMembresiaId);
     }
     await registrarEnEvento(inscripcionId);
+    // Jp, 2026-12-02: faltaba el último tramo. Dar de alta en Academia (la app)
+    // NO da acceso en Nodo: son dos sistemas. Sin esto, el socio quedaba
+    // "registrado" en el portal y al entrar al curso Odoo le decía que no
+    // existe, porque nunca se le inscribió allá. Es idempotente, así que
+    // repetirlo no duplica nada.
+    await inscribirEnOdoo(inscripcionId);
   }catch(e){ fallar(String(e?.message||e)); }
+}
+async function inscribirEnOdoo(inscripcionId){
+  const msg=document.getElementById('modalMsg');
+  const aviso=(clase,txt)=>{ if(msg) msg.innerHTML=`<div class="msg ${clase}">${txt}</div>`; };
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const token=sess?.session?.access_token;
+    if(!token){ aviso('err','Quedó registrado en la app, pero no pude inscribirlo en Nodo: sesión vencida. Vuelve a entrar y usa "Reintentar alta en Nodo".'); return false; }
+    const r=await fetch('/api/odoo-inscribir',{
+      method:'POST',
+      headers:{'content-type':'application/json',authorization:'Bearer '+token},
+      body:JSON.stringify({inscripcion_ids:[inscripcionId]}),
+    });
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok){ aviso('err','Quedó registrado en la app, pero Nodo rechazó el alta: '+(j.error||'error desconocido')+'. Puedes reintentar desde la ficha del alumno en Academia.'); return false; }
+    aviso('ok','Registrado e inscrito en Nodo. Ya le aparece el curso al entrar a Academia.');
+    return true;
+  }catch(e){
+    aviso('err','Quedó registrado en la app, pero falló el alta en Nodo: '+String(e?.message||e));
+    return false;
+  }
 }
 async function cargarInscripcionesDirectoEvento(participanteId, especialidadSocio){
   const wrap=document.getElementById('evtDirecto');
