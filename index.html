@@ -4223,29 +4223,73 @@ async function acadBeneficioNoiValidar(){
 // Núcleo reutilizable de la inscripción por beneficio NOI (lo usan el botón de
 // Academia y la resolución de solicitudes de taller de ventas). Devuelve
 // {ok, inscripcionId, folio, yaExistia, error}. Dispara Odoo si hay canal ligado.
+//
+// Jp, 2026-12-02: el beneficio de NOI Asistente da derecho a MÁS DE UN taller
+// (Básico en noviembre y Avanzado en diciembre), así que registrar al asistente
+// en uno solo lo dejaba fuera del otro — fue justo lo que pasó: Joaquín reportó
+// 2 alumnos en el Avanzado cuando el Básico tenía 12.
+//
+// Las generaciones que van juntas se marcan con la MISMA etiqueta en
+// academia_generaciones.grupo_beneficio (hoy 'noi_asistente_2026'). Dar de alta
+// a alguien en cualquiera de ellas lo inscribe en todas, y se respeta lo que ya
+// tenga. Así, cuando se cree el taller que siga, basta con ponerle la etiqueta:
+// no hay que volver a tocar este código ni acordarse de copiar a nadie.
+async function acadBeneficioNoiGeneracionesDelGrupo(generacionId){
+  const {data:g}=await sb.from('academia_generaciones').select('id,grupo_beneficio').eq('id',generacionId).maybeSingle();
+  if(!g?.grupo_beneficio) return [generacionId];
+  const {data:hermanas}=await sb.from('academia_generaciones').select('id,fecha_inicio').eq('grupo_beneficio',g.grupo_beneficio);
+  const ids=(hermanas||[]).map(x=>x.id);
+  // La que pidieron va primero: es la que define el folio que se le reporta a quien registró.
+  return [generacionId, ...ids.filter(x=>x!==generacionId)];
+}
+
 async function acadBeneficioNoiInscribir({generacionId,nombre,mail,tel,serie,clienteCarteraId,serieFuente,serieCliente}){
   try{
     const {data:pid,error:ep}=await sb.rpc('academia_find_or_create_participante',{p_nombre:nombre,p_mail:mail||null,p_telefono:tel||null,p_cliente_id:clienteCarteraId||null});
     if(ep||!pid) return {ok:false,error:'No se pudo crear el participante: '+(ep?.message||'sin id')};
-    const {data:ya}=await sb.from('academia_inscripciones').select('id,folio').eq('participante_id',pid).eq('generacion_id',generacionId).maybeSingle();
-    if(ya) return {ok:true,inscripcionId:ya.id,folio:ya.folio,yaExistia:true};
-    const {data:gen,error:eg}=await sb.from('academia_generaciones').select('id,clave,curso:curso_id(nombre,sistema:sistema_id(clave,codigo_clave))').eq('id',generacionId).single();
-    if(eg||!gen) return {ok:false,error:'No se pudo leer la generación: '+(eg?.message||'')};
-    const sis=(gen.curso?.sistema?.codigo_clave||gen.curso?.sistema?.clave||'').toUpperCase();
-    const auto=!!(gen.clave&&sis&&gen.clave.toUpperCase().startsWith(sis+'-'));
-    const ver=((gen.curso?.nombre||'').match(new RegExp(sis+'\\s*(\\d{1,2})','i'))||[])[1]||'';
-    const {data:folio,error:ef}=await sb.rpc('academia_generar_folio',{p_sistema:auto?'':(sis+ver),p_generacion:gen.clave,p_acceso:academiaAccesoLetra('esencial')});
-    if(ef) return {ok:false,error:'No se pudo generar el folio: '+ef.message};
+
+    const generaciones=await acadBeneficioNoiGeneracionesDelGrupo(generacionId);
     const obs='Acceso por beneficio NOI Asistente · serie '+String(serie||'').toUpperCase()+(serieFuente?' · '+(serieFuente==='cartera'?'sistema en cartera':'suscripción'):'')+(serieCliente?' · titular: '+serieCliente:'');
-    const fila={participante_id:pid,generacion_id:generacionId,nivel_acceso:'esencial',tipo:'entero',folio,origen:'beneficio_noi',observaciones:obs};
-    let {data:insNueva,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single();
-    if(ei&&/origen/.test(ei.message||'')){ delete fila.origen; ({data:insNueva,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single()); }
-    if(ei) return {ok:false,error:'No se pudo dar el acceso: '+ei.message};
-    try{
-      const {data:sess}=await sb.auth.getSession();
-      fetch('/api/odoo-inscribir',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({inscripcion_ids:[insNueva.id]})}).catch(()=>{});
-    }catch(e){}
-    return {ok:true,inscripcionId:insNueva.id,folio,yaExistia:false};
+
+    const hechas=[], nuevas=[], errores=[];
+    let principal=null, yaExistiaPrincipal=false;
+
+    for(const gid of generaciones){
+      const {data:ya}=await sb.from('academia_inscripciones').select('id,folio').eq('participante_id',pid).eq('generacion_id',gid).maybeSingle();
+      if(ya){
+        hechas.push({generacion_id:gid,folio:ya.folio,nueva:false});
+        if(gid===generacionId){ principal=ya; yaExistiaPrincipal=true; }
+        continue;
+      }
+      const {data:gen,error:eg}=await sb.from('academia_generaciones').select('id,clave,curso:curso_id(nombre,sistema:sistema_id(clave,codigo_clave))').eq('id',gid).single();
+      if(eg||!gen){ errores.push('No se pudo leer una de las generaciones del beneficio.'); continue; }
+      const sis=(gen.curso?.sistema?.codigo_clave||gen.curso?.sistema?.clave||'').toUpperCase();
+      const auto=!!(gen.clave&&sis&&gen.clave.toUpperCase().startsWith(sis+'-'));
+      const ver=((gen.curso?.nombre||'').match(new RegExp(sis+'\\s*(\\d{1,2})','i'))||[])[1]||'';
+      const {data:folio,error:ef}=await sb.rpc('academia_generar_folio',{p_sistema:auto?'':(sis+ver),p_generacion:gen.clave,p_acceso:academiaAccesoLetra('esencial')});
+      if(ef){ errores.push('Folio de '+gen.clave+': '+ef.message); continue; }
+      const fila={participante_id:pid,generacion_id:gid,nivel_acceso:'esencial',tipo:'entero',folio,origen:'beneficio_noi',observaciones:obs};
+      let {data:insNueva,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single();
+      if(ei&&/origen/.test(ei.message||'')){ delete fila.origen; ({data:insNueva,error:ei}=await sb.from('academia_inscripciones').insert(fila).select('id').single()); }
+      if(ei){ errores.push(gen.clave+': '+ei.message); continue; }
+      hechas.push({generacion_id:gid,folio,nueva:true});
+      nuevas.push(insNueva.id);
+      if(gid===generacionId) principal={id:insNueva.id,folio};
+    }
+
+    // Si no se pudo dar NINGUNA, es un fallo de verdad.
+    if(!hechas.length) return {ok:false,error:errores[0]||'No se pudo dar el acceso.'};
+    // Si falló justo la que pidieron, también.
+    if(!principal) return {ok:false,error:errores[0]||'No se pudo dar el acceso al taller solicitado.'};
+
+    if(nuevas.length){
+      try{
+        const {data:sess}=await sb.auth.getSession();
+        fetch('/api/odoo-inscribir',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({inscripcion_ids:nuevas})}).catch(()=>{});
+      }catch(e){}
+    }
+    return {ok:true, inscripcionId:principal.id, folio:principal.folio, yaExistia:yaExistiaPrincipal,
+            talleres:hechas, talleresNuevos:hechas.filter(h=>h.nueva).length, errores};
   }catch(e){ return {ok:false,error:(e.message||String(e))}; }
 }
 async function acadBeneficioNoiGuardar(){
@@ -4263,7 +4307,12 @@ async function acadBeneficioNoiGuardar(){
   const r=await acadBeneficioNoiInscribir({generacionId,nombre,mail,tel,serie,clienteCarteraId:val.cliente_cartera_id,serieFuente:val.fuente,serieCliente:val.cliente_nombre});
   if(!r.ok){ alert(r.error||'No se pudo dar el acceso.'); return reactivar(); }
   solCerrarModal();
-  try{uiToast(r.yaExistia?('ℹ Ya tenía acceso · folio '+r.folio):('✅ Acceso dado por beneficio · folio '+r.folio));}catch(e){}
+  // El beneficio puede abarcar varios talleres; se dice en cuántos quedó para
+  // que quien lo registró no tenga que ir a comprobarlo generación por generación.
+  const _n=(r.talleres||[]).length;
+  const _extra=_n>1?(' · quedó en '+_n+' talleres del beneficio'):'';
+  try{uiToast((r.yaExistia?('ℹ Ya tenía acceso · folio '+r.folio):('✅ Acceso dado por beneficio · folio '+r.folio))+_extra);}catch(e){}
+  if(r.errores&&r.errores.length) alert('Se dio el acceso al taller solicitado, pero algo falló en otro del mismo beneficio:\n\n'+r.errores.join('\n')+'\n\nRevísalo en esa generación.');
   academiaVerGeneracion(generacionId);
 }
 
@@ -15642,7 +15691,9 @@ async function tallerSolResolver(id,ok){
   const r=await acadBeneficioNoiInscribir({generacionId:s.generacion_id,nombre:s.nombre,mail:s.email,tel:s.telefono,serie:s.numserie,clienteCarteraId:val.cliente_cartera_id||s.cliente_cartera_id,serieFuente:val.fuente,serieCliente:val.cliente_nombre});
   if(!r.ok){ if(m)m.innerHTML='<span style="color:var(--red);">'+solEsc(r.error||'No se pudo dar el acceso')+'</span>'; fila?.querySelectorAll('button').forEach(b=>b.disabled=false); return; }
   await sb.from('taller_solicitudes').update({estado:'dada_de_alta',inscripcion_id:r.inscripcionId,resuelto_por_nombre:userProfile?.nombre||null,updated_at:new Date().toISOString()}).eq('id',id);
-  if(m)m.innerHTML='<span style="color:#27AE60;font-weight:700;">✅ '+(r.yaExistia?'Ya tenía acceso':'Acceso dado')+' · folio '+solEsc(r.folio||'')+'</span>';
+  const _n2=(r.talleres||[]).length;
+  if(m)m.innerHTML='<span style="color:#27AE60;font-weight:700;">✅ '+(r.yaExistia?'Ya tenía acceso':'Acceso dado')+' · folio '+solEsc(r.folio||'')+(_n2>1?' · en '+_n2+' talleres del beneficio':'')+'</span>'
+    +((r.errores&&r.errores.length)?'<br><span style="color:var(--red);">Falló en otro taller del beneficio: '+solEsc(r.errores.join(' · '))+'</span>':'');
   setTimeout(()=>{ fila?.remove(); },1400);
 }
 
