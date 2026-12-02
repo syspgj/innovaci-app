@@ -6,11 +6,32 @@
 // Por eso se acumulaban inscripciones liberadas que nunca llegaban a Nodo, y
 // el alumno recibía su correo de bienvenida sin poder entrar al curso.
 //
-// Qué hace, cada hora:
-//   1. Llama a /api/odoo-inscribir con { solo_pendientes:true } — es
-//      idempotente, así que a quien ya está inscrito no lo duplica.
-//   2. Si alguna falló, o si hay inscripciones liberadas que llevan MUCHO
-//      tiempo sin llegar a Nodo, avisa a Capacitación por Telegram.
+// --------------------------------------------------------------------------
+// DOS ARREGLOS del mismo día, después de que avisó "[object Object]" cuatro
+// horas seguidas:
+//
+// 1. La URL. Esto usaba VERCEL_URL, que es la URL del despliegue
+//    (innovaci-xxxxx-grupo-innovaci.vercel.app). El proyecto tiene la
+//    protección SSO de Vercel encendida en "todo menos los dominios propios",
+//    así que desde ahí NADA responde sin iniciar sesión en Vercel. El cron
+//    pegaba contra esa URL, Vercel le devolvía su propio 401 —un JSON cuyo
+//    campo 'error' es un objeto, de ahí el "[object Object]"— y el alta nunca
+//    corrió. Ahora se va siempre al dominio propio, el único que responde.
+//
+// 2. El alcance. 'solo_pendientes' toma TODAS las inscripciones sin alta en
+//    Nodo, de la más vieja a la más nueva. Hay 395, y 364 son de agosto a
+//    octubre: historia migrada, alumnos que ya terminaron su curso y 86
+//    empresariales. Si el cron hubiera funcionado tal como estaba, habría
+//    empezado por agosto y metido a Nodo a gente que acabó hace meses.
+//    Ahora el cron elige él mismo a quién intentar, y sólo toma:
+//      · inscripciones de DESDE en adelante (ACADEMIA_ODOO_CRON_DESDE),
+//      · sin estatus final (nadie que ya cerró su curso),
+//      · sin acceso revocado,
+//      · y cuya generación SÍ tiene curso de Odoo ligado.
+//    Las que no tienen curso ligado —80 hoy, todas de agosto— no son un error
+//    que reintentar cada hora: es trabajo de Capacitación. Se reportan aparte
+//    y una sola vez al día.
+// --------------------------------------------------------------------------
 //
 // El silencio es la señal de que todo está bien: si no hay nada que reportar
 // NO manda mensaje (mismo criterio que circulo-avisos-check).
@@ -20,22 +41,29 @@
 //
 // Env: CRON_SECRET (o SYNC_SECRET), SUPABASE_SERVICE_ROLE_KEY,
 //      TELEGRAM_BOT_TOKEN, TELEGRAM_CAPACITACION_CHAT_ID.
+//      Opcionales: APP_BASE_URL, ACADEMIA_ODOO_CRON_DESDE (YYYY-MM-DD).
 // Prueba a mano: GET /api/cron/academia-inscribir-odoo?dryRun=1&secret=...
+//   En simulacro no inscribe ni avisa: nada más dice a quién tomaría.
 
 export const config = { maxDuration: 60 };
 
 const SURL = 'https://ydwouspzneacxfixlmmv.supabase.co';
-const LIMITE = 60;          // cuántas intenta por corrida
+const DOMINIO = 'https://os.innovaci.com.mx';
+const LIMITE = 40;          // cuántas intenta por corrida
 const HORAS_ALERTA = 6;     // a partir de cuándo una pendiente es preocupante
+// Desde dónde cuenta. Antes de esta fecha es historia migrada que no debe
+// subirse a Nodo sola. Se mueve con ACADEMIA_ODOO_CRON_DESDE sin tocar código.
+const DESDE = process.env.ACADEMIA_ODOO_CRON_DESDE || '2026-11-01';
 
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const baseUrl = () => String(process.env.APP_BASE_URL || DOMINIO).replace(/\/+$/, '');
+const horas = (x) => Math.floor((Date.now() - new Date(x).getTime()) / 3600000);
 
 async function sbGet(path, skey) {
   const r = await fetch(`${SURL}/rest/v1/${path}`, { headers: { apikey: skey, Authorization: `Bearer ${skey}` } });
   if (!r.ok) throw new Error(`Supabase ${r.status}: ${(await r.text()).slice(0, 300)}`);
   return r.json();
 }
-
 async function telegram(token, chatId, texto) {
   const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
@@ -45,27 +73,16 @@ async function telegram(token, chatId, texto) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.ok === false) throw new Error('Telegram: ' + JSON.stringify(j).slice(0, 300));
 }
-
-// La URL por la que el cron se llama a sí mismo.
-//
-// Jp, 2026-12-02 — ARREGLO. Esto usaba VERCEL_URL, que es la URL del
-// despliegue (innovaci-xxxxx-grupo-innovaci.vercel.app), y el proyecto tiene
-// la protección SSO de Vercel encendida en "todo menos los dominios propios".
-// O sea: desde ahí NADA responde sin iniciar sesión en Vercel. El cron pegaba
-// contra esa URL, Vercel le devolvía su propio 401 —un JSON cuyo campo
-// 'error' es un objeto, por eso el aviso decía "[object Object]"— y el alta
-// en Nodo no corría. El único host que no pide SSO es el dominio propio.
-//
-// Por eso se va SIEMPRE al dominio propio. VERCEL_URL ya no se usa: no es que
-// falle a veces, es que nunca va a funcionar mientras la protección esté
-// puesta. Las cabeceras de la petición tampoco sirven: a un cron lo invoca
-// Vercel contra el host del despliegue, no contra el dominio.
-const DOMINIO = 'https://os.innovaci.com.mx';
-function baseUrl() {
-  return String(process.env.APP_BASE_URL || DOMINIO).replace(/\/+$/, '');
+// El error puede venir como texto (nuestro) o como objeto (de la plataforma).
+// String() sobre un objeto da "[object Object]", que fue exactamente lo que se
+// estuvo avisando cuatro horas seguidas sin decir nada útil.
+function detalleError(j, status) {
+  const e = j && j.error;
+  if (!e) return `HTTP ${status}`;
+  if (typeof e === 'string') return e;
+  if (typeof e === 'object') return `${e.code || 'error'}: ${e.message || JSON.stringify(e).slice(0, 200)} (HTTP ${status})`;
+  return `${String(e)} (HTTP ${status})`;
 }
-
-function horas(x) { return Math.floor((Date.now() - new Date(x).getTime()) / 3600000); }
 
 export default async function handler(req, res) {
   try {
@@ -82,74 +99,95 @@ export default async function handler(req, res) {
     if (!SKEY) return res.status(200).json({ ok: false, error: 'Falta SUPABASE_SERVICE_ROLE_KEY' });
     const dryRun = req.query?.dryRun === '1';
 
-    // 1) Correr el alta (salvo en simulacro).
+    // ---------------------------------------------------------------- 1) A quién
+    const pendientes = await sbGet(
+      'academia_inscripciones?odoo_inscrito_at=is.null'
+      + '&acceso_revocado_at=is.null&estatus_final=is.null'
+      + `&created_at=gte.${DESDE}`
+      + '&select=id,folio,created_at,generacion_id,odoo_error,'
+      + 'participante:participante_id(nombre,mail),generacion:generacion_id(clave,curso:curso_id(nombre))'
+      + '&order=created_at.asc&limit=200', SKEY);
+
+    // Sólo las que tienen curso de Odoo ligado pueden inscribirse. Las demás
+    // fallarían siempre con el mismo mensaje: no se reintentan.
+    const gens = [...new Set(pendientes.map((x) => x.generacion_id).filter(Boolean))];
+    const ligas = gens.length
+      ? await sbGet(`academia_generacion_odoo?generacion_id=in.(${gens.join(',')})&select=generacion_id`, SKEY)
+      : [];
+    const conCurso = new Set(ligas.map((l) => l.generacion_id));
+
+    const intentables = pendientes.filter((x) => conCurso.has(x.generacion_id)).slice(0, LIMITE);
+    const sinCursoLigado = pendientes.filter((x) => !conCurso.has(x.generacion_id));
+
+    // ---------------------------------------------------------------- 2) Inscribir
     let resultado = { procesadas: 0, inscritos: 0, ya_estaban: 0, errores: [] };
-    if (!dryRun) {
+    if (!dryRun && intentables.length) {
       if (!secreto) return res.status(200).json({ ok: false, error: 'Falta CRON_SECRET para llamar a odoo-inscribir' });
       const r = await fetch(`${baseUrl()}/api/odoo-inscribir`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${secreto}` },
-        body: JSON.stringify({ solo_pendientes: true, limite: LIMITE }),
+        body: JSON.stringify({ inscripcion_ids: intentables.map((x) => x.id) }),
       });
       const j = await r.json().catch(() => ({}));
       if (!j.ok) {
-        // El error puede venir como texto (nuestro) o como objeto (de la
-        // plataforma). String() sobre un objeto da "[object Object]", que fue
-        // exactamente lo que se estuvo avisando cuatro horas seguidas sin
-        // decir nada útil. Se aplana a algo legible.
-        const detalle = (() => {
-          const e = j.error;
-          if (!e) return `HTTP ${r.status}`;
-          if (typeof e === 'string') return e;
-          if (typeof e === 'object') return `${e.code || 'error'}: ${e.message || JSON.stringify(e).slice(0, 200)} (HTTP ${r.status})`;
-          return `${String(e)} (HTTP ${r.status})`;
-        })();
-        // Que el endpoint falle entero SÍ se avisa: significa que nadie se está
-        // inscribiendo y el silencio sería engañoso.
+        // Que el endpoint falle entero SÍ se avisa: significa que nadie se
+        // está inscribiendo y el silencio sería engañoso.
+        const detalle = detalleError(j, r.status);
         if (BOT && CHAT) {
-          await telegram(BOT, CHAT, `🔴 <b>Alta en Nodo detenida</b>\nEl proceso automático no pudo correr: ${esc(detalle)}\nMientras tanto nadie se está inscribiendo en Nodo solo.\n\nAvísenle a Dirección con este mensaje.`).catch(() => {});
+          await telegram(BOT, CHAT, `🔴 <b>Alta en Nodo detenida</b>\n`
+            + `El proceso automático no pudo correr: ${esc(detalle)}\n`
+            + `Destino: ${esc(baseUrl())}\n`
+            + `Mientras tanto nadie se está inscribiendo en Nodo solo.\n\n`
+            + `Pásenle este mensaje a Dirección.`).catch(() => {});
         }
         return res.status(200).json({ ok: false, error: detalle, destino: baseUrl() });
       }
       resultado = j;
     }
 
-    // 2) ¿Quedó algo atorado? Se revisa SIEMPRE, también en simulacro.
-    const desde = new Date(Date.now() - HORAS_ALERTA * 3600000).toISOString();
-    const atoradas = await sbGet(
-      'academia_inscripciones?odoo_inscrito_at=is.null'
-      + `&created_at=lt.${encodeURIComponent(desde)}`
-      + '&select=id,folio,created_at,odoo_error,odoo_intento_at,'
-      + 'participante:participante_id(nombre,mail),generacion:generacion_id(clave,curso:curso_id(nombre))'
-      + '&order=created_at.asc&limit=40', SKEY);
+    // ---------------------------------------------------------------- 3) Atoradas
+    // Las que llevan rato esperando y SÍ se podían inscribir: eso sí es raro.
+    const atoradas = intentables.filter((x) => horas(x.created_at) >= HORAS_ALERTA);
 
-    const conError = atoradas.filter((x) => x.odoo_error);
-    const sinIntento = atoradas.filter((x) => !x.odoo_error);
+    const linea = (x) => {
+      const p = x.participante || {}, g = x.generacion || {};
+      const h = horas(x.created_at);
+      const edad = h >= 48 ? `⚠️ hace ${Math.floor(h / 24)} días` : `hace ${h} h`;
+      return `• <b>${esc(p.nombre || 'sin nombre')}</b> — ${esc(g.curso?.nombre || g.clave || 'sin generación')}`
+        + `\n   ${esc(x.folio || '')} · ${edad}${x.odoo_error ? `\n   ⚠ ${esc(String(x.odoo_error).slice(0, 160))}` : ''}`;
+    };
 
     let aviso = null;
     if (atoradas.length) {
-      const linea = (x) => {
-        const p = x.participante || {}, g = x.generacion || {};
-        const h = horas(x.created_at);
-        const edad = h >= 48 ? `⚠️ hace ${Math.floor(h / 24)} días` : `hace ${h} h`;
-        return `• <b>${esc(p.nombre || 'sin nombre')}</b> — ${esc(g.curso?.nombre || g.clave || 'sin generación')}`
-          + `\n   ${esc(x.folio || '')} · ${edad}${x.odoo_error ? `\n   ⚠ ${esc(String(x.odoo_error).slice(0, 160))}` : ''}`;
-      };
-      const bloque = (t, f) => (f.length ? `\n\n<b>${t} (${f.length})</b>\n${f.slice(0, 12).map(linea).join('\n')}${f.length > 12 ? `\n   …y ${f.length - 12} más` : ''}` : '');
-      aviso = `🎓 <b>Altas en Nodo pendientes</b>`
-        + bloque('❌ Fallaron', conError)
-        + bloque('⏳ Sin alta todavía', sinIntento)
+      aviso = `🎓 <b>Altas en Nodo pendientes (${atoradas.length})</b>\n`
+        + atoradas.slice(0, 12).map(linea).join('\n')
+        + (atoradas.length > 12 ? `\n   …y ${atoradas.length - 12} más` : '')
         + `\n\nEstos alumnos NO pueden entrar a su curso aunque figuren inscritos en la app.`;
       if (!dryRun && BOT && CHAT) await telegram(BOT, CHAT, aviso);
     }
 
+    // Las que no tienen curso de Odoo ligado son trabajo de Capacitación, no
+    // una falla del sistema. Se avisan UNA vez al día (en la corrida de las 9)
+    // para no repetir lo mismo veinticuatro veces.
+    let avisoSinCurso = null;
+    const horaMX = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Mexico_City', hour: '2-digit', hour12: false }).format(new Date()));
+    if (sinCursoLigado.length && horaMX === 9) {
+      avisoSinCurso = `🔗 <b>Generaciones sin curso de Odoo ligado (${sinCursoLigado.length} alumnos)</b>\n`
+        + [...new Set(sinCursoLigado.map((x) => x.generacion?.curso?.nombre || x.generacion?.clave || 'sin generación'))]
+            .slice(0, 10).map((g) => `• ${esc(g)}`).join('\n')
+        + `\n\nMientras no se ligue la generación con su curso en Nodo, estos alumnos no se pueden inscribir solos.`;
+      if (!dryRun && BOT && CHAT) await telegram(BOT, CHAT, avisoSinCurso);
+    }
+
     return res.status(200).json({
-      ok: true, dryRun,
+      ok: true, dryRun, desde: DESDE, destino: baseUrl(),
+      candidatas: pendientes.length, intentadas: intentables.length, sin_curso_ligado: sinCursoLigado.length,
       procesadas: resultado.procesadas, inscritos: resultado.inscritos, ya_estaban: resultado.ya_estaban,
-      errores: (resultado.errores || []).length,
-      atoradas: atoradas.length, con_error: conError.length,
+      errores: (resultado.errores || []).length, detalle_errores: resultado.errores || [],
+      atoradas: atoradas.length,
       aviso_enviado: !!(aviso && !dryRun && BOT && CHAT),
       aviso_texto: dryRun ? aviso : undefined,
+      aviso_sin_curso: dryRun ? avisoSinCurso : undefined,
     });
   } catch (e) {
     return res.status(500).json({ ok: false, error: String((e && e.message) || e) });
