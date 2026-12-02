@@ -35675,6 +35675,40 @@ function abrirConciliacionBancoIng(){
 // que casi nunca van a matchear 1:1 contra el total facturado. Antes esto
 // inflaba "entradas sin registrar" con cosas que en realidad sí estaban bien
 // (Jp, 2026-10-28).
+// Jp, 2026-12-02: muchos conceptos del banco traen el NOMBRE de quien paga
+// ("...Pago curso Jaime Juarez Valencia"). Cuando un abono no cuadra por
+// monto, vale la pena buscar una factura de un cliente con nombre parecido:
+// casi siempre es el mismo pago capturado con otro importe, o una factura que
+// todavía no se marca como cobrada.
+//
+// Es una SUGERENCIA, nunca un casado automático: el nombre puede coincidir por
+// casualidad y asignarle el depósito al cliente equivocado es peor que
+// dejarlo sin identificar.
+function concNormNombre(t){
+  return String(t||'').toUpperCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+    .replace(/[^A-Z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+}
+const CONC_PALABRAS_VACIAS=new Set(['PAGO','SPEI','RECIBIDO','TRANSFERENCIA','DEPOSITO','TERCERO','CUENTA','BNET','REFBNTC','BMRCASH','DE','DEL','LA','EL','LOS','LAS','SA','CV','DE CV','RFC','CURSO','COMBO','FACTURA','COTIZACION','NOI','COI','SAE','ASPEL','SIIGO','TALLER','POLIZA','ANUAL','PLAN','PLANES','SERVICIO','ABONO','PAGO1','PAGO2','INNOVACI','INNOVACIONES']);
+function concTokensConcepto(concepto){
+  return concNormNombre(concepto).split(' ')
+    .filter(w=>w.length>=4 && !/^\d+$/.test(w) && !CONC_PALABRAS_VACIAS.has(w));
+}
+// Devuelve hasta 3 facturas cuyo cliente comparte 2+ palabras con el concepto
+// (o 1 palabra larga y poco común, como un apellido de 6+ letras).
+function concSugerenciasPorNombre(concepto, facturas){
+  const toks=concTokensConcepto(concepto);
+  if(!toks.length) return [];
+  const res=[];
+  for(const f of facturas){
+    const cli=concNormNombre(f.cliente).split(' ').filter(w=>w.length>=4);
+    if(!cli.length) continue;
+    const comunes=toks.filter(t=>cli.includes(t));
+    const puntos=comunes.length>=2?comunes.length:(comunes.some(w=>w.length>=6)?1:0);
+    if(puntos>0) res.push({f,puntos,comunes});
+  }
+  return res.sort((a,b)=>b.puntos-a.puntos).slice(0,3);
+}
 function esMovBancoTienda(concepto){
   const c=(concepto||'').toUpperCase();
   return c.includes('SHOPIFY')||c.includes('JP MORGAN')||c.includes('JPMORGAN');
@@ -35716,9 +35750,23 @@ async function procesarExcelBancoIng(){
   const abonosBanco=movs.filter(m=>m.abono>0);
   const totalBanco=abonosBanco.reduce((s,m)=>s+m.abono,0);
 
-  // Ingresos cobrados registrados del mes
-  const ingRegistrados=(window._fiRows||[]).filter(r=>r.cobrado).map(r=>({...r,_usado:false}));
+  // Jp, 2026-12-02: la comparación tiene que ser manzanas con manzanas. El
+  // estado de cuenta SÓLO contiene transferencias, efectivo y cheques. Los
+  // pagos con tarjeta y PayPal llegan por la tienda (Shopify / JP Morgan),
+  // agregados y netos de comisión, así que nunca van a aparecer como un abono
+  // propio. Antes se comparaban las 116 entradas del banco contra los 175
+  // cobrados del mes, 50 de los cuales no podían estar ahí: eso inflaba "en
+  // sistema sin match" y escondía los faltantes de verdad entre el ruido.
+  const esFormaBanco=(fp)=>{
+    const f=String(fp||'').toUpperCase();
+    if(!f) return true; // sin capturar: se asume bancaria, es lo más común
+    return /TRANSFER|EFECTIVO|CHEQUE|DEPOSIT|SPEI/.test(f);
+  };
+  const cobradosMes=(window._fiRows||[]).filter(r=>r.cobrado);
+  const ingRegistrados=cobradosMes.filter(r=>esFormaBanco(r.forma_pago)).map(r=>({...r,_usado:false}));
+  const ingTarjetaTienda=cobradosMes.filter(r=>!esFormaBanco(r.forma_pago));
   const totalRegistrado=ingRegistrados.reduce((s,r)=>s+(r.total||0),0);
+  const totalTarjeta=ingTarjetaTienda.reduce((s,r)=>s+(r.total||0),0);
 
   // Jp, 2026-11-28 (#1): grupos de pago — un depósito cubre VARIAS facturas.
   // Antes del cruce 1:1, se cruza cada grupo (facturas con el mismo pago_grupo_id)
@@ -35771,6 +35819,11 @@ async function procesarExcelBancoIng(){
   const enSistemaNoBancoTodos=ingRegistrados.filter(r=>!r._usado);
   const enSistemaNoBanco=enSistemaNoBancoTodos.filter(r=>!r.pago_via_tienda);
   const enSistemaNoBancoTienda=enSistemaNoBancoTodos.filter(r=>r.pago_via_tienda);
+  // Para cada entrada sin registrar, buscar facturas del mes con cliente de
+  // nombre parecido. Se busca contra TODO el mes (cobradas o no): si aparece
+  // una no cobrada, probablemente es justo esa y nadie la marcó.
+  const universoNombres=(window._fiRows||[]);
+  enBancoNoSistemaOtros.forEach(m=>{ m._sug=concSugerenciasPorNombre(m.concepto, universoNombres); });
   const faltanteMonto=enBancoNoSistemaOtros.reduce((s,m)=>s+m.abono,0);
   window._concFaltantesIng=enBancoNoSistemaOtros;
   window._concFaltantesIngTienda=enBancoNoSistemaTienda;
@@ -35795,9 +35848,10 @@ async function procesarExcelBancoIng(){
         <div style="font-size:11px;color:var(--text3);">${fmt(totalBanco)}</div>
       </div>
       <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:12px 14px;">
-        <div style="font-size:10px;color:var(--text3);text-transform:uppercase;font-weight:700;">Cobrados registrados</div>
+        <div style="font-size:10px;color:var(--text3);text-transform:uppercase;font-weight:700;">Cobrados por banco</div>
         <div style="font-size:18px;font-weight:800;color:#2980B9;">${ingRegistrados.length}</div>
         <div style="font-size:11px;color:var(--text3);">${fmt(totalRegistrado)}</div>
+        <div style="font-size:10px;color:var(--text3);margin-top:3px;">transferencia · efectivo · cheque</div>
       </div>
       <div style="background:${enBancoNoSistemaOtros.length>0?'#fef3c7':'#f0fdf4'};border:1px solid ${enBancoNoSistemaOtros.length>0?'#F5A623':'#27AE60'};border-radius:8px;padding:12px 14px;">
         <div style="font-size:10px;color:var(--text3);text-transform:uppercase;font-weight:700;">Entradas sin registrar</div>
@@ -35807,6 +35861,11 @@ async function procesarExcelBancoIng(){
     </div>
     <div style="font-size:11px;color:var(--text2);margin-bottom:12px;padding:8px 12px;background:var(--surface-2,#f8f9fa);border-radius:6px;">
       ✅ ${cuadrados} cuadrados · ⚠️ ${enBancoNoSistemaOtros.length} entradas sin registrar · 🔵 ${enSistemaNoBanco.length} en sistema sin match${enBancoNoSistemaTienda.length?` · 🛍️ ${enBancoNoSistemaTienda.length} de tienda en línea (aparte, no cuentan como faltantes)`:''}${enBancoNoSistemaLigado.length?` · ✓ ${enBancoNoSistemaLigado.length} ya ligada(s) a mano (aparte, no cuentan como faltantes)`:''}
+    </div>
+    <div style="font-size:11px;color:var(--text2);margin-bottom:12px;padding:8px 12px;background:#eef4fb;border:1px solid rgba(41,128,185,.25);border-radius:6px;line-height:1.6;">
+      La comparación es sólo contra lo que <b>pasa por el banco</b>: ${ingRegistrados.length} cobrados por transferencia, efectivo o cheque.
+      ${ingTarjetaTienda.length?`Se dejaron fuera <b>${ingTarjetaTienda.length} cobros con tarjeta o PayPal</b> (${fmt(totalTarjeta)}): ésos llegan por la tienda, agregados y netos de comisión, y nunca aparecen como un abono propio en el estado de cuenta.`:''}
+      <br>Entradas en banco <b>${abonosBanco.length}</b> vs cobrados por banco <b>${ingRegistrados.length}</b>${ingRegistrados.length>abonosBanco.length?` — hay ${ingRegistrados.length-abonosBanco.length} factura(s) de más, normal cuando un solo depósito cubre varias.`:ingRegistrados.length<abonosBanco.length?` — hay ${abonosBanco.length-ingRegistrados.length} depósito(s) de más: eso sí hay que explicarlo.`:' — empatan.'}
     </div>`;
 
   detalle.innerHTML=`
@@ -35830,7 +35889,11 @@ async function procesarExcelBancoIng(){
         <td style="padding:5px 8px;text-align:center;"><input type="checkbox" class="concIngCheck" data-idx="${idx}" style="cursor:pointer;"></td>
         <td style="padding:5px 8px;text-align:center;font-family:'JetBrains Mono',monospace;">${m.dia}</td>
         <td style="padding:5px 8px;text-align:right;font-family:'JetBrains Mono',monospace;font-weight:700;color:#27AE60;">${fmt(m.abono)}</td>
-        <td style="padding:5px 8px;color:var(--text2);font-size:10px;">${m.concepto.slice(0,55)}</td>
+        <td style="padding:5px 8px;color:var(--text2);font-size:10px;">${m.concepto.slice(0,55)}
+          ${(m._sug&&m._sug.length)?`<div style="margin-top:3px;color:#2980B9;font-size:10px;line-height:1.5;">
+            🔎 ¿Será de <b>${m._sug.map(x=>solEsc(x.f.cliente||'')+(x.f.folio?' ('+solEsc(x.f.folio)+' · '+fmt(x.f.total||0)+(x.f.cobrado?'':' · sin cobrar')+')':'')).join('</b> o <b>')}</b>?
+          </div>`:''}
+        </td>
       </tr>`).join('')}</tbody>
     </table>`:'<div style="padding:16px;text-align:center;color:#27AE60;font-weight:600;">✅ Todas las entradas del banco están registradas.</div>'}
     ${enBancoNoSistemaTienda.length>0?`
