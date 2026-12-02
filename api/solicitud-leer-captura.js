@@ -56,10 +56,12 @@ function construirPromptComprobante() {
   return `Esta es la imagen o PDF de UN comprobante de pago mexicano: un comprobante de transferencia (SPEI), una ficha de depósito o un recibo de pago de una sola operación. NO es un estado de cuenta ni un listado de varios movimientos.
 
 Extrae ese ÚNICO pago y responde SOLO con un arreglo JSON (sin texto adicional, sin markdown) que contenga UN objeto:
-{"fecha":"YYYY-MM-DD","hora":"HH:MM" o null,"monto":número positivo sin símbolos ni comas,"descripcion":"concepto o referencia si aparece, o null","banco_origen":"el banco ORDENANTE, de donde SALE el dinero (el banco del que paga), por ejemplo BBVA, BANORTE, SANTANDER, BANAMEX; o null"}
+{"fecha":"YYYY-MM-DD","hora":"HH:MM" o null,"monto":número positivo sin símbolos ni comas,"descripcion":"concepto o referencia si aparece, o null","banco_origen":"el banco ORDENANTE, de donde SALE el dinero (el banco del que paga), por ejemplo BBVA, BANORTE, SANTANDER, BANAMEX; o null","referencia":"el número que identifica la operación, o null","referencias_todas":["todos los números largos del comprobante"]}
 
 Reglas:
 - monto: el importe transferido/depositado (el monto principal de la operación).
+- referencia: EL DATO MÁS IMPORTANTE después del monto. Es el número que identifica esta operación y permite encontrarla en el estado de cuenta del banco. Según el banco se llama "clave de rastreo", "número de operación", "folio de operación", "número de referencia", "número de movimiento", "clave SPEI" o "autorización". Prioriza la CLAVE DE RASTREO si aparece; si no, el número de operación o folio. Devuélvelo tal cual, sin espacios ni guiones, conservando los ceros de la izquierda.
+- referencias_todas: TODOS los números de 6 dígitos o más que veas en el comprobante (claves de rastreo, folios, autorizaciones, números de cuenta). Sirven de respaldo cuando el banco no etiqueta claramente cuál es cuál. Si no hay ninguno, usa [].
 - fecha: la fecha de la operación en formato YYYY-MM-DD. Si solo ves día/mes/año en otro formato, conviértelo.
 - banco_origen: el banco EMISOR/ORDENANTE (la cuenta de origen del que paga), NO el banco receptor/beneficiario. Si el comprobante solo muestra el banco receptor, usa null.
 - Si no puedes leer el comprobante, responde [].`;
@@ -143,12 +145,26 @@ export default async function handler(req, res) {
           // En comprobante de pago no se descarta por fecha (se deja vacía para capturar a mano).
           if (fechaBase) fecha = fechaBase; else { fecha = ''; if (!esComprobante) sinFecha++; }
         }
+        // Jp, 2026-12-02: la referencia es lo que permite casar el comprobante
+        // con el movimiento REAL del estado de cuenta, en vez de adivinar por
+        // monto y fecha. En el estado de cuenta el mismo número aparece dentro
+        // del concepto ("SPEI RECIBIDOBANAMEX/0194043535 …"), así que basta con
+        // que coincida para tener certeza de cuál depósito es.
+        const soloDigitos = (x) => String(x == null ? '' : x).replace(/\D/g, '');
+        const ref = soloDigitos(m.referencia);
+        const todas = [...new Set([
+          ...(Array.isArray(m.referencias_todas) ? m.referencias_todas : []).map(soloDigitos),
+          ref,
+          ...(String(m.descripcion || '').match(/\d{6,}/g) || []),
+        ].filter((x) => x && x.length >= 6))].slice(0, 8);
         return {
           fecha,
           hora: m.hora ? String(m.hora).slice(0, 5) : null,
           monto: Number(m.monto),
           descripcion: String(m.descripcion || '').slice(0, 200),
           banco_origen: m.banco_origen ? String(m.banco_origen).slice(0, 60) : null,
+          referencia: ref && ref.length >= 6 ? ref.slice(0, 40) : (todas[0] || null),
+          referencias: todas,
         };
       })
       .filter((m) => (esComprobante || /^\d{4}-\d{2}-\d{2}$/.test(m.fecha)) && Number.isFinite(m.monto) && m.monto > 0);

@@ -32248,7 +32248,7 @@ async function eliminarEgreso(id){
 let currentAdminTab='ingresos';
 function renderFinAdmin(){
   const c=finCont();
-  const ATABS=[{id:'ingresos',l:'Ingresos facturados'},{id:'gb',l:'Guillermo Blancas'},{id:'egresos_fact',l:'Egresos con factura'},{id:'rubros',l:'📊 Rubros'},{id:'rubros_config',l:'⚙️ Config. rubros'},{id:'cloud',l:'🖥️ Servidores Cloud'}];
+  const ATABS=[{id:'ingresos',l:'Ingresos facturados'},{id:'banco',l:'🏦 Estado de cuenta'},{id:'gb',l:'Guillermo Blancas'},{id:'egresos_fact',l:'Egresos con factura'},{id:'rubros',l:'📊 Rubros'},{id:'rubros_config',l:'⚙️ Config. rubros'},{id:'cloud',l:'🖥️ Servidores Cloud'}];
   c.innerHTML=`
   <div style="display:flex;gap:6px;margin-bottom:16px;border-bottom:2px solid var(--border);padding-bottom:0;">
     ${ATABS.map(t=>`<button onclick="swAdmin('${t.id}')" id="atab_${t.id}"
@@ -32261,7 +32261,7 @@ function renderFinAdmin(){
 
 function swAdmin(id){
   currentAdminTab=id;
-  [{id:'ingresos',l:'Ingresos facturados'},{id:'gb',l:'Guillermo Blancas'},{id:'egresos_fact',l:'Egresos con factura'},{id:'rubros',l:'📊 Rubros'},{id:'rubros_config',l:'⚙️ Config. rubros'},{id:'cloud',l:'🖥️ Servidores Cloud'}].forEach(t=>{
+  [{id:'ingresos',l:'Ingresos facturados'},{id:'banco',l:'🏦 Estado de cuenta'},{id:'gb',l:'Guillermo Blancas'},{id:'egresos_fact',l:'Egresos con factura'},{id:'rubros',l:'📊 Rubros'},{id:'rubros_config',l:'⚙️ Config. rubros'},{id:'cloud',l:'🖥️ Servidores Cloud'}].forEach(t=>{
     const b=document.getElementById('atab_'+t.id);
     if(!b)return;
     b.style.borderBottomColor=t.id===id?'var(--navy)':'transparent';
@@ -32273,6 +32273,7 @@ function swAdmin(id){
 
 function dispatchAdminTab(id){
   if(id==='ingresos')         renderAdminIngresos();
+  else if(id==='banco')       renderAdminBanco();
   else if(id==='gb')          renderAdminGB();
   else if(id==='rubros')      renderAdminRubros();
   else if(id==='rubros_config') renderAdminRubrosConfig();
@@ -32909,6 +32910,384 @@ async function ingConciliarCon(movId,...folios){
     (window._fiRows||[]).forEach(x=>{ if(folios.includes(x.folio)){ x.conciliado=true; x.cobrado=true; } });
     renderIngresosTabla();
   }catch(e){ alert('No se pudo completar: '+(e.message||e)); }
+}
+
+// ===================== ESTADO DE CUENTA DEL BANCO =====================
+// Jp, 2026-12-02. El caso de Vicente Rosas dejó claro que "Ingresos" era una
+// lista de FACTURAS, no un espejo del banco: de 1,080 renglones sólo 7 venían
+// del banco, los que alguien alcanzó a capturar por pantallazo. Un pago que el
+// cliente no reporta era, por diseño, invisible — y el contador de "no
+// identificados" daba una falsa sensación de control, porque sólo contaba los
+// pocos movimientos cargados.
+//
+// Esto carga el estado de cuenta COMPLETO, tal como lo entrega el banco, y
+// voltea la conciliación: ahora se parte del dinero que entró y se busca su
+// factura, no al revés.
+const BANCO_MESES={ENE:1,FEB:2,MAR:3,ABR:4,MAY:5,JUN:6,JUL:7,AGO:8,SEP:9,OCT:10,NOV:11,DIC:12};
+
+// Números largos del concepto: clave de rastreo, número de operación, BNET.
+// Son la llave buena para casar, porque el mismo número viene en el
+// comprobante que sube Ventas.
+function bancoRefs(t){
+  return [...new Set(String(t||'').match(/\d{6,}/g)||[])];
+}
+// El texto que escribió quien pagó. Suele traer el producto, el nombre o —muy
+// útil— el folio de la cotización o de la factura.
+function bancoLibre(t){
+  let s=String(t||'').replace(/\n/g,' ');
+  s=s.replace(/^[A-ZÁÉÍÓÚÑ \*\.]+\/\s*/,'');
+  s=s.replace(/\d{6,}/g,'');
+  s=s.replace(/\bRFC\b.*$/,'');
+  return s.replace(/\s{2,}/g,' ').trim().replace(/^[-*:\s]+|[-*:\s]+$/g,'');
+}
+// Folios que aparecen en el texto libre: C-INN13468, INN739, "FACTURA 739".
+function bancoFolios(t){
+  const s=String(t||'').toUpperCase();
+  const out=new Set();
+  (s.match(/C-?\s?INN\s?\d{3,6}/g)||[]).forEach(x=>out.add(x.replace(/[\s-]/g,'')));
+  (s.match(/\bINN\s?\d{3,6}/g)||[]).forEach(x=>out.add(x.replace(/\s/g,'')));
+  (s.match(/FACTURA\s*(\d{3,6})/g)||[]).forEach(x=>out.add('INN'+x.replace(/\D/g,'')));
+  return [...out];
+}
+
+// Lee el .xlsx tal como lo baja el banco: Día | Concepto / Referencia | Cargo |
+// Abono | Saldo, en orden descendente. El mes y el año salen del nombre de la
+// hoja ("NOV26"). No se le pide al usuario que modifique nada del archivo.
+function bancoParsear(wb){
+  const hoja=wb.SheetNames[0];
+  const m=/^([A-Z]{3})\s*(\d{2,4})$/i.exec(String(hoja).trim());
+  if(!m) throw new Error(`La hoja se llama "${hoja}" y se esperaba algo como "NOV26" (mes y año).`);
+  const mes=BANCO_MESES[m[1].toUpperCase()];
+  if(!mes) throw new Error(`No reconozco el mes "${m[1]}" del nombre de la hoja.`);
+  let anio=Number(m[2]); if(anio<100) anio+=2000;
+
+  const filas=XLSX.utils.sheet_to_json(wb.Sheets[hoja],{header:1,raw:true,defval:''});
+  const num=v=>{ if(v===''||v==null) return 0; const n=Number(String(v).replace(/[^0-9.\-]/g,'')); return Number.isFinite(n)?n:0; };
+  const movs=[];
+  for(let i=1;i<filas.length;i++){
+    const f=filas[i]||[];
+    const dia=Number(String(f[0]??'').replace(/[^0-9]/g,''));
+    if(!dia) continue;
+    const concepto=String(f[1]??'').trim();
+    if(!concepto) continue;
+    const cargo=num(f[2]), abono=num(f[3]), saldo=(f[4]===''||f[4]==null)?null:num(f[4]);
+    movs.push({
+      orden:movs.length+1,
+      fecha:`${anio}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`,
+      concepto, cargo, abono, saldo,
+      referencias:bancoRefs(concepto),
+      concepto_libre:bancoLibre(concepto),
+    });
+  }
+  // La cadena de saldos es el candado de completitud: si cuadra renglón por
+  // renglón, el estado de cuenta está íntegro. Si no, el sistema sabe DÓNDE se
+  // rompe, que es justo lo que no teníamos para darnos cuenta de que faltaba
+  // un movimiento.
+  const rupturas=[];
+  for(let i=0;i<movs.length-1;i++){
+    const a=movs[i], b=movs[i+1];
+    if(a.saldo==null||b.saldo==null) continue;
+    const esperado=b.saldo - a.cargo + a.abono;
+    if(Math.abs(esperado - a.saldo) > 0.015) rupturas.push({fila:i+2, fecha:a.fecha, esperado, real:a.saldo, dif:+(a.saldo-esperado).toFixed(2)});
+  }
+  return {hoja, mes, anio, movs, rupturas};
+}
+
+let _bancoPrevio=null;
+
+async function renderAdminBanco(){
+  const c=document.getElementById('adminContent');
+  c.innerHTML='<div class="loading"><div class="spinner"></div> Cargando estado de cuenta...</div>';
+  const {data:movs,error}=await sb.from('banco_movimientos')
+    .select('*, ingreso:ingreso_id(folio,cliente,total)')
+    .order('fecha',{ascending:false}).order('orden',{ascending:true}).limit(1500);
+  if(error){ c.innerHTML=`<div class="card" style="padding:16px;color:var(--red);">${solEsc(error.message)}<div style="font-size:12px;color:var(--text3);margin-top:8px;">Si dice que no existe la tabla, falta correr banco_movimientos_021226.sql en Supabase.</div></div>`; return; }
+  window._bancoMovs=movs||[];
+  bancoPintar();
+}
+
+function bancoPintar(){
+  const c=document.getElementById('adminContent');
+  const movs=window._bancoMovs||[];
+  const f=window._bancoFiltro||(window._bancoFiltro={ver:'pendientes'});
+  const abonos=movs.filter(m=>Number(m.abono)>0);
+  const pend=abonos.filter(m=>m.estado==='pendiente'||m.estado==='ambiguo');
+  const casados=abonos.filter(m=>m.estado==='casado');
+  const dias=[...new Set(movs.map(m=>m.fecha))].sort();
+  const lista = f.ver==='pendientes'?pend : f.ver==='casados'?casados : f.ver==='cargos'?movs.filter(m=>Number(m.cargo)>0) : abonos;
+
+  const chip=(id,txt,n)=>`<button onclick="window._bancoFiltro.ver='${id}';bancoPintar()" class="cartera-subtab" style="${f.ver===id?'background:var(--navy);color:#fff;':''}">${txt} (${n})</button>`;
+
+  c.innerHTML=`
+  <div class="card" style="padding:16px;margin-bottom:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+      <div>
+        <div style="font-size:15px;font-weight:700;color:var(--navy);">Estado de cuenta del banco</div>
+        <div style="font-size:12px;color:var(--text3);margin-top:3px;max-width:620px;line-height:1.55;">
+          Esto es el dinero que de verdad entró, tal como lo entrega el banco. Conciliar es casar cada abono con su factura.
+          Un abono sin factura es una venta que nadie registró — justamente lo que antes no podíamos ver.
+        </div>
+        ${dias.length?`<div style="font-size:11.5px;color:var(--text3);margin-top:6px;">Cargado del <b>${fmtFecha(dias[0])}</b> al <b>${fmtFecha(dias[dias.length-1])}</b> · ${movs.length} movimientos</div>`:'<div style="font-size:12px;color:var(--red);margin-top:6px;font-weight:600;">Todavía no hay ningún estado de cuenta cargado.</div>'}
+      </div>
+      <div style="text-align:right;">
+        <input type="file" id="bancoFile" accept=".xlsx,.xls" style="display:none;" onchange="bancoArchivoElegido(this)">
+        <button onclick="document.getElementById('bancoFile').click()" style="background:var(--navy);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:12px;font-weight:700;cursor:pointer;">⬆ Cargar estado de cuenta</button>
+        <div style="font-size:10.5px;color:var(--text3);margin-top:5px;">El Excel tal como lo bajas del banco</div>
+      </div>
+    </div>
+    <div id="bancoImportMsg" style="margin-top:12px;"></div>
+  </div>
+
+  <div class="card" style="padding:16px;">
+    <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+      ${chip('pendientes','Sin identificar',pend.length)}
+      ${chip('casados','Casados',casados.length)}
+      ${chip('abonos','Todos los abonos',abonos.length)}
+      ${chip('cargos','Cargos',movs.filter(m=>Number(m.cargo)>0).length)}
+      <span style="flex:1"></span>
+      ${pend.length?`<button onclick="bancoCasarAuto(this)" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">🔗 Casar automáticamente</button>`:''}
+    </div>
+    ${lista.length?`<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;">
+      <thead><tr style="background:var(--bg2,#f5f6f8);text-align:left;">
+        <th style="padding:8px 10px;">Fecha</th><th>Concepto</th><th style="text-align:right;">Monto</th><th>Estado</th><th></th></tr></thead>
+      <tbody>${lista.map(bancoFila).join('')}</tbody></table></div>`
+     :`<div style="padding:18px;color:var(--text3);font-size:12.5px;">${f.ver==='pendientes'?'No hay abonos sin identificar. 🎉':'Sin movimientos con este filtro.'}</div>`}
+  </div>`;
+}
+
+function bancoFila(m){
+  const monto=Number(m.abono)>0?Number(m.abono):-Number(m.cargo);
+  const col=monto>0?'var(--green)':'var(--text2)';
+  const est={pendiente:'<span style="color:var(--red);font-weight:700;">Sin identificar</span>',
+             ambiguo:'<span style="color:#b9770e;font-weight:700;">Ambiguo — revisar</span>',
+             casado:'<span style="color:var(--green);font-weight:700;">✓ Casado</span>',
+             ignorado:'<span style="color:var(--text3);">Ignorado</span>'}[m.estado]||m.estado;
+  const lig=m.ingreso?`<div style="font-size:10.5px;color:var(--text3);">${solEsc(m.ingreso.folio||'')} · ${solEsc(m.ingreso.cliente||'')}</div>`:'';
+  return `<tr style="border-top:1px solid var(--border);">
+    <td style="padding:9px 10px;white-space:nowrap;">${fmtFecha(m.fecha)}</td>
+    <td style="padding:9px 10px;">
+      <div style="font-size:11.5px;">${solEsc(m.concepto_libre||m.concepto).slice(0,90)}</div>
+      <div style="font-size:10px;color:var(--text3);font-family:'JetBrains Mono',monospace;">${(m.referencias||[]).slice(0,2).join(' · ')}</div>
+      ${lig}
+      ${m.nota?`<div style="font-size:10px;color:#b9770e;">${solEsc(m.nota)}</div>`:''}
+    </td>
+    <td style="padding:9px 10px;text-align:right;white-space:nowrap;color:${col};font-weight:600;">${fmt(Math.abs(monto))}</td>
+    <td style="padding:9px 10px;white-space:nowrap;">${est}</td>
+    <td style="padding:9px 10px;text-align:right;white-space:nowrap;">
+      ${Number(m.abono)>0&&m.estado!=='casado'?`<button onclick="bancoBuscarFactura('${m.id}')" class="cartera-subtab">🔎 Buscar factura</button>`:''}
+      ${m.estado==='casado'?`<button onclick="bancoDescasar('${m.id}')" class="cartera-subtab">Deshacer</button>`:''}
+    </td></tr>`;
+}
+
+// --- Importación: leer, verificar la cadena de saldos, confirmar, insertar ---
+function bancoArchivoElegido(input){
+  const file=input.files&&input.files[0]; input.value='';
+  if(!file) return;
+  const box=document.getElementById('bancoImportMsg');
+  box.innerHTML='<div style="font-size:12px;color:var(--text3);">Leyendo el archivo…</div>';
+  const fr=new FileReader();
+  fr.onload=async e=>{
+    try{
+      const wb=XLSX.read(new Uint8Array(e.target.result),{type:'array'});
+      const p=bancoParsear(wb);
+      if(!p.movs.length) throw new Error('No encontré movimientos en la hoja.');
+      _bancoPrevio={...p, archivo:file.name};
+
+      // ¿Cuáles ya están? Se compara contra lo cargado del mismo rango.
+      const fechas=p.movs.map(m=>m.fecha).sort();
+      const {data:yaHay}=await sb.from('banco_movimientos')
+        .select('fecha,concepto,cargo,abono,saldo')
+        .gte('fecha',fechas[0]).lte('fecha',fechas[fechas.length-1]).limit(3000);
+      const clave=m=>`${m.fecha}|${m.concepto}|${Number(m.cargo).toFixed(2)}|${Number(m.abono).toFixed(2)}|${m.saldo==null?'':Number(m.saldo).toFixed(2)}`;
+      const set=new Set((yaHay||[]).map(clave));
+      _bancoPrevio.nuevos=p.movs.filter(m=>!set.has(clave(m)));
+      _bancoPrevio.repetidos=p.movs.length-_bancoPrevio.nuevos.length;
+
+      const abonos=p.movs.filter(m=>m.abono>0);
+      const cadena = p.rupturas.length
+        ? `<div style="background:#fdecea;border:1px solid rgba(231,76,60,.35);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:12px;color:#c0392b;">
+             <b>⚠ El saldo no cuadra en ${p.rupturas.length} ${p.rupturas.length===1?'punto':'puntos'}.</b>
+             ${p.rupturas.slice(0,3).map(r=>`<div style="margin-top:3px;">${fmtFecha(r.fecha)} · diferencia de ${fmt(Math.abs(r.dif))}</div>`).join('')}
+             <div style="margin-top:5px;color:var(--text2);">Puede faltar un movimiento o el archivo estar recortado. Se puede importar de todos modos, pero conviene revisarlo.</div>
+           </div>`
+        : `<div style="background:#e6f6ee;border:1px solid rgba(30,132,73,.3);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:12px;color:#1e8449;">
+             <b>✓ El saldo cuadra en los ${p.movs.length} movimientos.</b> El estado de cuenta está completo.
+           </div>`;
+
+      box.innerHTML=`
+        <div style="border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:#fafbfc;">
+          <div style="font-size:13px;font-weight:700;color:var(--navy);">${solEsc(file.name)} · hoja ${solEsc(p.hoja)}</div>
+          <div style="font-size:12px;color:var(--text2);margin-top:6px;line-height:1.7;">
+            ${p.movs.length} movimientos · <b>${abonos.length} abonos</b> por ${fmt(abonos.reduce((a,m)=>a+m.abono,0))} · ${p.movs.length-abonos.length} cargos<br>
+            Nuevos por importar: <b>${_bancoPrevio.nuevos.length}</b>${_bancoPrevio.repetidos?` · ya cargados: ${_bancoPrevio.repetidos}`:''}
+          </div>
+          ${cadena}
+          <div style="margin-top:12px;display:flex;gap:8px;">
+            <button onclick="bancoImportar(this)" ${_bancoPrevio.nuevos.length?'':'disabled'} style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 16px;font-size:12px;font-weight:700;cursor:pointer;${_bancoPrevio.nuevos.length?'':'opacity:.5;cursor:default;'}">Importar ${_bancoPrevio.nuevos.length} movimientos</button>
+            <button onclick="document.getElementById('bancoImportMsg').innerHTML=''" class="cartera-subtab">Cancelar</button>
+          </div>
+        </div>`;
+    }catch(err){
+      box.innerHTML=`<div style="background:#fdecea;border:1px solid rgba(231,76,60,.35);border-radius:8px;padding:10px 12px;font-size:12px;color:#c0392b;">No pude leer el archivo: ${solEsc(err.message||err)}</div>`;
+    }
+  };
+  fr.readAsArrayBuffer(file);
+}
+
+async function bancoImportar(btn){
+  if(!_bancoPrevio||!_bancoPrevio.nuevos.length) return;
+  btn.disabled=true; btn.textContent='Importando…';
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const uid=sess?.session?.user?.id||null;
+    const filas=_bancoPrevio.nuevos.map(m=>({
+      cuenta:'BANAMEX', fecha:m.fecha, orden:m.orden, concepto:m.concepto,
+      cargo:m.cargo, abono:m.abono, saldo:m.saldo,
+      referencias:m.referencias, concepto_libre:m.concepto_libre,
+      estado:m.abono>0?'pendiente':'ignorado',   // los cargos no son ingresos
+      archivo:_bancoPrevio.archivo, importado_por:uid,
+    }));
+    for(let i=0;i<filas.length;i+=200){
+      const {error}=await sb.from('banco_movimientos').insert(filas.slice(i,i+200));
+      if(error) throw new Error(error.message);
+    }
+    uiToast(`Importados ${filas.length} movimientos`,true);
+    _bancoPrevio=null;
+    renderAdminBanco();
+  }catch(e){
+    btn.disabled=false; btn.textContent='Reintentar importación';
+    alert('No se pudo importar: '+(e.message||e));
+  }
+}
+
+// --- Casado automático ---
+// Tres llaves, de más a menos confiable. Cuando el monto se repite el mismo
+// día —ese 20 de noviembre hubo TRES depósitos de $799 y nueve facturas por
+// esa cantidad— NO se asigna a ciegas: se marca ambiguo. Equivocarse de
+// cliente es peor que no casar.
+async function bancoCasarAuto(btn){
+  const movs=(window._bancoMovs||[]).filter(m=>Number(m.abono)>0&&(m.estado==='pendiente'||m.estado==='ambiguo'));
+  if(!movs.length) return;
+  if(!confirm(`Se van a revisar ${movs.length} abonos sin identificar.\n\nSe casan solos los que tengan una factura inequívoca: por referencia del comprobante, por folio mencionado en el concepto, o por monto y fecha cuando hay una sola candidata.\n\nLos que tengan varias candidatas se marcan como ambiguos para que los revises tú.`)) return;
+  btn.disabled=true; btn.textContent='Casando…';
+  try{
+    const fechas=movs.map(m=>m.fecha).sort();
+    const desde=new Date(new Date(fechas[0]).getTime()-6*86400000).toISOString().slice(0,10);
+    const hasta=new Date(new Date(fechas[fechas.length-1]).getTime()+6*86400000).toISOString().slice(0,10);
+    const {data:facs}=await sb.from('fact_ingresos')
+      .select('id,folio,cliente,total,fecha,fecha_pago,referencia_pago,pago_grupo_id')
+      .or(`fecha_pago.gte.${desde},fecha.gte.${desde}`).limit(3000);
+    // Facturas ya casadas con algún movimiento: no se vuelven a usar.
+    const usadas=new Set((window._bancoMovs||[]).filter(m=>m.ingreso_id).map(m=>m.ingreso_id));
+    const cand=(facs||[]).filter(f=>!usadas.has(f.id));
+
+    const porRef={}, porFolio={};
+    cand.forEach(f=>{
+      if(f.referencia_pago){ const k=String(f.referencia_pago).replace(/\D/g,''); if(k.length>=6) (porRef[k]=porRef[k]||[]).push(f); }
+      if(f.folio) (porFolio[String(f.folio).toUpperCase().replace(/[\s-]/g,'')]=porFolio[String(f.folio).toUpperCase().replace(/[\s-]/g,'')]||[]).push(f);
+    });
+
+    let casados=0, ambiguos=0;
+    for(const m of movs){
+      let elegida=null, modo=null, nota=null;
+
+      for(const r of (m.referencias||[])){
+        const hit=porRef[r]; if(hit&&hit.length===1){ elegida=hit[0]; modo='referencia'; break; }
+      }
+      if(!elegida){
+        for(const fol of bancoFolios(m.concepto)){
+          const hit=porFolio[fol]; if(hit&&hit.length===1){ elegida=hit[0]; modo='referencia'; nota='Casado por el folio mencionado en el concepto'; break; }
+        }
+      }
+      if(!elegida){
+        const monto=Number(m.abono);
+        const mismos=cand.filter(f=>{
+          if(Math.abs(Number(f.total)-monto)>0.01) return false;
+          const fp=f.fecha_pago||f.fecha; if(!fp) return false;
+          return Math.abs((new Date(fp)-new Date(m.fecha))/86400000)<=5;
+        });
+        if(mismos.length===1){ elegida=mismos[0]; modo='monto_fecha'; }
+        else if(mismos.length>1){
+          ambiguos++;
+          await sb.from('banco_movimientos').update({estado:'ambiguo',nota:`${mismos.length} facturas con el mismo monto en estos días — hay que elegir a mano`}).eq('id',m.id);
+          continue;
+        }
+      }
+      if(elegida){
+        const {data:sess}=await sb.auth.getSession();
+        await sb.from('banco_movimientos').update({
+          ingreso_id:elegida.id, estado:'casado', casado_modo:modo,
+          casado_por:sess?.session?.user?.id||null, casado_at:new Date().toISOString(), nota,
+        }).eq('id',m.id);
+        usadas.add(elegida.id);
+        casados++;
+      }
+    }
+    alert(`Listo.\n\nCasados: ${casados}\nAmbiguos (hay que revisarlos): ${ambiguos}\nSin candidata: ${movs.length-casados-ambiguos}`);
+    renderAdminBanco();
+  }catch(e){
+    btn.disabled=false; btn.textContent='🔗 Casar automáticamente';
+    alert('No se pudo completar: '+(e.message||e));
+  }
+}
+
+async function bancoDescasar(id){
+  if(!confirm('¿Deshacer el casado de este movimiento?')) return;
+  await sb.from('banco_movimientos').update({ingreso_id:null,estado:'pendiente',casado_modo:null,casado_por:null,casado_at:null,nota:null}).eq('id',id);
+  renderAdminBanco();
+}
+
+// Búsqueda manual, para los ambiguos y los que no tienen candidata.
+async function bancoBuscarFactura(id){
+  const m=(window._bancoMovs||[]).find(x=>x.id===id); if(!m) return;
+  const monto=Number(m.abono);
+  const d=new Date(m.fecha);
+  const desde=new Date(d.getTime()-20*86400000).toISOString().slice(0,10);
+  const hasta=new Date(d.getTime()+20*86400000).toISOString().slice(0,10);
+  const {data:facs}=await sb.from('fact_ingresos')
+    .select('id,folio,cliente,concepto,total,fecha,fecha_pago')
+    .gte('fecha',desde).lte('fecha',hasta).order('fecha',{ascending:false}).limit(400);
+  const usadas=new Set((window._bancoMovs||[]).filter(x=>x.ingreso_id).map(x=>x.ingreso_id));
+  const libres=(facs||[]).filter(f=>!usadas.has(f.id));
+  const exactas=libres.filter(f=>Math.abs(Number(f.total)-monto)<0.01);
+  const otras=libres.filter(f=>Math.abs(Number(f.total)-monto)>=0.01).slice(0,60);
+  const fila=f=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--border);font-size:12px;">
+      <span><b>${solEsc(f.folio||'sin folio')}</b> · ${solEsc(f.cliente||'')}<br>
+        <span style="color:var(--text3);font-size:11px;">${solEsc((f.concepto||'').slice(0,70))} · ${fmt(Number(f.total))} · ${fmtFecha(f.fecha_pago||f.fecha)}</span></span>
+      <button onclick="bancoCasarManual('${m.id}','${f.id}')" class="cartera-subtab" style="background:var(--teal);color:#fff;">Casar</button>
+    </div>`;
+  solModal(`<div style="font-size:15px;font-weight:700;color:var(--navy);">Buscar la factura de este depósito</div>
+    <div style="background:#f8f9fa;border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:10px 0;font-size:12px;">
+      <b>${fmt(monto)}</b> · ${fmtFecha(m.fecha)}<br>
+      <span style="color:var(--text2);">${solEsc(m.concepto).replace(/\n/g,' · ')}</span>
+      ${(m.referencias||[]).length?`<div style="font-family:'JetBrains Mono',monospace;font-size:10.5px;color:var(--text3);margin-top:4px;">refs: ${(m.referencias||[]).join(' · ')}</div>`:''}
+    </div>
+    <div style="max-height:52vh;overflow-y:auto;">
+      <div style="font-size:11.5px;font-weight:700;color:var(--navy);margin-top:6px;">Mismo monto (${exactas.length})</div>
+      ${exactas.length?exactas.map(fila).join(''):'<div style="font-size:12px;color:var(--text3);padding:6px 0;">Ninguna factura libre por esa cantidad. Puede ser una venta que nunca se registró.</div>'}
+      <div style="font-size:11.5px;font-weight:700;color:var(--navy);margin-top:14px;">Otras cercanas en fecha (${otras.length})</div>
+      ${otras.map(fila).join('')||'<div style="font-size:12px;color:var(--text3);padding:6px 0;">—</div>'}
+    </div>
+    <div style="margin-top:12px;display:flex;gap:8px;">
+      <button onclick="bancoIgnorar('${m.id}')" class="cartera-subtab">No es una venta — ignorar</button>
+    </div>`);
+}
+
+async function bancoCasarManual(movId, facId){
+  const {data:sess}=await sb.auth.getSession();
+  await sb.from('banco_movimientos').update({
+    ingreso_id:facId, estado:'casado', casado_modo:'manual',
+    casado_por:sess?.session?.user?.id||null, casado_at:new Date().toISOString(), nota:null,
+  }).eq('id',movId);
+  try{ solCerrarModal(); }catch(e){}
+  renderAdminBanco();
+}
+async function bancoIgnorar(movId){
+  const motivo=prompt('¿Por qué no es una venta? (devolución, traspaso, intereses…)','No corresponde a una venta');
+  if(motivo===null) return;
+  await sb.from('banco_movimientos').update({estado:'ignorado',nota:motivo}).eq('id',movId);
+  try{ solCerrarModal(); }catch(e){}
+  renderAdminBanco();
 }
 
 function renderIngresosTabla(){
