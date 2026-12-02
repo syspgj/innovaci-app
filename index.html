@@ -1735,12 +1735,28 @@ async function academiaNuevosAsistentesHtml(){
       ${gruposHtml||'<div style="padding:16px;color:var(--text3);font-size:12px;">Sin asistentes nuevos por atender con este filtro.</div>'}
     </div></div>`;
 }
-async function academiaEnviarBienvenida(id,btn){
-  if(!confirm('¿Enviar el correo de bienvenida a este asistente? Se manda con copia a Capacitación.')) return;
-  const txt=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent='Enviando…';}
+// Jp, 2026-12-02: antes de la bienvenida se resuelve su cuenta de Academia.
+// Así el correo dice lo que de verdad le pasó —le creamos usuario y le llega
+// contraseña, se la repusimos, o entra con la suya— en vez de un "si... si...".
+// Si no tenía cuenta, el endpoint de acceso ya le mandó su contraseña aparte.
+async function academiaResolverCuenta(id){
   try{
     const {data:sess}=await sb.auth.getSession();
-    const r=await fetch('/api/academia-bienvenida-enviar',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({inscripcion_id:id})});
+    const r=await fetch('/api/odoo-acceso-alumno',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({inscripcion_id:id})});
+    const j=await r.json().catch(()=>({}));
+    if(j.caso) return j.caso;
+    if(j.ya_activo) return 'activa';
+    console.warn('resolver cuenta Academia:',j.error||r.status);
+    return null;
+  }catch(e){ console.warn('resolver cuenta Academia:',e); return null; }
+}
+async function academiaEnviarBienvenida(id,btn){
+  if(!confirm('¿Enviar el correo de bienvenida a este asistente?\n\nAntes se revisa su cuenta de Academia: si no tiene o nunca ha entrado, se le crea y recibe aparte su contraseña temporal. Ambos correos van con copia a Capacitación.')) return;
+  const txt=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent='Enviando…';}
+  try{
+    const caso=await academiaResolverCuenta(id);
+    const {data:sess}=await sb.auth.getSession();
+    const r=await fetch('/api/academia-bienvenida-enviar',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({inscripcion_id:id,caso:caso||undefined})});
     const j=await r.json().catch(()=>({}));
     if(!j.ok) throw new Error(j.error||('Error '+r.status));
     uiToast('Bienvenida enviada a '+j.enviado_a,true);

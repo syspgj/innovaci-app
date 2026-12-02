@@ -49,15 +49,71 @@ const urlOk = (u) => /^https?:\/\/\S+$/i.test(String(u || '').trim());
 //  · Laboratorio virtual (escritorio remoto): solo nivel plus/premium (esencial no lo incluye).
 //  · Grupo de WhatsApp: solo en_vivo (los 24/7 no tienen grupo); con el enlace si la generación lo tiene.
 //  · Empresariales: mismo esquema con introducción propia (menciona a la empresa).
-function armarHtml({ nombre, curso, nivel, modalidad, tipo, empresa, waUrl, zoomUrl }) {
+// Jp, 2026-12-02 — dos cambios de fondo:
+//  1) Se elimina el paso "Crea tu usuario en la Academia". Ya no aplica:
+//     nosotros le creamos la cuenta antes de mandar este correo. En su lugar
+//     va el párrafo que corresponda a SU caso real, que el sistema ya conoce
+//     para cuando manda este correo:
+//       sin_cuenta  -> le creamos el usuario y ya le mandamos su contraseña
+//       nunca_entro -> tenía usuario sin estrenar; le generamos contraseña
+//       activa      -> entra con la suya; no le llega ninguna contraseña
+//     Antes decía "si es tu primera vez... si ya tienes acceso...", que deja
+//     al alumno decidir cuál le toca y además no cubre el caso de en medio.
+//  2) Se agrega el calendario de sesiones. Estaba en la base
+//     (academia_generacion_sesiones) y el correo nunca lo leía, así que el
+//     alumno no sabía ni el día ni la hora de su propio curso.
+function fmtFechaLarga(f) {
+  if (!f) return '';
+  const MES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+  const DIA = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
+  const d = new Date(f + 'T12:00:00Z');
+  if (isNaN(d)) return String(f);
+  return `${DIA[d.getUTCDay()]} ${d.getUTCDate()} de ${MES[d.getUTCMonth()]}`;
+}
+function fmtHora(h) {
+  if (!h) return '';
+  const [H, M] = String(h).split(':');
+  const n = Number(H);
+  if (!Number.isFinite(n)) return String(h);
+  const ampm = n >= 12 ? 'p.m.' : 'a.m.';
+  const h12 = n % 12 === 0 ? 12 : n % 12;
+  return `${h12}:${M || '00'} ${ampm}`;
+}
+function armarHtml({ nombre, curso, nivel, modalidad, tipo, empresa, waUrl, zoomUrl, caso, correoAcceso, sesiones }) {
   const primero = esc((nombre || '').trim().split(/\s+/)[0] || '');
   const enVivo = modalidad === 'en_vivo';
   const conLab = nivel && nivel !== 'esencial';
   const empresarial = tipo === 'empresarial';
   const boton = (href, txt) => `<a href="${esc(href)}" style="display:inline-block;margin-top:6px;background:#0f8b8d;color:#fff;padding:7px 14px;border-radius:6px;text-decoration:none;font-weight:700;font-size:12px;">${txt}</a>`;
   const pasos = [];
-  pasos.push(['Crea tu usuario en la Academia', `Ingresa a <a href="${esc(ACADEMIA_URL)}/web/signup" style="color:#0f8b8d;">${esc(ACADEMIA_URL.replace('https://', ''))}</a> y crea tu usuario con el correo con el que te registramos. Si ya tienes uno, omite este paso. Guarda muy bien tu correo y tu contraseña.<br>En cuanto termines, respóndenos este correo para asignarte tu curso. Si prefieres esperar, en cuanto detectemos tu alta te lo asignaremos en unos minutos.`]);
-  if (enVivo) pasos.push(['Tus clases en vivo por Zoom', `Tus sesiones se imparten en vivo por Zoom. Te enviaremos el enlace de cada sesión por correo o WhatsApp. Antes de tu primera clase, revisa esta guía para conectarte sin problemas (recuerda entrar con tu nombre completo para registrar tu asistencia).<br>${boton(GUIA_ZOOM, 'Guía de acceso a Zoom')}${urlOk(zoomUrl) ? ' ' + boton(zoomUrl, 'Enlace de la sesión') : ''}`]);
+  const usuarioTxt = correoAcceso ? `<b>${esc(correoAcceso)}</b>` : 'tu correo';
+  const ligaEntrar = boton(`${ACADEMIA_URL}/web/login`, 'Entrar a la Academia');
+  let accesoTxt;
+  if (caso === 'sin_cuenta') {
+    accesoTxt = `Tu curso <b>ya está asignado</b> y te creamos tu usuario: ${usuarioTxt}. En otro correo, con el asunto <b>"Tus datos de acceso a Academia Innovaci"</b>, te mandamos una contraseña temporal. Cámbiala al entrar y consérvala para tus próximos cursos.<br>${ligaEntrar}`;
+  } else if (caso === 'nunca_entro') {
+    accesoTxt = `Tu curso <b>ya está asignado</b> a tu usuario ${usuarioTxt}. Como todavía no lo habías estrenado, en otro correo te mandamos una contraseña temporal. Cámbiala al entrar y consérvala.<br>${ligaEntrar}`;
+  } else if (caso === 'activa') {
+    accesoTxt = `Tu curso <b>ya está asignado</b> a la cuenta que ya tienes con nosotros: ${usuarioTxt}. Entra con tu contraseña de siempre — no te llegará ninguna contraseña nueva. Si no la recuerdas, usa "¿Olvidaste tu contraseña?" en la Academia o respóndenos y te la restablecemos.<br>${ligaEntrar}`;
+  } else {
+    // Sin caso (llamadas viejas): se queda en un texto que no promete nada.
+    accesoTxt = `Tu curso <b>ya está asignado</b> en la Academia, a nombre de ${usuarioTxt}. Si es tu primera vez con nosotros, te llegará aparte un correo con tu contraseña temporal; si ya tienes cuenta, entra con la tuya.<br>${ligaEntrar}`;
+  }
+  pasos.push(['Entra a la Academia', accesoTxt]);
+
+  // Calendario de sesiones (sólo en vivo y sólo si la generación las tiene cargadas).
+  if (enVivo && Array.isArray(sesiones) && sesiones.length) {
+    const filasSes = sesiones
+      .slice()
+      .sort((a, b) => (a.numero_sesion || 0) - (b.numero_sesion || 0))
+      .map((x) => {
+        const hora = x.hora_inicio ? `${fmtHora(x.hora_inicio)}${x.hora_fin ? ' a ' + fmtHora(x.hora_fin) : ''}` : 'horario por confirmar';
+        return `<li style="margin-bottom:3px;">Sesión ${esc(x.numero_sesion || '')}: <b>${esc(fmtFechaLarga(x.fecha))}</b>${x.fecha ? ' · ' : ''}${esc(hora)}</li>`;
+      })
+      .join('');
+    pasos.push(['Las fechas de tu curso', `Apúntalas en tu agenda:<ul style="margin:6px 0 0;padding-left:18px;font-size:13px;color:#374151;">${filasSes}</ul>`]);
+  }
+  if (enVivo) pasos.push(['Tus clases en vivo por Zoom', `Tus sesiones se imparten en vivo por Zoom. <b>El enlace de cada sesión se comparte en el grupo de WhatsApp de tu curso</b>, así que asegúrate de unirte. Antes de tu primera clase, revisa esta guía para conectarte sin problemas (recuerda entrar con tu nombre completo para registrar tu asistencia).<br>${boton(GUIA_ZOOM, 'Guía de acceso a Zoom')}${urlOk(zoomUrl) ? ' ' + boton(zoomUrl, 'Enlace de la sesión') : ''}`]);
   if (conLab) pasos.push(['Acceso al laboratorio virtual', `Tu curso incluye laboratorio virtual para practicar. En breve te haremos llegar tus datos de acceso por este medio y por WhatsApp. Mientras tanto, conoce cómo conectarte al escritorio remoto:<br>${boton(GUIA_LAB, 'Guía del escritorio remoto')}`]);
   if (enVivo) pasos.push(['Grupo de WhatsApp de tu curso', urlOk(waUrl) ? `Únete al grupo de tu curso para avisos, enlaces y dudas:<br>${boton(waUrl, 'Unirme al grupo de WhatsApp')}` : 'Te agregaremos al grupo de WhatsApp de tu curso para avisos y dudas.']);
   const fila = (n, t, c) => `<tr><td style="vertical-align:top;padding:0 12px 16px 0;"><div style="width:28px;height:28px;border-radius:50%;background:#0f8b8d;color:#fff;font-weight:700;font-size:14px;line-height:28px;text-align:center;">${n}</div></td><td style="padding:0 0 16px;"><div style="font-weight:700;font-size:14px;color:#0d2b45;margin-bottom:3px;">${t}</div><div style="font-size:13px;color:#374151;line-height:1.5;">${c}</div></td></tr>`;
@@ -94,7 +150,7 @@ export default async function handler(req, res) {
     const id = String(body.inscripcion_id || '');
     if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(400).json({ ok: false, error: 'Falta inscripcion_id' });
 
-    const insc = (await sbGet(`academia_inscripciones?id=eq.${id}&select=id,nivel_acceso,atencion,participante:participante_id(nombre,mail),generacion:generacion_id(cliente_nombre,whatsapp_grupo_url,zoom_url,curso:curso_id(nombre,modalidad,tipo))`))[0];
+    const insc = (await sbGet(`academia_inscripciones?id=eq.${id}&select=id,nivel_acceso,atencion,participante:participante_id(nombre,mail),generacion:generacion_id(cliente_nombre,whatsapp_grupo_url,zoom_url,curso:curso_id(nombre,modalidad,tipo),sesiones:academia_generacion_sesiones(numero_sesion,fecha,hora_inicio,hora_fin))`))[0];
     if (!insc) return res.status(200).json({ ok: false, error: 'No se encontró la inscripción' });
     const mail = String((insc.participante && insc.participante.mail) || '').trim();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) return res.status(200).json({ ok: false, error: 'El asistente no tiene un correo válido en la App' });
@@ -102,7 +158,17 @@ export default async function handler(req, res) {
     const nombre = (insc.participante && insc.participante.nombre) || '';
     const curso = insc.generacion && insc.generacion.curso && insc.generacion.curso.nombre;
     const gen = insc.generacion || {};
-    const html = armarHtml({ nombre, curso, nivel: insc.nivel_acceso, modalidad: gen.curso && gen.curso.modalidad, tipo: gen.curso && gen.curso.tipo, empresa: gen.cliente_nombre, waUrl: gen.whatsapp_grupo_url, zoomUrl: gen.zoom_url });
+    // 'caso' lo manda quien orquesta (ya llamó a odoo-acceso-alumno y sabe si
+    // hubo contraseña nueva). Si no viene, el correo usa el texto neutro.
+    const caso = ['sin_cuenta', 'nunca_entro', 'activa'].includes(body.caso) ? body.caso : null;
+    const html = armarHtml({
+      nombre, curso, nivel: insc.nivel_acceso,
+      modalidad: gen.curso && gen.curso.modalidad,
+      tipo: gen.curso && gen.curso.tipo,
+      empresa: gen.cliente_nombre,
+      waUrl: gen.whatsapp_grupo_url, zoomUrl: gen.zoom_url,
+      caso, correoAcceso: mail, sesiones: gen.sesiones,
+    });
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${RESEND}`, 'Content-Type': 'application/json' },

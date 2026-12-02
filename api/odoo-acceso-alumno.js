@@ -157,8 +157,11 @@ export default async function handler(req, res) {
 
     // Si YA se conectó y no se fuerza, no le pisamos su contraseña: avisamos.
     if (usr && yaSeConecto && !forzar) {
+      // Jp, 2026-12-02: 'caso' lo consume el correo de bienvenida para imprimir
+      // el párrafo correcto en vez de un "si es tu primera vez… si ya tienes…".
+      // Son TRES casos, no dos: hay quien tiene cuenta y nunca la ha estrenado.
       return res.status(200).json({
-        ok: false, ya_activo: true, enviado_a: email, partner_id: pid,
+        ok: false, ya_activo: true, caso: 'activa', sin_envio: true, enviado_a: email, partner_id: pid,
         error: 'Este alumno ya tiene cuenta activa en la Academia (ya inició sesión antes), así que no le cambié su contraseña. Si la perdió, puedo regenerársela y reenviarla.',
       });
     }
@@ -216,7 +219,12 @@ export default async function handler(req, res) {
       atencion: { ...(insc.atencion || {}), acceso_enviado_at: ahora, acceso_enviado_por: String(u.email || '') },
     });
 
-    return res.status(200).json({ ok: true, enviado_a: email, copia_a: cc, ya_tenia_usuario: yaTeniaUsuario, regenerada: yaSeConecto, partner_id: pid, user_id: usr.id });
+    return res.status(200).json({
+      ok: true,
+      caso: yaTeniaUsuario ? 'nunca_entro' : 'sin_cuenta',
+      enviado_a: email, copia_a: cc, ya_tenia_usuario: yaTeniaUsuario,
+      regenerada: yaSeConecto, partner_id: pid, user_id: usr.id,
+    });
   } catch (e) {
     return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
   }

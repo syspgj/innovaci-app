@@ -1091,7 +1091,7 @@ async function cargarRegistradosEnVivo(){
         ${bienvenida?'📨 bienvenida enviada':'📨 sin bienvenida'}</span>`:'';
       const acciones=(r.estado==='registrado'&&r.academia_inscripcion_id)?`
         ${i?.odoo_inscrito_at?'':`<button class="btn small" style="background:#5b3fa0" onclick="inscribirUnoEnOdoo('${r.academia_inscripcion_id}',this)">Inscribir en Nodo</button>`}
-        ${bienvenida?'':`<button class="btn small" onclick="enviarBienvenida('${r.academia_inscripcion_id}',this)">Bienvenida</button>`}
+        ${bienvenida?'':`<button class="btn small" onclick="bienvenidaConCuenta('${r.academia_inscripcion_id}',this)">Bienvenida</button>`}
         <button class="btn secondary small" onclick="enviarAccesoDesdeCirculo('${r.academia_inscripcion_id}',this)">Enviar acceso</button>`:'';
       return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px;padding:7px 0;border-top:1px solid #f1f3f5;flex-wrap:wrap">
         <span><strong>${m.nombre||'—'}</strong> <span style="color:var(--text3)">(${m.numero_miembro||'—'}) · ${m.plan==='socio_pro'?'Socio Pro':'Socio'} · ${m.email||'—'}</span>
@@ -1747,25 +1747,57 @@ async function inscribirYRegistrar(beneficioId){
     // "registrado" en el portal y al entrar al curso Odoo le decía que no
     // existe, porque nunca se le inscribió allá. Es idempotente, así que
     // repetirlo no duplica nada.
-    const enNodo=await inscribirEnOdoo(inscripcionId);
-    // Jp, 2026-12-02: no basta con inscribirlo; el socio tiene que ENTERARSE.
-    // El correo de bienvenida ("ya tienes acceso a este curso, estos son tus
-    // siguientes pasos") ya existía pero nunca se disparaba desde Círculo.
-    // Sólo se manda si de verdad quedó en Nodo: avisarle de un curso al que
+    // Secuencia completa (Jp, 2026-12-02): Nodo → cuenta → bienvenida.
+    // El orden importa: la bienvenida tiene que SABER si al alumno le llegó
+    // contraseña o entra con la suya, y eso lo decide el paso de la cuenta.
+    // Y nada sale si el alta en Nodo falló: avisarle de un curso al que
     // todavía no puede entrar es peor que no avisarle.
-    if(enNodo) await enviarBienvenida(inscripcionId,null,true);
+    const enNodo=await inscribirEnOdoo(inscripcionId);
+    if(enNodo){
+      const caso=await resolverCuentaAcademia(inscripcionId);
+      await enviarBienvenida(inscripcionId,null,true,caso);
+    }
   }catch(e){ fallar(String(e?.message||e)); }
+}
+// El botón manual hace lo mismo que el automático: primero resuelve la cuenta
+// (y manda credenciales si hacen falta), luego la bienvenida con su caso.
+async function bienvenidaConCuenta(inscripcionId,btn){
+  const txt=btn.textContent; btn.disabled=true; btn.textContent='Preparando…';
+  const caso=await resolverCuentaAcademia(inscripcionId);
+  btn.disabled=false; btn.textContent=txt;
+  await enviarBienvenida(inscripcionId,btn,false,caso);
+  await cargarRegistradosEnVivo();
+}
+// Resuelve la cuenta del alumno en Academia y devuelve cuál de los tres casos
+// aplica. Si no tenía cuenta (o nunca la estrenó) el endpoint ya le mandó su
+// contraseña temporal; si ya la usa, no le manda nada y sólo lo reporta.
+async function resolverCuentaAcademia(inscripcionId){
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const r=await fetch('/api/odoo-acceso-alumno',{
+      method:'POST',
+      headers:{'content-type':'application/json',authorization:'Bearer '+(sess?.session?.access_token||'')},
+      body:JSON.stringify({inscripcion_id:inscripcionId}),
+    });
+    const j=await r.json().catch(()=>({}));
+    if(j.caso) return j.caso;
+    if(j.ya_activo) return 'activa';
+    // No se pudo resolver: la bienvenida sale con el texto neutro, que no
+    // promete una contraseña que quizá nunca llegue.
+    console.warn('resolverCuentaAcademia', j.error||r.status);
+    return null;
+  }catch(e){ console.warn('resolverCuentaAcademia', e); return null; }
 }
 // Correo "ya tienes acceso al curso". Copia a Capacitación y queda registrado
 // en academia_notificaciones_envios, igual que cuando se manda desde Academia.
-async function enviarBienvenida(inscripcionId,btn,silencioso){
+async function enviarBienvenida(inscripcionId,btn,silencioso,caso){
   const txt=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent='Enviando…';}
   try{
     const {data:sess}=await sb.auth.getSession();
     const r=await fetch('/api/academia-bienvenida-enviar',{
       method:'POST',
       headers:{'content-type':'application/json',authorization:'Bearer '+(sess?.session?.access_token||'')},
-      body:JSON.stringify({inscripcion_id:inscripcionId}),
+      body:JSON.stringify({inscripcion_id:inscripcionId,caso:caso||undefined}),
     });
     const j=await r.json().catch(()=>({}));
     if(!j.ok) throw new Error(j.error||('Error '+r.status));
