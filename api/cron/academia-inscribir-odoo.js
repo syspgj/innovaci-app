@@ -86,11 +86,23 @@ function detalleError(j, status) {
 
 export default async function handler(req, res) {
   try {
-    const secreto = process.env.CRON_SECRET || process.env.SYNC_SECRET;
-    if (secreto) {
+    // Jp, 2026-12-02: antes sólo valía CRON_SECRET (y SYNC_SECRET nada más si
+    // la otra no existía). Las dos existen en Vercel, así que pegar la
+    // equivocada daba "No autorizado" sin decir por qué. Ahora valen las dos.
+    // Y en la URL, un '+' dentro de la clave se recibe como espacio, así que
+    // se compara también deshaciendo esa conversión.
+    const secretos = [process.env.CRON_SECRET, process.env.SYNC_SECRET].filter(Boolean);
+    const secreto = secretos[0];
+    if (secretos.length) {
       const auth = req.headers['authorization'] || '';
-      if (auth !== `Bearer ${secreto}` && req.query?.secret !== secreto) {
-        return res.status(401).json({ ok: false, error: 'No autorizado' });
+      const dado = String(req.query?.secret || '');
+      const candidatos = [dado, dado.replace(/ /g, '+'), auth.startsWith('Bearer ') ? auth.slice(7) : ''];
+      if (!candidatos.some((c) => c && secretos.includes(c))) {
+        return res.status(401).json({
+          ok: false,
+          error: 'No autorizado',
+          pista: 'Revisa que sea el valor de CRON_SECRET o SYNC_SECRET de Vercel (producción), completo y sin espacios. Si la clave trae +, / o =, pégala tal cual: ya se maneja.',
+        });
       }
     }
     const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
