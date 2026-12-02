@@ -1047,7 +1047,8 @@ async function cargarRegistradosEnVivo(){
   const {data,error}=await sb.from('circulo_beneficios_uso')
     .select('id,estado,generacion_id,quiere_laboratorio,created_at,academia_inscripcion_id,'+
             'circulo_membresias(id,nombre,email,telefono,numero_miembro,plan),'+
-            'academia_inscripciones(nivel_acceso,folio,odoo_inscrito_at,odoo_error)')
+            'academia_inscripciones(nivel_acceso,folio,odoo_inscrito_at,odoo_error,atencion,'+
+            'academia_notificaciones_envios(tipo,enviada_en))')
     .eq('tipo','evento_en_vivo').in('estado',['registrado','solicitado'])
     .order('created_at');
   if(error){ box.innerHTML=`<span style="color:var(--red)">${error.message}</span>`; return; }
@@ -1081,12 +1082,21 @@ async function cargarRegistradosEnVivo(){
       else nodo='<span style="color:var(--red);font-weight:700">✗ NO está en Nodo</span>';
       // Jp, 2026-12-02: que TODO el proceso se pueda cerrar desde Círculo —
       // sin saltar a Academia para el alta en Nodo ni para mandarle su acceso.
+      // Qué correos ya salieron: el de credenciales (atencion.acceso_enviado_at)
+      // y el de "ya tienes acceso al curso" (academia_notificaciones_envios).
+      const bienvenida=(i?.academia_notificaciones_envios||[]).some(n=>n.tipo==='bienvenida');
+      const accesoEnviado=!!(i?.atencion&&i.atencion.acceso_enviado_at);
+      const correos=(r.estado==='registrado')?`<br><span style="color:var(--text3)">
+        ${accesoEnviado?'✉ acceso enviado':'✉ sin enviar acceso'} ·
+        ${bienvenida?'📨 bienvenida enviada':'📨 sin bienvenida'}</span>`:'';
       const acciones=(r.estado==='registrado'&&r.academia_inscripcion_id)?`
         ${i?.odoo_inscrito_at?'':`<button class="btn small" style="background:#5b3fa0" onclick="inscribirUnoEnOdoo('${r.academia_inscripcion_id}',this)">Inscribir en Nodo</button>`}
+        ${bienvenida?'':`<button class="btn small" onclick="enviarBienvenida('${r.academia_inscripcion_id}',this)">Bienvenida</button>`}
         <button class="btn secondary small" onclick="enviarAccesoDesdeCirculo('${r.academia_inscripcion_id}',this)">Enviar acceso</button>`:'';
       return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px;padding:7px 0;border-top:1px solid #f1f3f5;flex-wrap:wrap">
         <span><strong>${m.nombre||'—'}</strong> <span style="color:var(--text3)">(${m.numero_miembro||'—'}) · ${m.plan==='socio_pro'?'Socio Pro':'Socio'} · ${m.email||'—'}</span>
           ${i?`<br><span style="color:var(--text3)">acceso ${i.nivel_acceso||'—'}${i.folio?' · folio '+i.folio:''}</span>`:''}
+          ${correos}
           ${r.quiere_laboratorio?'<br><span style="color:var(--navy)">🧪 pidió Laboratorio Virtual</span>':''}</span>
         <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">${nodo}${acciones}</span>
       </div>`;
@@ -1130,7 +1140,11 @@ async function enviarAccesoDesdeCirculo(inscripcionId,btn){
       body:JSON.stringify({inscripcion_id:inscripcionId}),
     });
     const j=await r.json().catch(()=>({}));
-    if(j.ya_activo){ btn.textContent='Ya tiene acceso'; alert('Este alumno ya entró a Academia al menos una vez, así que no se le cambia la contraseña. Si la perdió, que use "¿Olvidaste tu contraseña?" en Academia, o resetéala desde su ficha en Academia.'); return; }
+    if(j.ya_activo){
+      btn.disabled=false; btn.textContent='Ya tiene cuenta';
+      alert('Este alumno YA tiene cuenta en Academia y ya entró antes, así que NO se le mandó correo ni se le cambió la contraseña — a propósito, para no dejarlo fuera.\n\nSi perdió su contraseña: que use "¿Olvidaste tu contraseña?" en Academia, o resetéasela desde su ficha allá.\n\nPara avisarle que ya tiene el curso, usa el botón "Bienvenida".');
+      return;
+    }
     if(!j.ok) throw new Error(j.error||('Error '+r.status));
     btn.textContent='Acceso enviado';
   }catch(e){
@@ -1733,8 +1747,40 @@ async function inscribirYRegistrar(beneficioId){
     // "registrado" en el portal y al entrar al curso Odoo le decía que no
     // existe, porque nunca se le inscribió allá. Es idempotente, así que
     // repetirlo no duplica nada.
-    await inscribirEnOdoo(inscripcionId);
+    const enNodo=await inscribirEnOdoo(inscripcionId);
+    // Jp, 2026-12-02: no basta con inscribirlo; el socio tiene que ENTERARSE.
+    // El correo de bienvenida ("ya tienes acceso a este curso, estos son tus
+    // siguientes pasos") ya existía pero nunca se disparaba desde Círculo.
+    // Sólo se manda si de verdad quedó en Nodo: avisarle de un curso al que
+    // todavía no puede entrar es peor que no avisarle.
+    if(enNodo) await enviarBienvenida(inscripcionId,null,true);
   }catch(e){ fallar(String(e?.message||e)); }
+}
+// Correo "ya tienes acceso al curso". Copia a Capacitación y queda registrado
+// en academia_notificaciones_envios, igual que cuando se manda desde Academia.
+async function enviarBienvenida(inscripcionId,btn,silencioso){
+  const txt=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent='Enviando…';}
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const r=await fetch('/api/academia-bienvenida-enviar',{
+      method:'POST',
+      headers:{'content-type':'application/json',authorization:'Bearer '+(sess?.session?.access_token||'')},
+      body:JSON.stringify({inscripcion_id:inscripcionId}),
+    });
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok) throw new Error(j.error||('Error '+r.status));
+    if(btn){ btn.textContent='Bienvenida enviada'; }
+    else if(!silencioso){ alert('Correo de bienvenida enviado.'); }
+    if(!btn) await cargarRegistradosEnVivo();
+    return true;
+  }catch(e){
+    if(btn){ btn.disabled=false; btn.textContent=txt; alert('No se pudo enviar la bienvenida: '+String(e?.message||e)); }
+    else{
+      const msg=document.getElementById('modalMsg');
+      if(msg) msg.innerHTML+=`<div class="msg err">Quedó inscrito en Nodo, pero no se pudo mandar el correo de bienvenida: ${String(e?.message||e)}. Reintenta con el botón "Bienvenida" en la lista de registrados.</div>`;
+    }
+    return false;
+  }
 }
 async function inscribirEnOdoo(inscripcionId){
   const msg=document.getElementById('modalMsg');
