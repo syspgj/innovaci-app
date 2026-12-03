@@ -37,10 +37,19 @@ const H = () => ({ apikey: SKEY, Authorization: `Bearer ${SKEY}`, 'Content-Type'
 const limpio = (v) => (v === false || v === null || v === undefined || v === '' ? null : String(v).trim());
 const uuidRe = /^[0-9a-f-]{36}$/i;
 
+// Jp, 2026-12-03: hasta hoy este endpoint sólo aceptaba sesión de un usuario
+// de la app. Eso bastaba cuando siempre lo disparaba alguien apretando un
+// botón, pero el alta automática de la tienda corre sin nadie enfrente: con
+// sólo la sesión de usuario, el alumno quedaba inscrito en Nodo y NUNCA
+// recibía su correo. Ahora también se acepta el secreto de los procesos
+// automáticos (el mismo que ya usa odoo-inscribir), y cuando entra por ahí
+// se firma como "sistema" en vez de con el correo de una persona.
 async function usuarioDeSesion(req) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   if (!token) return null;
+  const secretos = [process.env.SYNC_SECRET, process.env.CRON_SECRET].filter(Boolean);
+  if (secretos.includes(token)) return { id: null, email: '', sistema: true };
   const r = await fetch(`${SURL}/auth/v1/user`, { headers: { Authorization: `Bearer ${token}`, apikey: SKEY } });
   return r.ok ? r.json() : null;
 }
@@ -216,7 +225,7 @@ export default async function handler(req, res) {
     // lo envía (sin duplicar al alumno), para que quede constancia del acceso.
     const loginUrl = `${ACADEMIA_URL}/web/login`;
     const lower = (s) => String(s || '').trim().toLowerCase();
-    const cc = [...new Set([CAPA, u.email].map(lower).filter((x) => x && x !== lower(email)))];
+    const cc = [...new Set([CAPA, u.sistema ? '' : u.email].map(lower).filter((x) => x && x !== lower(email)))];
     const html = armarAccesoHtml({ nombre, curso, email, pass, loginUrl });
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -230,7 +239,7 @@ export default async function handler(req, res) {
     const ahora = new Date().toISOString();
     await sbPatch(`academia_inscripciones?id=eq.${id}`, {
       odoo_partner_id: pid,
-      atencion: { ...(insc.atencion || {}), acceso_enviado_at: ahora, acceso_enviado_por: String(u.email || '') },
+      atencion: { ...(insc.atencion || {}), acceso_enviado_at: ahora, acceso_enviado_por: u.sistema ? 'sistema (compra en la tienda)' : String(u.email || '') },
     });
 
     return res.status(200).json({

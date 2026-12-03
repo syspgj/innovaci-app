@@ -122,7 +122,10 @@ export default async function handler(req, res) {
 
     // 1) Pedidos pagados, sin cancelar, que todavía no se procesan.
     const pedidos = await sbGet(
-      'shopify_pedidos?estado_pago=eq.paid&cancelado=is.false&acceso_auto_at=is.null'
+      // estado=nuevo: si Ventas ya lo tomó o lo descartó, hay una persona
+      // encima y el automático no tiene nada que hacer ahí. Sin este filtro,
+      // un pedido descartado por duplicado o por prueba recibiría acceso.
+      'shopify_pedidos?estado_pago=eq.paid&cancelado=is.false&acceso_auto_at=is.null&estado=eq.nuevo'
       + `&creado_shopify=gte.${desde}`
       + '&select=id,numero,cliente_nombre,email,telefono,pasarela,lineas,estado,creado_shopify,revision_motivo'
       + `&order=creado_shopify.asc&limit=${LIMITE}`);
@@ -181,10 +184,18 @@ export default async function handler(req, res) {
       let fallo = null;
       for (const it of plan) {
         try {
-          const gen = (await sbGet(`academia_generaciones?id=eq.${it.generacion_id}&select=clave,curso:curso_id(nombre)`))[0];
+          const gen = (await sbGet(`academia_generaciones?id=eq.${it.generacion_id}&select=clave,curso:curso_id(nombre,sistema:sistema_id(clave,codigo_clave))`))[0];
           if (!gen) { fallo = 'generación inexistente'; break; }
+          // Mismo armado que hace la app: si la clave de la generación ya
+          // empieza con el código del sistema, el folio se deduce sola; si no
+          // (p.ej. D247-2026), hay que pasarle sistema+versión o el folio sale
+          // sin prefijo y no se parece a los demás.
+          const sis = String((gen.curso && gen.curso.sistema && (gen.curso.sistema.codigo_clave || gen.curso.sistema.clave)) || '').toUpperCase();
+          const auto = !!(gen.clave && sis && gen.clave.toUpperCase().startsWith(sis + '-'));
+          const ver = ((String((gen.curso && gen.curso.nombre) || '').match(new RegExp(sis + '\\s*(\\d{1,2})', 'i')) || [])[1]) || '';
           const folio = await sbRpc('academia_generar_folio', {
-            p_sistema: '', p_generacion: gen.clave, p_acceso: it.nivel === 'plus' ? 'P' : (it.nivel === 'premium' ? 'R' : 'E'),
+            p_sistema: auto ? '' : (sis + ver), p_generacion: gen.clave,
+            p_acceso: it.nivel === 'plus' ? 'P' : (it.nivel === 'premium' ? 'R' : 'E'),
           });
           const fila = {
             participante_id: pid, generacion_id: it.generacion_id, nivel_acceso: it.nivel, tipo: 'entero',
@@ -224,7 +235,11 @@ export default async function handler(req, res) {
         revision_motivo: null,
       });
 
-      hechos.push({ pedido: p.numero, cliente: p.cliente_nombre, inscripciones: nuevas.length, nodo: !!(nodo && nodo.ok) });
+      // El laboratorio es reparto de recursos finitos (servidor, usuario, clave
+      // RDP): eso no se automatiza. Pero un Plus que compró a medianoche y
+      // nadie le asigna laboratorio es una queja segura, así que se avisa.
+      const plus = plan.some((x) => x.nivel === 'plus' || x.nivel === 'premium');
+      hechos.push({ pedido: p.numero, cliente: p.cliente_nombre, inscripciones: nuevas.length, nodo: !!(nodo && nodo.ok), plus });
     }
 
     // 4.5) Reembolsos y cancelaciones DESPUÉS de haber dado el acceso.
@@ -254,8 +269,9 @@ export default async function handler(req, res) {
       const L = [];
       if (hechos.length) {
         L.push(`🛍 <b>Accesos dados desde la tienda (${hechos.length})</b>`);
-        hechos.slice(0, 10).forEach((h) => L.push(`• ${esc(h.pedido)} — ${esc(h.cliente || '')} · ${h.inscripciones} curso(s)${h.nodo ? '' : ' · ⚠️ falló Nodo'}`));
+        hechos.slice(0, 10).forEach((h) => L.push(`• ${esc(h.pedido)} — ${esc(h.cliente || '')} · ${h.inscripciones} curso(s)${h.plus ? ' · 🧪 PLUS' : ''}${h.nodo ? '' : ' · ⚠️ falló Nodo'}`));
         L.push('\nQuedan en Pedidos de Shopify para que Ventas haga la factura.');
+        if (hechos.some((h) => h.plus)) L.push('🧪 Los marcados PLUS necesitan que Capacitación les asigne <b>laboratorio</b> a mano: eso no se da solo.');
       }
       if (aRevisar.length) {
         L.push(`\n⏸ <b>Pedidos que NO se procesaron solos (${aRevisar.length})</b>`);

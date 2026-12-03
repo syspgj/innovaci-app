@@ -27,10 +27,19 @@ const TUTORIALES = [];
 const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const H = () => ({ apikey: SKEY, Authorization: `Bearer ${SKEY}`, 'Content-Type': 'application/json' });
 
+// Jp, 2026-12-03: hasta hoy este endpoint sólo aceptaba sesión de un usuario
+// de la app. Eso bastaba cuando siempre lo disparaba alguien apretando un
+// botón, pero el alta automática de la tienda corre sin nadie enfrente: con
+// sólo la sesión de usuario, el alumno quedaba inscrito en Nodo y NUNCA
+// recibía su correo. Ahora también se acepta el secreto de los procesos
+// automáticos (el mismo que ya usa odoo-inscribir), y cuando entra por ahí
+// se firma como "sistema" en vez de con el correo de una persona.
 async function usuarioDeSesion(req) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   if (!token) return null;
+  const secretos = [process.env.SYNC_SECRET, process.env.CRON_SECRET].filter(Boolean);
+  if (secretos.includes(token)) return { id: null, email: '', sistema: true };
   const r = await fetch(`${SURL}/auth/v1/user`, { headers: { Authorization: `Bearer ${token}`, apikey: SKEY } });
   return r.ok ? r.json() : null;
 }
@@ -192,7 +201,7 @@ export default async function handler(req, res) {
     if (!r.ok) return res.status(200).json({ ok: false, error: 'Resend: ' + (rb.message || r.status) });
 
     const ahora = new Date().toISOString();
-    const quien = String(u.email || '');
+    const quien = u.sistema ? 'sistema (compra en la tienda)' : String(u.email || '');
     const quienId = u.id || null;
     await fetch(`${SURL}/rest/v1/academia_inscripciones?id=eq.${id}`, {
       method: 'PATCH', headers: { ...H(), Prefer: 'return=minimal' },
