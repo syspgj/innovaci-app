@@ -127,7 +127,7 @@ export default async function handler(req, res) {
       + '&select=id,numero,cliente_nombre,email,telefono,pasarela,lineas,estado,creado_shopify,revision_motivo'
       + `&order=creado_shopify.asc&limit=${LIMITE}`);
 
-    if (!pedidos.length) return res.status(200).json({ ok: true, dryRun, desde, revisados: 0, mensaje: 'No hay pedidos pagados por procesar desde ' + desde + '.' });
+    // Aunque no haya pedidos nuevos, hay que revisar reembolsos: se sigue de largo.
 
     const mapa = {};
     (await sbGet('shopify_producto_map?select=clave,generacion_ids,nivel,concepto')).forEach((m) => { mapa[m.clave] = m; });
@@ -227,6 +227,28 @@ export default async function handler(req, res) {
       hechos.push({ pedido: p.numero, cliente: p.cliente_nombre, inscripciones: nuevas.length, nodo: !!(nodo && nodo.ok) });
     }
 
+    // 4.5) Reembolsos y cancelaciones DESPUÉS de haber dado el acceso.
+    // Jp, 2026-12-03: "los reembolsos no son en automático". Así que esto NO
+    // revoca nada: avisa una sola vez y deja el botón en la pantalla de Ventas.
+    // Un reembolso puede ser parcial o de una línea de varias, y quitarle el
+    // curso a quien sigue teniendo derecho es peor que tardarse un día.
+    let reembolsos = [];
+    try {
+      reembolsos = await sbGet(
+        'shopify_pedidos?acceso_auto_at=not.is.null&accesos_revocados_at=is.null'
+        + '&reembolso_detectado_at=is.null'
+        + '&or=(estado_pago.ilike.*refund*,cancelado.is.true)'
+        + '&select=id,numero,cliente_nombre,estado_pago,cancelado&limit=20');
+      if (!dryRun) {
+        for (const r of reembolsos) await sbPatch(`shopify_pedidos?id=eq.${r.id}`, { reembolso_detectado_at: new Date().toISOString() });
+        if (reembolsos.length) {
+          await telegram(`🔴 <b>Reembolso en un pedido que ya tenía acceso (${reembolsos.length})</b>\n`
+            + reembolsos.map((r) => `• ${esc(r.numero)} — ${esc(r.cliente_nombre || '')} · ${r.cancelado ? 'pedido cancelado' : esc(r.estado_pago || 'reembolsado')}`).join('\n')
+            + `\n\nEl alumno <b>sigue entrando a su curso</b>. Si el reembolso procedió, retírenle los accesos desde Pedidos de Shopify.\nEl sistema no lo hace solo a propósito: un reembolso puede ser parcial.`);
+        }
+      }
+    } catch (e) { errores.push({ pedido: '(reembolsos)', error: String(e.message || e) }); }
+
     // 5) Aviso. El silencio significa que todo salió bien.
     if (!dryRun && (hechos.length || aRevisar.length || errores.length)) {
       const L = [];
@@ -246,7 +268,7 @@ export default async function handler(req, res) {
       await telegram(L.join('\n'));
     }
 
-    return res.status(200).json({ ok: true, dryRun, desde, revisados: pedidos.length, procederian: hechos.length, hechos, a_revisar: aRevisar, errores });
+    return res.status(200).json({ ok: true, dryRun, desde, revisados: pedidos.length, procederian: hechos.length, hechos, a_revisar: aRevisar, reembolsos: reembolsos.map((r) => r.numero), errores });
   } catch (e) {
     return res.status(500).json({ ok: false, error: String((e && e.message) || e) });
   }

@@ -38497,6 +38497,7 @@ async function shpCargar(){
     }
   }catch(e){console.error('estado facturación pedidos',e);}
   await shpCargarClientes();
+  await shpCargarProspectos();
   shpPintar();shpPintarMapeo();shpActualizarBadge();
 }
 function shpPintar(){
@@ -38619,6 +38620,48 @@ function shpAvisoAutoHtml(p){
     <br><b>Falta la factura.</b> Los datos del alumno son los de quien pagó: confírmalos con el cliente antes de facturar.
   </div>`;
 }
+// ── REEMBOLSOS (Jp, 2026-12-03) ─────────────────────────────────────────────
+// "Los reembolsos no son en automático. Sí pueden solicitar reembolso... y que
+// igual cancele todos los accesos."
+//
+// Por eso esto NO revoca solo. El sistema detecta que Shopify reportó
+// reembolso o cancelación de un pedido al que YA le dio acceso, lo pinta en
+// rojo y pone el botón. Quien aprieta es una persona, porque un reembolso
+// puede ser parcial, puede ser de una línea de varias, y quitarle el curso a
+// alguien que sigue teniendo derecho es peor que tardarse un día.
+function shpReembolsoHtml(p){
+  const refund=/refund/i.test(String(p.estado_pago||''))||p.cancelado;
+  if(!refund||!p.acceso_auto_at) return '';
+  if(p.accesos_revocados_at){
+    return `<div style="background:#F2F6F8;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin:6px 0;font-size:11.5px;color:var(--text2);">
+      ✔ Accesos retirados el ${new Date(p.accesos_revocados_at).toLocaleString('es-MX')}${p.accesos_revocados_por?' por '+solEsc(p.accesos_revocados_por):''}.</div>`;
+  }
+  return `<div style="background:#FDF0EE;border:1px solid #F2CFC9;border-radius:8px;padding:9px 11px;margin:6px 0;font-size:11.5px;color:#8a2b20;">
+    🔴 <b>Shopify reporta ${p.cancelado?'pedido cancelado':'reembolso'}</b>, y a este pedido ya se le había dado acceso automático.
+    <br>El alumno sigue pudiendo entrar a su curso. Si el reembolso procedió, retírale los accesos.
+    <div style="margin-top:7px;"><button onclick="shpQuitarAccesos('${p.id}','${solEsc(p.numero)}')" style="background:#C0392B;color:#fff;border:none;border-radius:7px;padding:6px 13px;font-size:11px;font-weight:700;cursor:pointer;">⛔ Retirar los accesos de este pedido</button></div>
+  </div>`;
+}
+async function shpQuitarAccesos(pedidoId,numero){
+  const {data:ins}=await sb.from('academia_inscripciones')
+    .select('id,folio,participante:participante_id(nombre),generacion:generacion_id(clave)')
+    .eq('shopify_pedido_id',pedidoId).is('acceso_revocado_at',null);
+  if(!ins||!ins.length) return alert('Este pedido no tiene accesos activos que retirar.');
+  const lista=ins.map(i=>`• ${i.participante?.nombre||''} — ${i.generacion?.clave||''} (${i.folio})`).join('\n');
+  if(!confirm(`Se le van a retirar ${ins.length} acceso(s) del pedido ${numero}:\n\n${lista}\n\nEl alumno PIERDE su avance en Nodo. Se deshace volviéndolo a inscribir.\n\n¿Confirmas que el reembolso procedió?`)) return;
+  const motivo=prompt('Motivo (queda en el expediente del alumno):','Reembolso del pedido '+numero);
+  if(motivo===null) return;
+  try{
+    const sess=await sb.auth.getSession();
+    const r=await fetch('/api/odoo-desinscribir',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},
+      body:JSON.stringify({inscripcion_ids:ins.map(i=>i.id),motivo:motivo||('Reembolso del pedido '+numero),confirmar:true})});
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok) return alert('No se pudieron retirar: '+(j.error||'error'));
+    await sb.from('shopify_pedidos').update({accesos_revocados_at:new Date().toISOString(),accesos_revocados_por:userProfile?.nombre||currentUser?.email||null}).eq('id',pedidoId);
+    alert(`Listo: ${j.revocadas||ins.length} acceso(s) retirados.`);
+    await shpCargar();
+  }catch(e){ alert('Error: '+(e?.message||e)); }
+}
 function shpTarjeta(p){
   const pg=shpPagoInfo(p);const est=SHP_ESTADO[shpEtapa(p)]||['',''];
   const me=userProfile?.id||currentUser?.id;
@@ -38646,8 +38689,10 @@ function shpTarjeta(p){
     <div style="font-size:11px;color:var(--text3);margin:2px 0 6px;">${shpFechaMx(p.creado_shopify)} · ${solEsc(p.email||'sin correo')} · ${solEsc(p.telefono||'sin teléfono')}</div>
     ${lineas}
     ${shpAvisoAutoHtml(p)}
+    ${shpReembolsoHtml(p)}
     <div style="font-size:12px;font-weight:600;color:${pg.c};margin-top:6px;">${pg.t}</div>
     ${shpClienteHtml(p)}
+    ${shpDuenoHtml(p)}
     ${p.pipeline_vendedor_id?`<div style="font-size:11px;margin-top:3px;color:#1B4D6E;">📊 <b>En Negocios</b> (negociación y oportunidad del CRM creadas) · <a href="#" onclick="event.preventDefault();shpAbrirEnProyeccion('${p.pipeline_vendedor_id}')" style="color:#1D5FA8;font-weight:700;">Ver en Negocios →</a></div>`:(p.estado==='atendiendo'?'<div style="font-size:11px;margin-top:3px;color:#B45309;">⚠️ Antes de facturar debe pasar por Negocios (cuenta + oportunidad en el CRM).</div>':'')}
     <div style="font-size:11px;margin-top:3px;"><span style="color:${est[1]};font-weight:700;">${est[0]}</span>${p.atiende_nombre&&p.estado!=='nuevo'?` · ${solEsc(p.atiende_nombre)}`:''}${p.motivo_descarte?` · ${solEsc(p.motivo_descarte)}`:''}${p.nota?` · Nota del cliente: ${solEsc(p.nota)}`:''}</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">${acciones.join('')}
@@ -38672,7 +38717,67 @@ async function shpGuardarContacto(id){
   const p=_shpRows.find(x=>x.id===id); if(p){p.telefono=tel||null;p.email=mail||null;}
   solCerrarModal(); uiToast('✓ Contacto actualizado'); await shpCargar();
 }
+// ── ¿DE QUIÉN ES LA VENTA? (Jp, 2026-12-03) ─────────────────────────────────
+// Regla que fijó Dirección: una compra de la tienda es del PRIMERO que la tome
+// al día siguiente hábil... salvo que el comprador ya sea un cliente o un
+// prospecto asignado a alguien. En ese caso es de quien ya lo venía
+// atendiendo, aunque llegue tarde a la bandeja. Lo contrario sería premiar al
+// madrugador por una relación que trabajó otro.
+//
+// Dirección puede pasar por encima de la regla: a veces el dueño está de
+// vacaciones y el cliente no puede esperar.
+let _shpProsp=null,_shpProspAt=0;
+async function shpCargarProspectos(){
+  if(_shpProsp&&Date.now()-_shpProspAt<600000) return;
+  const mails=[...new Set(_shpRows.map(p=>String(p.email||'').trim().toLowerCase()).filter(x=>x.includes('@')))];
+  const tels=[...new Set(_shpRows.map(p=>String(p.telefono||'').replace(/\D/g,'').slice(-10)).filter(x=>x.length===10))];
+  const idx={mail:new Map(),tel:new Map()};
+  const lotes=[];
+  for(let i=0;i<mails.length;i+=120) lotes.push(sb.from('prospectos').select('id,nombre,apellidos,email,tel10,asignado_a,vendedor_asignado').in('email',mails.slice(i,i+120)));
+  for(let i=0;i<tels.length;i+=120) lotes.push(sb.from('prospectos').select('id,nombre,apellidos,email,tel10,asignado_a,vendedor_asignado').in('tel10',tels.slice(i,i+120)));
+  const res=await Promise.all(lotes);
+  res.forEach(r=>(r.data||[]).forEach(x=>{
+    const m=String(x.email||'').trim().toLowerCase(); if(m) idx.mail.set(m,x);
+    const t=String(x.tel10||'').replace(/\D/g,'').slice(-10); if(t.length===10) idx.tel.set(t,x);
+  }));
+  _shpProsp=idx; _shpProspAt=Date.now();
+}
+function shpDuenoDeLaVenta(p){
+  // 1) Cliente en Cartera, sólo si la coincidencia es fuerte (correo, teléfono
+  //    o RFC). Por sólo el nombre NO se le quita la venta a nadie.
+  const m=shpBuscarCliente(p);
+  if(m&&m.nivel==='fuerte'&&m.c&&m.c.vendedor_asignado){
+    return {tipo:'cliente',quien:m.c.razon_social,vendedor_id:m.c.vendedor_asignado,vendedor:_shpUsuarios[m.c.vendedor_asignado]||'',por:m.por};
+  }
+  // 2) Prospecto ya asignado.
+  if(_shpProsp){
+    const mail=String(p.email||'').trim().toLowerCase();
+    const tel=String(p.telefono||'').replace(/\D/g,'').slice(-10);
+    const pr=(mail&&_shpProsp.mail.get(mail))||(tel.length===10&&_shpProsp.tel.get(tel))||null;
+    const v=pr&&(pr.asignado_a||pr.vendedor_asignado);
+    if(pr&&v) return {tipo:'prospecto',quien:`${pr.nombre||''} ${pr.apellidos||''}`.trim(),vendedor_id:v,vendedor:_shpUsuarios[v]||'',por:mail&&_shpProsp.mail.get(mail)?'correo':'teléfono'};
+  }
+  return null;
+}
+function shpDuenoHtml(p){
+  if(p.estado!=='nuevo') return '';
+  const d=shpDuenoDeLaVenta(p);
+  if(!d) return `<div style="font-size:11px;margin-top:4px;color:#2E7D32;">🏁 <b>Libre</b>: comprador nuevo. Es de quien la tome primero.</div>`;
+  const me=userProfile?.id||currentUser?.id;
+  if(d.vendedor_id===me) return `<div style="font-size:11px;margin-top:4px;color:#2E7D32;">🏁 <b>Es tuya</b>: ${solEsc(d.quien)} ya es ${d.tipo} tuyo (coincide ${solEsc(d.por)}).</div>`;
+  return `<div style="font-size:11px;margin-top:4px;color:#B45309;">🔒 <b>Reservada para ${solEsc(d.vendedor||'otro vendedor')}</b>: ${solEsc(d.quien)} ya es ${d.tipo} suyo (coincide ${solEsc(d.por)}).</div>`;
+}
 async function shpTomar(id){
+  const ped=_shpRows.find(x=>x.id===id);
+  const dueno=ped?shpDuenoDeLaVenta(ped):null;
+  const me=userProfile?.id||currentUser?.id;
+  if(dueno&&dueno.vendedor_id!==me){
+    if(!shpEsDir()){
+      alert(`Esta venta no es de quien la tome primero.\n\n${dueno.quien} ya es ${dueno.tipo} de ${dueno.vendedor||'otro vendedor'} (coincide ${dueno.por}).\n\nLa regla es: libre para el primero SÓLO si el comprador es nuevo. Si crees que debe ser tuya, pídeselo a Dirección.`);
+      return;
+    }
+    if(!confirm(`${dueno.quien} ya es ${dueno.tipo} de ${dueno.vendedor||'otro vendedor'}.\n\nEstás tomándola como Dirección, por encima de la regla. ¿Continuar?`)) return;
+  }
   const {data,error}=await sb.from('shopify_pedidos').update({estado:'atendiendo',atiende_id:userProfile?.id||currentUser.id,atiende_nombre:userProfile?.nombre||'',atiende_at:new Date().toISOString()}).eq('id',id).is('atiende_id',null).select();
   if(error) return alert('No se pudo tomar el pedido: '+error.message);
   if(!(data||[]).length){alert('Otro vendedor ya tomó este pedido.');}
