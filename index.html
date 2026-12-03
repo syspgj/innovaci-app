@@ -11287,7 +11287,18 @@ function pipeLeerPartidas(){
     subtotal:parseFloat(r.querySelector('.ptMonto').value)||null,
   })).filter(x=>x.producto);
 }
+// Jp, 2026-12-03: "valoración y demostración no son un producto, son una
+// etapa de la negociación — ahí no les tendría que pedir producto".
+// Tiene razón: cuando vas a valorar o a demostrar todavía no sabes qué le vas
+// a vender, y obligar a elegir del catálogo hacía que capturaran cualquier
+// cosa con tal de guardar — ensuciando el pipeline con productos falsos.
+// En estas etapas el producto es opcional; en cuanto la negociación avanza a
+// propuesta o cotización, el catálogo vuelve a ser obligatorio.
+const ETAPAS_SIN_PRODUCTO=['Evaluando Requerimientos','Valoración con Soporte','Valoración con Dirección','Demostración'];
+const pipeEtapaSinProducto=(e)=>ETAPAS_SIN_PRODUCTO.includes(String(e||''));
+
 function pipeValidarCatalogo(prod,orig){
+  if(pipeEtapaSinProducto(prod.estatus)&&!prod.producto&&!(prod.partidas||[]).length) return '';
   const chk=(tipo,producto,esNuevo)=>{
     if(!TIPOS_SOLO_CATALOGO.includes(tipo)) return '';
     if(!producto) return `En "${tipo}" debes elegir el servicio de la lista.`;
@@ -11347,11 +11358,11 @@ async function pipeLeerCotizacion(input){
     est.innerHTML=(partes.length?'✅ Leí: '+partes.join(', ')+'. ':'No encontré datos claros. ')+(sinMatch.length?`<br><span style="color:#B45309;">⚠ Elige del catálogo el producto de: ${sinMatch.map(t=>solEsc(t)).join(' · ')}</span>`:'')+'<br>Revisa todo antes de guardar; la cotización se adjunta a la negociación al guardar.';
   }catch(e){est.style.color='#c0392b';est.textContent='Error al leer: '+(e?.message||e);}
 }
-const ESTATUS_PIPE=['Prospectando','Evaluando Requerimientos','Valoración con Soporte','Valoración con Dirección','Preparando Propuesta','Cotización enviada','Negociación o Revisión con Cliente','Pausada por Cliente','CAP','Cerrada-Ganada','Cerrada-Perdida'];
+const ESTATUS_PIPE=['Prospectando','Evaluando Requerimientos','Valoración con Soporte','Valoración con Dirección','Demostración','Preparando Propuesta','Cotización enviada','Negociación o Revisión con Cliente','Pausada por Cliente','CAP','Cerrada-Ganada','Cerrada-Perdida'];
 // Mismos nombres que la fase_venta real de Vtiger — así el traspaso a Fase 3
 // (escritura de vuelta al CRM) es literal, sin tabla de conversión.
 const ESTATUS_PIPE_COLOR={
-  'Prospectando':'#64748B','Evaluando Requerimientos':'#64748B','Valoración con Soporte':'#64748B','Valoración con Dirección':'#64748B',
+  'Prospectando':'#64748B','Evaluando Requerimientos':'#64748B','Valoración con Soporte':'#64748B','Valoración con Dirección':'#64748B','Demostración':'#1D5FA8',
   'Preparando Propuesta':'#F5A623','Cotización enviada':'#F5A623','Negociación o Revisión con Cliente':'#F5A623',
   'Pausada por Cliente':'#888','CAP':'#00A99D','Cerrada-Ganada':'#27AE60','Cerrada-Perdida':'#E84040',
 };
@@ -11368,7 +11379,7 @@ const PROB_OPTS=[10,25,50,70,90,100];
 // ganadas y perdidas distinguidas por color (al soltar ahí se pregunta cuál).
 const PIPE_TABLERO_COLS=[
   {k:'asignados',   t:'Asignados / Nuevos',       ic:'📥', c:'#64748B', def:'Prospectando',                       fases:['Prospectando']},
-  {k:'evaluacion',  t:'Evaluación / Valoración',  ic:'🔎', c:'#1D5FA8', def:'Evaluando Requerimientos',           fases:['Evaluando Requerimientos','Valoración con Soporte','Valoración con Dirección']},
+  {k:'evaluacion',  t:'Evaluación / Valoración',  ic:'🔎', c:'#1D5FA8', def:'Evaluando Requerimientos',           fases:['Evaluando Requerimientos','Valoración con Soporte','Valoración con Dirección','Demostración']},
   {k:'propuesta',   t:'Propuesta / Cotización',   ic:'📝', c:'#7C3AED', def:'Cotización enviada',                 fases:['Preparando Propuesta','Cotización enviada']},
   {k:'negociacion', t:'Negociación / Seguim.',    ic:'🤝', c:'#F5A623', def:'Negociación o Revisión con Cliente', fases:['Negociación o Revisión con Cliente','Pausada por Cliente','CAP']},
   {k:'cerrados',    t:'Cerrados',                 ic:'🏁', c:'#334155', def:null,                                 fases:['Cerrada-Ganada','Cerrada-Perdida']},
@@ -12396,7 +12407,7 @@ async function _guardarFilaPipeInterno(irASiguiente){
   };
   if(prospectoAppId) payload.prospecto_app_id=prospectoAppId;
   payload.partidas=pipeLeerPartidas();
-  { const errCat=pipeValidarCatalogo({tipo_servicio:payload.tipo_servicio,producto:payload.producto,partidas:payload.partidas},window._pipeEditOriginal&&id?window._pipeEditOriginal:null); if(errCat){alert(errCat);return;} }
+  { const errCat=pipeValidarCatalogo({tipo_servicio:payload.tipo_servicio,producto:payload.producto,partidas:payload.partidas,estatus:payload.estatus},window._pipeEditOriginal&&id?window._pipeEditOriginal:null); if(errCat){alert(errCat);return;} }
   // Motivo obligatorio (Cerrada-Perdida / Pausada / Valoración con Dirección)
   const orig0=window._pipeEditOriginal;
   let motivoInfo=null;
@@ -24390,7 +24401,7 @@ async function renderProspectosVendedor(){
   mc.innerHTML=`${llamadasBarraHtml()}${respondBarraProspectosHtml()}
   <div style="margin-bottom:16px;">
     <div style="font-size:18px;font-weight:600;color:var(--text);">Prospectos</div>
-    <div style="font-size:12px;color:var(--text3);">${total} en total · ${mios} tuyos · ${sinAsignar} sin asignar ${yaClientes?`· <span style="color:var(--gold);font-weight:600;">⚠ ${yaClientes} ya son cliente</span>`:''}</div>
+    <div style="font-size:12px;color:var(--text3);">${total} en total · ${mios} tuyos · ${sinAsignar} sin asignar ${yaClientes?`· <span style="color:var(--gold);font-weight:600;">⚠ ${yaClientes} ya son cliente</span>`:''} <span id="prospVContador" style="color:var(--teal);font-weight:700;"></span></div>
   </div>
   <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
     <select id="filtroAsignacionV" onchange="filtrarProspectosVendedor()" style="padding:7px 12px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;font-family:'Inter',sans-serif;font-weight:600;">
@@ -24398,6 +24409,12 @@ async function renderProspectosVendedor(){
       <option value="mios">Mía</option>
       <option value="sin">Sin asignar</option>
       <option value="otros">De otro vendedor</option>
+    </select>
+    <select id="filtroOrigenV" onchange="filtrarProspectosVendedor()" title="De dónde viene el prospecto. Los de WhatsApp entran solos por Respond; los del CRM son los que vienes trabajando." style="padding:7px 12px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;font-family:'Inter',sans-serif;font-weight:600;">
+      <option value="">Todos los orígenes</option>
+      <option value="crm">Sólo los del CRM</option>
+      <option value="respond">Sólo los de WhatsApp (Respond)</option>
+      <option value="otros">Ni CRM ni WhatsApp</option>
     </select>
     <select id="filtroEventoV" onchange="filtrarProspectosVendedor()" style="padding:7px 12px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;font-family:'Inter',sans-serif;">
       <option value="">Todos los eventos</option>
@@ -24481,24 +24498,44 @@ function filaProspectoVendedor(p){
   </tr>`;
 }
 
+// Jp, 2026-12-03, pedido de Dulce y Manuel: la lista mezcla los prospectos
+// que vienen del CRM —los que ellos trabajan y donde tienen negociaciones
+// abiertas— con los que entran solos por WhatsApp/Respond, que son muchos más
+// (2,407 contra 2,084). Encontrar a los suyos entre todos les quitaba tiempo.
+// El origen se reconoce por el vínculo real, no por el texto de 'origen':
+// prospecto_crm_id para el CRM, respond_contacto_id para WhatsApp. Un
+// prospecto puede traer los dos (485 casos) y entonces cuenta como de ambos.
+function prospOrigenDe(p){
+  const crm=!!(p.prospecto_crm_id||p.vtiger_url);
+  const resp=!!(p.respond_contacto_id||String(p.origen||'').toLowerCase()==='respond');
+  return {crm,resp};
+}
 function filtrarProspectosVendedor(){
   const filtro=document.getElementById('filtroEstatusV')?.value||'';
   const filtroEv=document.getElementById('filtroEventoV')?.value||'';
+  const filtroOri=document.getElementById('filtroOrigenV')?.value||'';
   const filtroAsig=document.getElementById('filtroAsignacionV')?.value||'todos';
   const buscar=document.getElementById('buscarProsV')?.value.toLowerCase()||'';
   const ps=window._prospectos||[];
   const filtrados=ps.filter(p=>{
     const matchEstatus=!filtro||p.estatus===filtro;
     const matchEvento=!filtroEv||p.evento===filtroEv;
+    const o=prospOrigenDe(p);
+    const matchOrigen=!filtroOri
+      ||(filtroOri==='crm'&&o.crm)
+      ||(filtroOri==='respond'&&o.resp)
+      ||(filtroOri==='otros'&&!o.crm&&!o.resp);
     const matchAsig=filtroAsig==='todos'
       ||(filtroAsig==='mios'&&p.vendedor_asignado===currentUser.id)
       ||(filtroAsig==='sin'&&!p.vendedor_asignado)
       ||(filtroAsig==='otros'&&p.vendedor_asignado&&p.vendedor_asignado!==currentUser.id);
     const matchBuscar=!buscar||(p.nombre||'').toLowerCase().includes(buscar)||(p.telefono||'').includes(buscar)||(p.email||'').toLowerCase().includes(buscar);
-    return matchEstatus&&matchEvento&&matchAsig&&matchBuscar;
+    return matchEstatus&&matchEvento&&matchOrigen&&matchAsig&&matchBuscar;
   });
   const tbody=document.getElementById('bodyProspectosV');
   if(tbody) tbody.innerHTML=filtrados.map(p=>filaProspectoVendedor(p)).join('');
+  const cont=document.getElementById('prospVContador');
+  if(cont) cont.textContent=filtrados.length===ps.length?'':`Mostrando ${filtrados.length} de ${ps.length}`;
 }
 
 // ════════════════════════════════════════════════════════════════════════════
