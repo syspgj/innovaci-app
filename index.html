@@ -39213,25 +39213,46 @@ async function shpCrearServicio(clave){
   const lin=_shpRows.flatMap(p=>p.lineas||[]).find(l=>shpClave(l)===clave);
   const titulo=lin?.titulo||m.titulo||clave;
   const precio=lin?.precio||m.precio||null;
+  // Jp, 2026-12-04: la variante es lo que distingue Esencial de Plus. Sin
+  // ella, las dos variantes del mismo producto proponen el MISMO nombre, el
+  // chequeo de duplicados bloquea la segunda, y si se fuerza quedan dos
+  // renglones idénticos en el catálogo que el vendedor no puede diferenciar.
+  // Pasó con el Taller de Aguinaldo 24/7: se creó el Esencial sin nivel y el
+  // Plus ya no se pudo. La convención del catálogo es "Nombre — Variante",
+  // igual que la usó el alta masiva del 30 de noviembre.
+  const variante=String(lin?.variante||m.variante||'').trim();
+  const varLimpia=(variante&&!/^default title$/i.test(variante))?variante.replace(/[👉⭐]/g,'').replace(/\s+/g,' ').trim():'';
+  const conNivel=(base)=>varLimpia?`${base} — ${varLimpia}`:base;
   let familia,rubro,pref,sugerido=titulo;
-  if(modo==='membresia'){familia='Círculo Innovaci';rubro='CIRCULO INNOVACI';pref='MEMB-';sugerido=titulo.replace(/\s*\|.*$/,'').replace(/·/g,'—').trim();}
-  else if(modo==='servicio'){familia='Servicios por evento';rubro='SERVICIO POR EVENTO';pref='EVT-SHOP-';}
+  if(modo==='membresia'){familia='Círculo Innovaci';rubro='CIRCULO INNOVACI';pref='MEMB-';sugerido=conNivel(titulo.replace(/\s*\|.*$/,'').replace(/·/g,'—').trim());}
+  else if(modo==='servicio'){familia='Servicios por evento';rubro='SERVICIO POR EVENTO';pref='EVT-SHOP-';sugerido=conNivel(titulo);}
   else{
     // Curso: la familia sale del tipo de curso de la generación elegida (taller / desde cero / diplomado)
     const g=[...(_shpGenSel[clave]||[])].map(id=>_shpGens.find(x=>x.id===id)).find(Boolean);
     const tp=g?.curso?.tipo||'';
     familia=academiaTipoNorm(tp)==='diplomado'?'Diplomados':(academiaTipoNorm(tp)==='curso'?'Cursos':(academiaTipoNorm(tp)==='taller'?'Talleres':(/diplomado/i.test(titulo)?'Diplomados':(/taller/i.test(titulo)?'Talleres':'Cursos'))));
     rubro=null;pref='CUR-SHOP-';
-    if(g?.curso?.nombre) sugerido=g.curso.nombre;
+    sugerido=conNivel(g?.curso?.nombre||titulo);
   }
   const nombre=prompt(`Nombre en el catálogo (familia: ${familia}):`,sugerido);
   if(!nombre||!nombre.trim()) return;
   const dup=_shpCat.find(c=>solSimNombre(c.nombre,nombre)>=0.9);
   if(dup&&!confirm(`Ya existe "${dup.nombre}" en el catálogo. ¿Crear otro de todos modos?`)) return;
-  const codigo=pref+String(clave).toUpperCase().replace(/[^A-Z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,30);
+  // Cuando la variante SÍ tiene SKU, el código del catálogo es ese SKU tal
+  // cual — así es como quedaron los del alta masiva y así se reconocen entre
+  // Shopify, la app y SAE. El prefijo sólo se usa para las claves de respaldo
+  // (var-<id>), que no son un SKU de verdad.
+  const esSku=!/^var-\d+$/i.test(String(clave));
+  const codigo=esSku
+    ? String(clave).toUpperCase().slice(0,30)
+    : pref+String(clave).toUpperCase().replace(/[^A-Z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,30);
   const fila={codigo,nombre:nombre.trim(),familia,tipo:'servicio',activo:true,revisado:false};
   if(rubro) fila.rubro_ingreso=rubro;
-  if(modo==='servicio'&&precio) fila.precio_lista=precio;
+  // El precio de Shopify es con IVA y antes sólo se copiaba en modo
+  // 'servicio': los cursos se creaban sin precio y había que capturarlo a
+  // mano, con el riesgo de que no coincidiera con la tienda — que es
+  // justamente contra lo que valida Facturación.
+  if(precio){ fila.precio_con_iva=precio; if(modo==='servicio') fila.precio_lista=precio; }
   const {data,error}=await sb.from('catalogo_items').insert(fila).select('id,nombre,familia').single();
   if(error) return alert('No se pudo crear en el catálogo: '+error.message);
   _shpCat.push(data);_shpCat.sort((a,b)=>a.nombre.localeCompare(b.nombre));
