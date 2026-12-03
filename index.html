@@ -4311,19 +4311,24 @@ async function acadBenefNoiBuscarVentas(){
   if(!caja) return;
   if(q.length<3){ caja.innerHTML='<span style="font-size:11.5px;color:var(--red);">Escribe al menos 3 letras del nombre del cliente.</span>'; return; }
   caja.innerHTML='<span style="font-size:11.5px;color:var(--text3);">Buscando ventas facturadas…</span>';
+  // Jp, 2026-12-02: las canceladas NO sirven de respaldo. El caso de
+  // CORPORATIVO FLORES dejó dos solicitudes de prueba canceladas junto a la
+  // buena; si aparecieran aquí, alguien podría respaldar un acceso con una
+  // venta que no existe. Se excluyen de raíz.
   const {data,error}=await sb.from('solicitudes_factura')
-    .select('id,cliente_nombre,concepto,created_at,estatus,licencia_estado')
+    .select('id,cliente_nombre,concepto,created_at,estado,licencia_estado')
     .ilike('cliente_nombre','%'+q+'%')
-    .or('concepto.ilike.%asistente%,concepto.ilike.%ASISTENTE%')
+    .ilike('concepto','%asistente%')
+    .neq('estado','cancelada')
     .order('created_at',{ascending:false}).limit(12);
   if(error){ caja.innerHTML='<span style="font-size:11.5px;color:var(--red);">'+solEsc(error.message)+'</span>'; return; }
-  if(!data||!data.length){ caja.innerHTML='<span style="font-size:11.5px;color:var(--text3);">No hay ventas de NOI Asistente a nombre de ese cliente. Revisa cómo está escrito el nombre en la factura.</span>'; return; }
+  if(!data||!data.length){ caja.innerHTML='<span style="font-size:11.5px;color:var(--text3);">No hay ventas vigentes de NOI Asistente a nombre de ese cliente. Revisa cómo está escrito el nombre en la factura — y ten en cuenta que las solicitudes canceladas no aparecen aquí a propósito.</span>'; return; }
   caja.innerHTML=data.map(r=>{
     const et=(r.licencia_estado==='asignadas')?'<span style="color:#1e8449;font-weight:700;">clave ya asignada</span>':'<span style="color:#D98E04;font-weight:700;">sin clave todavía</span>';
     return `<div style="border:1px solid var(--border);border-radius:7px;padding:8px 10px;margin-bottom:6px;background:#fff;">
       <div style="font-size:12px;font-weight:700;color:var(--navy);">${solEsc(r.cliente_nombre||'—')}</div>
       <div style="font-size:11px;color:var(--text2);margin:2px 0;">${solEsc((r.concepto||'').slice(0,120))}</div>
-      <div style="font-size:10.5px;color:var(--text3);">${fmtFecha((r.created_at||'').slice(0,10))} · ${solEsc(r.estatus||'')} · ${et}</div>
+      <div style="font-size:10.5px;color:var(--text3);">${fmtFecha((r.created_at||'').slice(0,10))} · ${solEsc(r.estado||'')} · ${et}</div>
       <button type="button" onclick="acadBenefNoiElegirRespaldo('${r.id}','${solEsc((r.cliente_nombre||'').replace(/'/g,"\\'"))}','${solEsc(((r.concepto||'').slice(0,70)).replace(/'/g,"\\'"))}')" style="margin-top:5px;background:var(--teal);color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">Usar esta venta como respaldo</button>
     </div>`;
   }).join('');
@@ -38498,6 +38503,12 @@ function shpPintar(){
   const me=userProfile?.id||currentUser?.id;
   const cuenta=f=>_shpRows.filter(f).length;
   const F={
+    // Jp, 2026-12-03 (Fase 2): el alumno ya entró a su curso solo, pero la
+    // venta todavía no tiene factura ni vendedor. Si nadie la "adopta" se
+    // vuelve una venta huérfana: sin factura y sin comisión. Por eso va
+    // primero en la barra y por eso el contador importa.
+    adoptar:{l:'🎁 Acceso dado · por facturar',f:p=>p.acceso_auto_at&&p.estado==='nuevo'},
+    revisar:{l:'⏸ Necesitan revisión',f:p=>!!p.revision_motivo&&!p.acceso_auto_at&&p.estado==='nuevo'},
     nuevos:{l:'🆕 Nuevos',f:p=>p.estado==='nuevo'},
     mios:{l:'🙋 Los que atiendo',f:p=>p.estado==='atendiendo'&&p.atiende_id===me},
     atencion:{l:'👥 En atención (todos)',f:p=>p.estado==='atendiendo'},
@@ -38506,7 +38517,12 @@ function shpPintar(){
     academia:{l:'🎓 Ya en Academia',f:p=>shpEtapa(p)==='en_academia'},
     descartados:{l:'🗑 Descartados',f:p=>p.estado==='descartado'},
   };
+  if(!window._shpArranque){
+    window._shpArranque=true;
+    if(_shpRows.some(p=>p.acceso_auto_at&&p.estado==='nuevo')) _shpFiltro='adoptar';
+  }
   document.getElementById('shpBar').innerHTML=Object.entries(F).map(([k,v])=>`<button onclick="_shpFiltro='${k}';shpPintar()" style="border:1px solid ${_shpFiltro===k?'var(--teal)':'var(--border)'};background:${_shpFiltro===k?'var(--teal)':'#fff'};color:${_shpFiltro===k?'#fff':'var(--text2)'};border-radius:16px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer;">${v.l} (${cuenta(v.f)})</button>`).join('');
+
   const rows=_shpRows.filter((F[_shpFiltro]||F.nuevos).f);
   document.getElementById('shpLista').innerHTML=rows.length?rows.map(shpTarjeta).join(''):'<div style="font-size:12px;color:var(--text3);padding:10px 0;">No hay pedidos en esta vista.</div>';
 }
@@ -38585,6 +38601,24 @@ function shpClienteHtml(p){
   const txt=m.nivel==='fuerte'?`Ya es cliente (coincide ${m.por})`:'Posible cliente existente (solo coincide el nombre; verifica)';
   return `<div style="font-size:11px;margin-top:4px;color:${m.nivel==='fuerte'?'#2E7D32':'#B45309'};">${ico} <b>${txt}</b>: ${solEsc(c.razon_social)} · #${solEsc(c.num_cliente||'')}${c.rfc?' · '+solEsc(c.rfc):''}${otro}${m.n>1?` · <span title="Hay ${m.n} cuentas con ese dato">⚠️ ${m.n} cuentas</span>`:''}</div>`;
 }
+// Jp, 2026-12-03: cuando el acceso ya se dio solo, el vendedor tiene que ver
+// DOS cosas de un vistazo: que el alumno ya entró (para no volver a dárselo) y
+// que los datos son los de quien pagó, no necesariamente los del alumno. Ese
+// segundo punto es el que evita que la constancia salga a nombre equivocado.
+function shpAvisoAutoHtml(p){
+  if(p.revision_motivo&&!p.acceso_auto_at){
+    return `<div style="background:#FDF6E8;border:1px solid #EBD9AE;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:11.5px;color:#7a5c00;">
+      ⏸ <b>No se dio acceso automático.</b> ${solEsc(p.revision_motivo)}</div>`;
+  }
+  if(!p.acceso_auto_at) return '';
+  const r=p.acceso_auto_resultado||{};
+  const mal=p.acceso_auto_error||(r.nodo_ok===false);
+  return `<div style="background:${mal?'#FDF0EE':'#EAF7F5'};border:1px solid ${mal?'#F2CFC9':'#B9E3DD'};border-radius:8px;padding:8px 10px;margin:6px 0;font-size:11.5px;color:${mal?'#8a2b20':'#17635c'};">
+    ${mal?'⚠️':'🎁'} <b>El acceso ya se dio automáticamente</b> · ${r.inscripciones||0} curso(s) · ${new Date(p.acceso_auto_at).toLocaleString('es-MX')}
+    ${mal?`<br>⚠️ Quedó algo pendiente: ${solEsc(p.acceso_auto_error||'Nodo no confirmó la inscripción')}. Revísalo en Academia antes de facturar.`:''}
+    <br><b>Falta la factura.</b> Los datos del alumno son los de quien pagó: confírmalos con el cliente antes de facturar.
+  </div>`;
+}
 function shpTarjeta(p){
   const pg=shpPagoInfo(p);const est=SHP_ESTADO[shpEtapa(p)]||['',''];
   const me=userProfile?.id||currentUser?.id;
@@ -38611,6 +38645,7 @@ function shpTarjeta(p){
       <div style="font-size:13px;font-weight:700;">${fmt(p.total)}</div></div>
     <div style="font-size:11px;color:var(--text3);margin:2px 0 6px;">${shpFechaMx(p.creado_shopify)} · ${solEsc(p.email||'sin correo')} · ${solEsc(p.telefono||'sin teléfono')}</div>
     ${lineas}
+    ${shpAvisoAutoHtml(p)}
     <div style="font-size:12px;font-weight:600;color:${pg.c};margin-top:6px;">${pg.t}</div>
     ${shpClienteHtml(p)}
     ${p.pipeline_vendedor_id?`<div style="font-size:11px;margin-top:3px;color:#1B4D6E;">📊 <b>En Negocios</b> (negociación y oportunidad del CRM creadas) · <a href="#" onclick="event.preventDefault();shpAbrirEnProyeccion('${p.pipeline_vendedor_id}')" style="color:#1D5FA8;font-weight:700;">Ver en Negocios →</a></div>`:(p.estado==='atendiendo'?'<div style="font-size:11px;margin-top:3px;color:#B45309;">⚠️ Antes de facturar debe pasar por Negocios (cuenta + oportunidad en el CRM).</div>':'')}

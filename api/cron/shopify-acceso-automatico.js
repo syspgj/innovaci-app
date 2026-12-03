@@ -1,0 +1,246 @@
+// api/cron/shopify-acceso-automatico.js
+//
+// Jp, 2026-12-03 — Fase 2: el pedido pagado en la tienda se convierte solo en
+// acceso, sin esperar a que alguien lo atienda.
+//
+// El motivo: entran compras de noche y en fin de semana, el cliente ya pagó y
+// pregunta por su curso, y nosotros no abrimos hasta el lunes.
+//
+// ---------------------------------------------------------------------------
+// POR QUÉ ES UN CRON Y NO EL WEBHOOK
+// Shopify manda tres eventos por pedido (creación, pago, actualización) y
+// reintenta si tardamos. Hacer toda la cadena dentro del webhook es la receta
+// para duplicar alumnos y para que un timeout deje todo a medias. El webhook
+// sigue haciendo lo único que debe: guardar el pedido rápido. Esto lo levanta
+// después, puede reintentar sin miedo y deja rastro de cada decisión.
+// ---------------------------------------------------------------------------
+//
+// QUÉ PASA Y QUÉ NO (acordado con Jp, 2026-12-02):
+//   Pasa     → pedido con estado_pago 'paid', sin cancelar. No importa la
+//              pasarela: si la tienda lo marcó pagado, está pagado, venga de
+//              Shopify Payments, Mercado Pago o PayPal.
+//   Se queda → depósito bancario (ahí el pago lo valida Ventas con comprobante),
+//              cualquier línea con cantidad mayor a 1 (casi siempre el cliente
+//              quería dos cursos DISTINTOS y le picó mal — caso real del 20 de
+//              noviembre), y toda línea cuyo SKU no esté ligado a una generación.
+//   En todos esos casos se escribe revision_motivo y NADIE pierde la venta:
+//   el pedido se queda en la pantalla de Ventas como siempre.
+//
+// DESPUÉS DEL ACCESO el pedido NO se da por cerrado: queda marcado con
+// acceso_auto_at para que Ventas lo "adopte" y haga la factura. Sin ese paso
+// serían ventas huérfanas, sin factura y sin comisión.
+//
+// Idempotencia: índice único (shopify_pedido_id, shopify_linea, generacion_id).
+// Dos corridas simultáneas no duplican: la segunda choca con el índice y sigue.
+//
+// Entrada de vercel.json:
+//   { "path": "/api/cron/shopify-acceso-automatico", "schedule": "*/10 * * * *" }
+// Env: CRON_SECRET (o SYNC_SECRET), SUPABASE_SERVICE_ROLE_KEY,
+//      TELEGRAM_BOT_TOKEN, TELEGRAM_CAPACITACION_CHAT_ID. Opcional APP_BASE_URL.
+// Prueba a mano: GET /api/cron/shopify-acceso-automatico?dryRun=1&secret=...
+//   En simulacro no crea nada ni manda correos: dice qué haría.
+
+export const config = { maxDuration: 60 };
+
+const SURL = process.env.SUPABASE_URL || 'https://ydwouspzneacxfixlmmv.supabase.co';
+const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const BOT = process.env.TELEGRAM_BOT_TOKEN;
+const CHAT = process.env.TELEGRAM_CAPACITACION_CHAT_ID;
+const DOMINIO = 'https://os.innovaci.com.mx';
+const LIMITE = 25;                       // pedidos por corrida
+const DESDE = process.env.SHOPIFY_AUTO_DESDE || '2026-12-03';  // no toca el historial
+
+const baseUrl = () => String(process.env.APP_BASE_URL || DOMINIO).replace(/\/+$/, '');
+const esc = (x) => String(x == null ? '' : x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const H = () => ({ apikey: SKEY, Authorization: `Bearer ${SKEY}`, 'Content-Type': 'application/json' });
+
+async function sbGet(path) {
+  const r = await fetch(`${SURL}/rest/v1/${path}`, { headers: H() });
+  if (!r.ok) throw new Error(`Supabase GET ${path} -> ${r.status}: ${(await r.text()).slice(0, 300)}`);
+  return r.json();
+}
+async function sbPatch(path, body) {
+  await fetch(`${SURL}/rest/v1/${path}`, { method: 'PATCH', headers: { ...H(), Prefer: 'return=minimal' }, body: JSON.stringify(body) }).catch(() => {});
+}
+async function sbRpc(fn, args) {
+  const r = await fetch(`${SURL}/rest/v1/rpc/${fn}`, { method: 'POST', headers: H(), body: JSON.stringify(args) });
+  if (!r.ok) throw new Error(`RPC ${fn} -> ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+async function telegram(texto) {
+  if (!BOT || !CHAT) return false;
+  const r = await fetch(`https://api.telegram.org/bot${BOT}/sendMessage`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: CHAT, text: texto, parse_mode: 'HTML', disable_web_page_preview: true }),
+  }).catch(() => null);
+  return !!(r && r.ok);
+}
+async function llamarInterno(ruta, body, secreto) {
+  const r = await fetch(`${baseUrl()}${ruta}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secreto}` },
+    body: JSON.stringify(body),
+  }).catch(() => null);
+  if (!r) return { ok: false, error: 'sin respuesta' };
+  const j = await r.json().catch(() => ({}));
+  if (j && j.ok === undefined) j.ok = r.ok;
+  return j;
+}
+
+// Un pedido con depósito bancario no está cobrado aunque Shopify lo marque:
+// el cliente elige "depósito" y Shopify lo da por pagado al confirmarlo a mano.
+const esDeposito = (pasarela) => /bank\s*deposit|dep[oó]sito|transfer/i.test(String(pasarela || ''));
+
+// Por qué un pedido NO procede solo. null = procede.
+function motivoRevision(p) {
+  if (esDeposito(p.pasarela)) return 'Pago por depósito bancario: lo valida Ventas con comprobante.';
+  const lineas = Array.isArray(p.lineas) ? p.lineas : [];
+  if (!lineas.length) return 'El pedido llegó sin líneas.';
+  const multi = lineas.find((l) => Number(l.cantidad || 1) > 1);
+  if (multi) return `La línea "${String(multi.titulo || '').slice(0, 60)}" trae cantidad ${multi.cantidad}. Casi siempre el cliente quería cursos distintos y seleccionó mal: confírmenlo antes de dar acceso.`;
+  return null;
+}
+
+export default async function handler(req, res) {
+  try {
+    const secreto = process.env.CRON_SECRET || process.env.SYNC_SECRET;
+    const secretos = [process.env.CRON_SECRET, process.env.SYNC_SECRET].filter(Boolean);
+    if (secretos.length) {
+      const auth = req.headers['authorization'] || '';
+      const dado = String(req.query?.secret || '');
+      const cand = [dado, dado.replace(/ /g, '+'), auth.startsWith('Bearer ') ? auth.slice(7) : ''];
+      if (!cand.some((c) => c && secretos.includes(c))) return res.status(401).json({ ok: false, error: 'No autorizado' });
+    }
+    if (!SKEY) return res.status(200).json({ ok: false, error: 'Falta SUPABASE_SERVICE_ROLE_KEY' });
+    const dryRun = req.query?.dryRun === '1';
+
+    // 1) Pedidos pagados, sin cancelar, que todavía no se procesan.
+    const pedidos = await sbGet(
+      'shopify_pedidos?estado_pago=eq.paid&cancelado=is.false&acceso_auto_at=is.null'
+      + `&creado_shopify=gte.${DESDE}`
+      + '&select=id,numero,cliente_nombre,email,telefono,pasarela,lineas,estado,creado_shopify,revision_motivo'
+      + `&order=creado_shopify.asc&limit=${LIMITE}`);
+
+    if (!pedidos.length) return res.status(200).json({ ok: true, dryRun, revisados: 0, mensaje: 'No hay pedidos pagados por procesar.' });
+
+    const mapa = {};
+    (await sbGet('shopify_producto_map?select=clave,generacion_ids,nivel,concepto')).forEach((m) => { mapa[m.clave] = m; });
+
+    const hechos = [], aRevisar = [], errores = [];
+
+    for (const p of pedidos) {
+      const motivo = motivoRevision(p);
+      if (motivo) {
+        aRevisar.push({ pedido: p.numero, motivo });
+        if (!dryRun && p.revision_motivo !== motivo) await sbPatch(`shopify_pedidos?id=eq.${p.id}`, { revision_motivo: motivo });
+        continue;
+      }
+
+      // 2) Resolver cada línea contra el catálogo. Si UNA no se puede, el
+      //    pedido entero se queda: medio acceso es peor que ninguno.
+      const lineas = Array.isArray(p.lineas) ? p.lineas : [];
+      const plan = [];
+      let bloqueo = null;
+      lineas.forEach((l, idx) => {
+        const clave = l.sku || ('var-' + (l.variante_id || ''));
+        const m = mapa[clave];
+        if (!m) { bloqueo = bloqueo || `El producto "${String(l.titulo || '').slice(0, 60)}" (${clave}) no está en el catálogo de la app.`; return; }
+        const gens = (m.generacion_ids || []).filter(Boolean);
+        if (!gens.length) { bloqueo = bloqueo || `"${String(l.titulo || '').slice(0, 60)}" (${clave}) no tiene generación ligada.`; return; }
+        gens.forEach((gid) => plan.push({ idx, generacion_id: gid, nivel: m.nivel || 'esencial', clave, titulo: l.titulo }));
+      });
+      if (bloqueo) {
+        aRevisar.push({ pedido: p.numero, motivo: bloqueo });
+        if (!dryRun && p.revision_motivo !== bloqueo) await sbPatch(`shopify_pedidos?id=eq.${p.id}`, { revision_motivo: bloqueo });
+        continue;
+      }
+      if (!plan.length) continue;
+
+      if (dryRun) { hechos.push({ pedido: p.numero, cliente: p.cliente_nombre, inscripciones: plan.length, simulado: true }); continue; }
+
+      // 3) Participante. OJO: el nombre de Shopify es el de QUIEN PAGÓ, no
+      //    necesariamente el del alumno. Se da el acceso igual —el cliente ya
+      //    pagó y quiere entrar— y se deja escrito en las observaciones para
+      //    que Ventas lo confirme al adoptar la compra.
+      let pid;
+      try {
+        pid = await sbRpc('academia_find_or_create_participante', {
+          p_nombre: (p.cliente_nombre || p.email || 'Sin nombre').trim(),
+          p_mail: p.email || null, p_telefono: p.telefono || null, p_cliente_id: null,
+        });
+      } catch (e) { errores.push({ pedido: p.numero, error: 'participante: ' + e.message }); continue; }
+      if (!pid) { errores.push({ pedido: p.numero, error: 'no se pudo resolver el participante' }); continue; }
+
+      const nuevas = [], yaEstaban = [];
+      let fallo = null;
+      for (const it of plan) {
+        try {
+          const gen = (await sbGet(`academia_generaciones?id=eq.${it.generacion_id}&select=clave,curso:curso_id(nombre)`))[0];
+          if (!gen) { fallo = 'generación inexistente'; break; }
+          const folio = await sbRpc('academia_generar_folio', {
+            p_sistema: '', p_generacion: gen.clave, p_acceso: it.nivel === 'plus' ? 'P' : (it.nivel === 'premium' ? 'R' : 'E'),
+          });
+          const fila = {
+            participante_id: pid, generacion_id: it.generacion_id, nivel_acceso: it.nivel, tipo: 'entero',
+            folio, origen: 'shopify_auto', shopify_pedido_id: p.id, shopify_linea: it.idx,
+            observaciones: `Compra en la tienda ${p.numero} (${p.pasarela || 'pagado'}) · acceso dado automáticamente · `
+              + `los datos son los de quien pagó: Ventas debe confirmar que el alumno sea esta misma persona`,
+          };
+          const r = await fetch(`${SURL}/rest/v1/academia_inscripciones`, {
+            method: 'POST', headers: { ...H(), Prefer: 'return=representation' }, body: JSON.stringify(fila),
+          });
+          if (r.status === 409) { yaEstaban.push(it.generacion_id); continue; }  // el índice único hizo su trabajo
+          if (!r.ok) { fallo = `${gen.clave}: ${(await r.text()).slice(0, 160)}`; break; }
+          const creada = (await r.json())[0];
+          if (creada) nuevas.push(creada.id);
+        } catch (e) { fallo = String(e.message || e); break; }
+      }
+
+      if (fallo && !nuevas.length) { errores.push({ pedido: p.numero, error: fallo }); continue; }
+
+      // 4) Nodo, y sólo si eso sale bien, los correos. Avisarle a alguien que
+      //    ya tiene un curso al que no puede entrar es peor que no avisarle.
+      let nodo = { ok: true, inscritos: 0 };
+      if (nuevas.length) nodo = await llamarInterno('/api/odoo-inscribir', { inscripcion_ids: nuevas }, secreto);
+      const correos = [];
+      if (nodo && nodo.ok) {
+        for (const insId of nuevas) {
+          const acc = await llamarInterno('/api/odoo-acceso-alumno', { inscripcion_id: insId }, secreto);
+          const bien = await llamarInterno('/api/academia-bienvenida-enviar', { inscripcion_id: insId, caso: acc.caso || null }, secreto);
+          correos.push({ inscripcion: insId, acceso: !!acc.ok, bienvenida: !!bien.ok });
+        }
+      }
+
+      await sbPatch(`shopify_pedidos?id=eq.${p.id}`, {
+        acceso_auto_at: new Date().toISOString(),
+        acceso_auto_resultado: { inscripciones: nuevas.length, ya_estaban: yaEstaban.length, nodo_ok: !!(nodo && nodo.ok), correos, fallo: fallo || null },
+        acceso_auto_error: (nodo && nodo.ok) ? (fallo || null) : ('Nodo: ' + ((nodo && nodo.error) || 'falló')),
+        revision_motivo: null,
+      });
+
+      hechos.push({ pedido: p.numero, cliente: p.cliente_nombre, inscripciones: nuevas.length, nodo: !!(nodo && nodo.ok) });
+    }
+
+    // 5) Aviso. El silencio significa que todo salió bien.
+    if (!dryRun && (hechos.length || aRevisar.length || errores.length)) {
+      const L = [];
+      if (hechos.length) {
+        L.push(`🛍 <b>Accesos dados desde la tienda (${hechos.length})</b>`);
+        hechos.slice(0, 10).forEach((h) => L.push(`• ${esc(h.pedido)} — ${esc(h.cliente || '')} · ${h.inscripciones} curso(s)${h.nodo ? '' : ' · ⚠️ falló Nodo'}`));
+        L.push('\nQuedan en Pedidos de Shopify para que Ventas haga la factura.');
+      }
+      if (aRevisar.length) {
+        L.push(`\n⏸ <b>Pedidos que NO se procesaron solos (${aRevisar.length})</b>`);
+        aRevisar.slice(0, 8).forEach((x) => L.push(`• ${esc(x.pedido)} — ${esc(x.motivo)}`));
+      }
+      if (errores.length) {
+        L.push(`\n🔴 <b>Fallaron (${errores.length})</b>`);
+        errores.slice(0, 8).forEach((x) => L.push(`• ${esc(x.pedido)} — ${esc(x.error)}`));
+      }
+      await telegram(L.join('\n'));
+    }
+
+    return res.status(200).json({ ok: true, dryRun, desde: DESDE, revisados: pedidos.length, hechos, a_revisar: aRevisar, errores });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: String((e && e.message) || e) });
+  }
+}
