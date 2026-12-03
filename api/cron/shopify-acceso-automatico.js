@@ -38,6 +38,8 @@
 // Env: CRON_SECRET (o SYNC_SECRET), SUPABASE_SERVICE_ROLE_KEY,
 //      TELEGRAM_BOT_TOKEN, TELEGRAM_CAPACITACION_CHAT_ID. Opcional APP_BASE_URL.
 // Prueba a mano: GET /api/cron/shopify-acceso-automatico?dryRun=1&secret=...
+//   Añade &desde=2026-11-01 para probar las reglas contra pedidos ya existentes.
+//   El parámetro 'desde' SÓLO funciona en simulacro.
 //   En simulacro no crea nada ni manda correos: dice qué haría.
 
 export const config = { maxDuration: 60 };
@@ -113,14 +115,19 @@ export default async function handler(req, res) {
     if (!SKEY) return res.status(200).json({ ok: false, error: 'Falta SUPABASE_SERVICE_ROLE_KEY' });
     const dryRun = req.query?.dryRun === '1';
 
+    // Sólo en simulacro se puede mirar hacia atrás del corte, para probar las
+    // reglas contra pedidos reales sin tocar nada. En una corrida de verdad el
+    // corte manda siempre: el historial no se procesa jamás por accidente.
+    const desde = (dryRun && /^\d{4}-\d{2}-\d{2}$/.test(String(req.query?.desde || ''))) ? String(req.query.desde) : DESDE;
+
     // 1) Pedidos pagados, sin cancelar, que todavía no se procesan.
     const pedidos = await sbGet(
       'shopify_pedidos?estado_pago=eq.paid&cancelado=is.false&acceso_auto_at=is.null'
-      + `&creado_shopify=gte.${DESDE}`
+      + `&creado_shopify=gte.${desde}`
       + '&select=id,numero,cliente_nombre,email,telefono,pasarela,lineas,estado,creado_shopify,revision_motivo'
       + `&order=creado_shopify.asc&limit=${LIMITE}`);
 
-    if (!pedidos.length) return res.status(200).json({ ok: true, dryRun, revisados: 0, mensaje: 'No hay pedidos pagados por procesar.' });
+    if (!pedidos.length) return res.status(200).json({ ok: true, dryRun, desde, revisados: 0, mensaje: 'No hay pedidos pagados por procesar desde ' + desde + '.' });
 
     const mapa = {};
     (await sbGet('shopify_producto_map?select=clave,generacion_ids,nivel,concepto')).forEach((m) => { mapa[m.clave] = m; });
@@ -239,7 +246,7 @@ export default async function handler(req, res) {
       await telegram(L.join('\n'));
     }
 
-    return res.status(200).json({ ok: true, dryRun, desde: DESDE, revisados: pedidos.length, hechos, a_revisar: aRevisar, errores });
+    return res.status(200).json({ ok: true, dryRun, desde, revisados: pedidos.length, procederian: hechos.length, hechos, a_revisar: aRevisar, errores });
   } catch (e) {
     return res.status(500).json({ ok: false, error: String((e && e.message) || e) });
   }
