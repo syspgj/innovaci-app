@@ -43012,22 +43012,63 @@ async function licPedirMarcaCopiar(id){
 }
 
 // Lee el correo de Aspel (texto pegado) → [{prod,min,max,vig,ov,fecha,clave}]
+// Lee el correo de claves de Aspel. Jp, 2026-12-04: Aspel CAMBIÓ el formato y
+// el lector dejó de encontrar nada ("No encuentro claves en el texto").
+//
+//   Formato viejo:  SIIGO ASPEL NOI ASISTENTE 6 A 25 ANUAL ... CLAVE: P8933…
+//                   → los datos van ANTES y la clave va pegada a "CLAVE:".
+//   Formato nuevo:  CLAVE:  NOI ASISTENTE 1-25 ANUAL
+//                   FECHA MAXIMA DE ACTIVACIÓN  02/12/2028
+//                   CANTIDAD 4   P8933…  P8934…  P8931…  P8937…
+//                   → los datos van DESPUÉS de "CLAVE:" y vienen VARIAS
+//                     claves en lista para el mismo producto.
+//
+// Se soportan los dos: en cada "CLAVE:" se mira si lo que sigue es una clave
+// (viejo) o el nombre del producto (nuevo). Así los correos anteriores se
+// siguen leyendo igual y no hay que acordarse de cuál es cuál.
+const LIC_CLAVE_RE=/\b([A-Z]{0,2}\d{12,})\b/g;
+function licMetaDeSegmento(seg){
+  const limpio=String(seg).replace(/^\s*CLAVE\s*:?\s*/i,' ');
+  const rg=limpio.match(/(\d{1,4})\s*[-–]\s*(\d{1,4})/)||limpio.match(/(\d{1,4})\s+al?\s+(\d{1,4})/i);
+  const vig=(limpio.match(/\b(ANUAL|MENSUAL|BIANUAL|TRIANUAL)\b/i)||[])[1]||'';
+  const ov=(limpio.match(/OV\.?\s*(\d+)/i)||[])[1]||'';
+  const f=limpio.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  let prod='';
+  if(rg){
+    const words=limpio.slice(0,rg.index).trim().split(/\s+/); const pw=[];
+    for(let i=words.length-1;i>=0&&/^[A-ZÁÉÍÓÚÑ]{2,}$/.test(words[i]);i--) pw.unshift(words[i]);
+    prod=licNormProd(pw.join(' '));
+  }
+  return {prod,min:rg?+rg[1]:null,max:rg?+rg[2]:null,vig:vig.toUpperCase(),ov,
+    fecha:f?`${f[3]}-${String(f[2]).padStart(2,'0')}-${String(f[1]).padStart(2,'0')}`:null};
+}
 function licParsearCorreo(txt){
   const t=String(txt||'').replace(/\r/g,'').replace(/ /g,' ');
-  const out=[]; let ini=0; const re=/CLAVE\s*:?\s*([A-Z]?\d{10,})/gi; let m;
-  while((m=re.exec(t))){
-    const seg=t.slice(ini,m.index).replace(/\s+/g,' '); ini=re.lastIndex;
-    // Jp, 2026-11-20: el correo escribe el rango como "6 A 25" (o "1 AL 25"),
-    // no solo "6-25". Se acepta guion, "A" o "AL" como separador.
-    const rg=seg.match(/(\d{1,4})\s*[-–]\s*(\d{1,4})/)||seg.match(/(\d{1,4})\s+al?\s+(\d{1,4})/i); if(!rg) continue;
-    const words=seg.slice(0,rg.index).trim().split(/\s+/); const pw=[];
-    for(let i=words.length-1;i>=0&&/^[A-ZÁÉÍÓÚÑ]{2,}$/.test(words[i]);i--) pw.unshift(words[i]);
-    const vig=(seg.slice(rg.index+rg[0].length).match(/^\s*(ANUAL|MENSUAL|BIANUAL|TRIANUAL)/i)||[])[1]||'';
-    const ov=(seg.match(/OV\.?\s*(\d+)/i)||[])[1]||'';
-    const f=seg.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-    out.push({prod:licNormProd(pw.join(' ')),min:+rg[1],max:+rg[2],vig:vig.toUpperCase(),ov,
-      fecha:f?`${f[3]}-${String(f[2]).padStart(2,'0')}-${String(f[1]).padStart(2,'0')}`:null,clave:m[1].toUpperCase()});
+  const out=[]; const vistas=new Set();
+  const agrega=(meta,claves)=>claves.forEach(c=>{const k=String(c).toUpperCase();if(vistas.has(k))return;vistas.add(k);out.push({...meta,clave:k});});
+  // Los dos puntos son obligatorios: sin ellos, la palabra "claves" del
+  // encabezado ("Envío claves de Pre-Registro") se toma como marca y se come
+  // los datos del primer bloque. Si el correo no los trae, se reintenta.
+  let marcas=[...t.matchAll(/\bCLAVE\s*:/gi)].map(m=>({i:m.index,fin:m.index+m[0].length}));
+  if(!marcas.length) marcas=[...t.matchAll(/\bCLAVE\b\s*:?/gi)].map(m=>({i:m.index,fin:m.index+m[0].length}));
+  if(!marcas.length){
+    const claves=[...t.matchAll(LIC_CLAVE_RE)].map(m=>m[1]);
+    if(claves.length) agrega(licMetaDeSegmento(t),claves);
+    return out;
   }
+  let iniViejo=0;
+  marcas.forEach((mk,n)=>{
+    const sig=t.slice(mk.fin).match(/^\s*([A-Z]{0,2}\d{12,})\b/);
+    if(sig){
+      agrega(licMetaDeSegmento(t.slice(iniViejo,mk.i).replace(/\s+/g,' ')),[sig[1]]);
+      iniViejo=mk.fin+sig[0].length;
+    }else{
+      const hasta=marcas[n+1]?marcas[n+1].i:t.length;
+      const seg=t.slice(mk.i,hasta);
+      agrega(licMetaDeSegmento(seg),[...seg.matchAll(LIC_CLAVE_RE)].map(m=>m[1]));
+      iniViejo=hasta;
+    }
+  });
   return out;
 }
 async function licAbrirCorreo(solId){
