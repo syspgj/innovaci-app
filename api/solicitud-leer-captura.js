@@ -34,7 +34,7 @@
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-const MODELO = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5';
+const MODELO = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5';
 
 export const config = { api: { bodyParser: { sizeLimit: '20mb' } } };
 
@@ -48,24 +48,6 @@ async function sesionValida(req) {
   return r.ok;
 }
 
-function construirPromptComprobante() {
-  // Jp, 2026-12-01: un COMPROBANTE DE PAGO (transferencia SPEI / ficha de depósito) es
-  // un solo pago, no un listado de movimientos del estado de cuenta. Antes se usaba el
-  // prompt de estado de cuenta y por eso nunca lo leía (devolvía algo que no era "1
-  // movimiento" y caía en "captura a mano").
-  return `Esta es la imagen o PDF de UN comprobante de pago mexicano: un comprobante de transferencia (SPEI), una ficha de depósito o un recibo de pago de una sola operación. NO es un estado de cuenta ni un listado de varios movimientos.
-
-Extrae ese ÚNICO pago y responde SOLO con un arreglo JSON (sin texto adicional, sin markdown) que contenga UN objeto:
-{"fecha":"YYYY-MM-DD","hora":"HH:MM" o null,"monto":número positivo sin símbolos ni comas,"descripcion":"concepto o referencia si aparece, o null","banco_origen":"el banco ORDENANTE, de donde SALE el dinero (el banco del que paga), por ejemplo BBVA, BANORTE, SANTANDER, BANAMEX; o null","referencia":"el número que identifica la operación, o null","referencias_todas":["todos los números largos del comprobante"]}
-
-Reglas:
-- monto: el importe transferido/depositado (el monto principal de la operación).
-- referencia: EL DATO MÁS IMPORTANTE después del monto. Es el número que identifica esta operación y permite encontrarla en el estado de cuenta del banco. Según el banco se llama "clave de rastreo", "número de operación", "folio de operación", "número de referencia", "número de movimiento", "clave SPEI" o "autorización". Prioriza la CLAVE DE RASTREO si aparece; si no, el número de operación o folio. Devuélvelo tal cual, sin espacios ni guiones, conservando los ceros de la izquierda.
-- referencias_todas: TODOS los números de 6 dígitos o más que veas en el comprobante (claves de rastreo, folios, autorizaciones, números de cuenta). Sirven de respaldo cuando el banco no etiqueta claramente cuál es cuál. Si no hay ninguno, usa [].
-- fecha: la fecha de la operación en formato YYYY-MM-DD. Si solo ves día/mes/año en otro formato, conviértelo.
-- banco_origen: el banco EMISOR/ORDENANTE (la cuenta de origen del que paga), NO el banco receptor/beneficiario. Si el comprobante solo muestra el banco receptor, usa null.
-- Si no puedes leer el comprobante, responde [].`;
-}
 function construirPrompt(nImagenes, fechaBase) {
   return `Estas son ${nImagenes === 1 ? 'una captura' : nImagenes + ' capturas'} de pantalla de la app de un banco mexicano, sección de ingresos/movimientos recibidos.
 ${nImagenes > 1 ? `Las capturas son el MISMO listado, desplazado hacia abajo: la captura 2 continúa donde terminó la 1, la 3 donde terminó la 2, y así. Puede haber movimientos repetidos entre una captura y la siguiente (el traslape del scroll): inclúyelos UNA SOLA VEZ.\n` : ''}Extrae CADA movimiento visible y responde SOLO con un arreglo JSON (sin texto adicional, sin markdown), con objetos:
@@ -84,6 +66,27 @@ Otras reglas:
 - Si no hay movimientos legibles, responde [].`;
 }
 
+// Jp, 2026-12-04: un COMPROBANTE de transferencia no es una lista de movimientos.
+// El prompt de arriba pide "ingresos/abonos" y saca el banco de la descripción,
+// que en un comprobante no existe: por eso el banco venía en null. Este prompt
+// lee el comprobante como lo que es y busca el banco donde de verdad aparece.
+function construirPromptComprobante(fechaBase) {
+  return `Esta es la imagen (o PDF) de UN comprobante de transferencia o pago de un banco o app financiera de México.
+Extrae los datos del pago y responde SOLO con un arreglo JSON de UN objeto (sin texto adicional, sin markdown):
+[{"fecha":"YYYY-MM-DD","hora":"HH:MM" o null,"monto":número positivo sin símbolos ni comas,"descripcion":"concepto o referencia del pago, o el nombre del ordenante","banco_origen":"el banco o app DESDE donde se hizo el pago"}]
+
+Cómo sacar el banco_origen (es el dato más importante):
+- Es el banco del ORDENANTE (quien paga), nunca el del beneficiario.
+- Búscalo donde aparezca: el logo o encabezado de la app, o las leyendas "Cuenta de origen", "Banco emisor", "Ordenante", "Institución emisora", o el nombre del banco junto a la cuenta de la que salió el dinero.
+- Devuélvelo como nombre corto en MAYÚSCULAS: BBVA, SANTANDER, BANORTE, BANAMEX, HSBC, SCOTIABANK, BANREGIO, AFIRME, INBURSA, BANBAJIO, AZTECA, MERCADO PAGO, NU, HEY BANCO, STP, SPIN, KLAR, BANCOPPEL.
+- Si de plano no se puede saber, usa null. No lo inventes.
+
+Otras reglas:
+- El monto es el importe transferido, no el saldo ni la comisión.
+- Si no aparece la hora, usa null.${fechaBase ? `\n- Si no hay fecha legible, usa ${fechaBase}.` : ''}
+- Si la imagen no es un comprobante de pago, responde [].`;
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Método no permitido' });
   try {
@@ -98,17 +101,14 @@ export default async function handler(req, res) {
     if (!imagenes.length) return res.status(400).json({ ok: false, error: 'Falta la imagen' });
 
     const fechaBase = /^\d{4}-\d{2}-\d{2}$/.test(String(body.fecha || '')) ? String(body.fecha) : null;
-    const esComprobante = body.modo === 'comprobante';
 
     const contenido = [];
     imagenes.forEach((img, i) => {
       if (imagenes.length > 1) contenido.push({ type: 'text', text: `Captura ${i + 1} de ${imagenes.length}:` });
-      const mt = img.mediaType || 'image/png';
-      // Jp, 2026-11-30: el comprobante puede ser PDF (no solo imagen); los PDF van en bloque document.
-      if (/pdf/i.test(mt)) contenido.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: img.base64 } });
-      else contenido.push({ type: 'image', source: { type: 'base64', media_type: mt, data: img.base64 } });
+      contenido.push({ type: 'image', source: { type: 'base64', media_type: img.mediaType || 'image/png', data: img.base64 } });
     });
-    contenido.push({ type: 'text', text: esComprobante ? construirPromptComprobante() : construirPrompt(imagenes.length, fechaBase) });
+    const modo = String(body.modo || '');
+    contenido.push({ type: 'text', text: modo === 'comprobante' ? construirPromptComprobante(fechaBase) : construirPrompt(imagenes.length, fechaBase) });
 
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -142,32 +142,17 @@ export default async function handler(req, res) {
         let fecha = String(m.fecha || '').slice(0, 10);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
           // Sin fecha legible: se usa la que capturó el usuario, si la dio.
-          // En comprobante de pago no se descarta por fecha (se deja vacía para capturar a mano).
-          if (fechaBase) fecha = fechaBase; else { fecha = ''; if (!esComprobante) sinFecha++; }
+          if (fechaBase) fecha = fechaBase; else sinFecha++;
         }
-        // Jp, 2026-12-02: la referencia es lo que permite casar el comprobante
-        // con el movimiento REAL del estado de cuenta, en vez de adivinar por
-        // monto y fecha. En el estado de cuenta el mismo número aparece dentro
-        // del concepto ("SPEI RECIBIDOBANAMEX/0194043535 …"), así que basta con
-        // que coincida para tener certeza de cuál depósito es.
-        const soloDigitos = (x) => String(x == null ? '' : x).replace(/\D/g, '');
-        const ref = soloDigitos(m.referencia);
-        const todas = [...new Set([
-          ...(Array.isArray(m.referencias_todas) ? m.referencias_todas : []).map(soloDigitos),
-          ref,
-          ...(String(m.descripcion || '').match(/\d{6,}/g) || []),
-        ].filter((x) => x && x.length >= 6))].slice(0, 8);
         return {
           fecha,
           hora: m.hora ? String(m.hora).slice(0, 5) : null,
           monto: Number(m.monto),
           descripcion: String(m.descripcion || '').slice(0, 200),
           banco_origen: m.banco_origen ? String(m.banco_origen).slice(0, 60) : null,
-          referencia: ref && ref.length >= 6 ? ref.slice(0, 40) : (todas[0] || null),
-          referencias: todas,
         };
       })
-      .filter((m) => (esComprobante || /^\d{4}-\d{2}-\d{2}$/.test(m.fecha)) && Number.isFinite(m.monto) && m.monto > 0);
+      .filter((m) => /^\d{4}-\d{2}-\d{2}$/.test(m.fecha) && Number.isFinite(m.monto) && m.monto > 0);
 
     // Quita repetidos del traslape entre capturas (mismo día, monto, hora y descripción).
     const vistos = new Set();

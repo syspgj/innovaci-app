@@ -39725,7 +39725,10 @@ async function solComprobanteCambio(inp){
   // Jp, 2026-11-30: lee el comprobante (imagen PNG/JPG o PDF) y llena monto, fecha, hora y banco.
   const esLeible=f.type.startsWith('image/')||/pdf/i.test(f.type||'')||/\.pdf$/i.test(f.name||'');
   if(!esLeible) return;
-  const vacio=['sfPagoMonto','sfPagoFecha','sfPagoBanco'].every(i=>!document.getElementById(i)?.value);
+  // Jp, 2026-12-04: antes solo leía si los tres campos estaban vacíos, así que
+  // si el vendedor ya había tecleado el monto, el banco nunca se leía. Ahora basta
+  // con que falte uno; abajo solo se llenan los campos que estén vacíos.
+  const vacio=['sfPagoMonto','sfPagoFecha','sfPagoBanco'].some(i=>!document.getElementById(i)?.value);
   if(!vacio) return;
   if(est){est.textContent='Leyendo el comprobante…';est.style.color='var(--teal)';}
   try{
@@ -39787,7 +39790,7 @@ async function solComprobante2Cambio(inp){
   }else prev.innerHTML=`<div style="font-size:12px;">📄 ${solEsc(f.name)}</div>`;
   const esLeible=f.type.startsWith('image/')||/pdf/i.test(f.type||'')||/\.pdf$/i.test(f.name||'');
   if(!esLeible) return;
-  const vacio=['sfPagoMonto2','sfPagoFecha2','sfPagoBanco2'].every(i=>!document.getElementById(i)?.value);
+  const vacio=['sfPagoMonto2','sfPagoFecha2','sfPagoBanco2'].some(i=>!document.getElementById(i)?.value);
   if(!vacio) return;
   if(est){est.textContent='Leyendo el comprobante…';est.style.color='var(--teal)';}
   try{
@@ -42111,6 +42114,17 @@ function solConsumidos(){
   });
   return cons;
 }
+// Jp, 2026-12-04: el banco como desempate. El vendedor captura "Santander" y el
+// estado de cuenta dice "SPEI RECIBIDOSANTANDER (SANTANDER)": hay que reducir
+// ambos a un token canónico para poder compararlos.
+const SOL_BANCOS=[['BBVA',['BBVA','BANCOMER']],['SANTANDER',['SANTANDER']],['BANORTE',['BANORTE']],['BANAMEX',['CITIBANAMEX','BANAMEX','CITI MEXICO']],['HSBC',['HSBC']],['SCOTIABANK',['SCOTIABANK','SCOTIA']],['BANREGIO',['BANREGIO']],['AFIRME',['AFIRME']],['INBURSA',['INBURSA']],['BANBAJIO',['BANBAJIO','BAJIO']],['AZTECA',['AZTECA']],['MERCADOPAGO',['MERCADO PAGO','MERCADOPAGO']],['CLIP',['CLIP']],['STP',['STP']],['NU',['NU MEXICO','NUBANK']],['BANJERCITO',['BANJERCITO']],['BANCOPPEL',['BANCOPPEL','COPPEL']],['MIFEL',['MIFEL']],['MULTIVA',['MULTIVA']],['ACTINVER',['ACTINVER']],['INVEX',['INVEX']],['COMPARTAMOS',['COMPARTAMOS']],['HEY',['HEY BANCO','HEYBANCO']],['KLAR',['KLAR']],['SPIN',['SPIN']]];
+function solBancoNorm(s){
+  const t=String(s||'').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  if(!t.trim()) return '';
+  for(const par of SOL_BANCOS){ if(par[1].some(a=>t.includes(a))) return par[0]; }
+  return '';
+}
+function solBancoDeMov(m){ return solBancoNorm(m&&m.banco_origen)||solBancoNorm(m&&m.descripcion); }
 function solCasar(){
   const consumidos=solConsumidos();
   const disponible=m=>!consumidos.has(m);
@@ -42124,6 +42138,12 @@ function solCasar(){
       const h=solMinutos(r.pago_hora);
       const cerca=exactos.filter(m=>{const hm=solMinutos(m.hora);return hm!=null&&h!=null&&Math.abs(hm-h)<=180;});
       if(cerca.length) exactos=cerca;
+    }
+    // Jp, 2026-12-04: si la solicitud trae banco (capturado o leído del comprobante)
+    // y los movimientos también, el banco desempata antes de mandarla a "varios".
+    if(exactos.length>1){
+      const b=solBancoNorm(r.pago_banco);
+      if(b){ const mismoBanco=exactos.filter(m=>solBancoDeMov(m)===b); if(mismoBanco.length) exactos=mismoBanco; }
     }
     let tipo,cands=exactos;
     if(exactos.length===1) tipo='coincide';
@@ -42298,10 +42318,13 @@ function solMostrarCasado(){
     const [l,c]=etiqueta[x.tipo];
     const botones=x.cands.map((m,j)=>`<button onclick="solConfirmarCasado(${i},${j})" style="margin:4px 6px 0 0;background:${x.tipo==='coincide'?'var(--teal)':'#fff'};color:${x.tipo==='coincide'?'#fff':'var(--text2)'};border:1px solid ${x.tipo==='coincide'?'var(--teal)':'var(--border)'};border-radius:6px;padding:5px 11px;font-size:11px;font-weight:600;cursor:pointer;">${x.tipo==='coincide'?'Confirmar pago':'Es este'}</button><span style="font-size:11px;color:var(--text2);">${movTxt(m)}</span><br>`).join('');
     const nota=x.tipo==='diferencia'||x.tipo==='fecha'||x.tipo==='ninguno'?'<div style="font-size:11px;color:var(--text3);margin-top:3px;">Queda para revisión manual (puedes validarla desde su tarjeta, por ejemplo con el estado de cuenta).</div>':'';
+    // Jp, 2026-12-04: cuando quedan varios parecidos, decir POR QUÉ no se pudo
+    // desempatar — casi siempre es que la solicitud no trae banco.
+    const notaBanco=x.tipo==='varios'&&!solBancoNorm(x.r.pago_banco)?'<div style="font-size:11px;color:#B45309;margin-top:3px;">No se pudo desempatar porque esta solicitud no trae banco. Si el vendedor captura el banco (o sube el comprobante), el sistema elige solo.</div>':'';
     return `<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;">
       <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><div style="font-size:12px;font-weight:700;color:var(--navy);">${solEsc(x.r.cliente_nombre)} · ${fmt(x.r.pago_monto)} · ${solFecha(x.r.pago_fecha)}${x.r.pago_hora?' '+solEsc(x.r.pago_hora):''}</div><span style="font-size:11px;font-weight:700;color:${c};">${l}</span></div>
       <div style="font-size:11px;color:var(--text3);">${solEsc(x.r.vendedor_nombre)} · ${solEsc(x.r.cotizacion_sae)}</div>
-      ${botones}${nota}</div>`;}).join(''):'<div style="font-size:12px;color:var(--text3);">No hay solicitudes con pago por validar.</div>';
+      ${botones}${nota}${notaBanco}</div>`;}).join(''):'<div style="font-size:12px;color:var(--text3);">No hay solicitudes con pago por validar.</div>';
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:4px;">📷 Casado con la captura del banco</div>
     <div style="font-size:11px;color:var(--text3);margin-bottom:12px;">${_solMovs.length} movimientos leídos de la imagen. Revisa que la lectura sea correcta; nada se valida hasta que confirmes.</div>
     <details style="margin-bottom:12px;"><summary style="cursor:pointer;font-size:12px;color:var(--teal);font-weight:600;">Ver movimientos leídos</summary><div style="font-size:11px;margin-top:6px;">${(()=>{const cons=solConsumidos();return _solMovs.map(m=>cons.has(m)?`<div style="color:var(--text3);">✅ <s>${movTxt(m)}</s> · ya validado con ${solEsc(cons.get(m).cliente_nombre||'otra solicitud')}</div>`:`<div>${movTxt(m)}</div>`).join('')||'Ninguno';})()}</div></details>
