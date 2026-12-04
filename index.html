@@ -13600,13 +13600,30 @@ async function subirDocumentoAdjuntoActividad(entidadTipo,entidadId,file,crmCome
         headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
         body:JSON.stringify({crm_documento_id:fila.id,crm_comentario_id:crmComentarioId||null,vendedor_usuario_id:currentUser.id}),
       });
-      const j=await res.json().catch(()=>({}));
+      let j=await res.json().catch(()=>({}));
+      let ok=res.ok&&j.ok;
+      // Jp, 2026-12-04 (factura KARDIAS INN772): el XML falló con
+      // INVALID_USER_CREDENTIALS y el PDF, 13 s después, entró bien con las
+      // mismas credenciales — es el challenge de Vtiger que choca cuando se
+      // mandan comentario + XML + PDF casi al mismo tiempo. Un reintento solo
+      // evita la alerta y el "no se mandó al CRM" que no era real.
+      if(!ok){
+        await new Promise(r=>setTimeout(r,1800));
+        try{
+          const r2=await fetch('/api/crm-documento',{method:'POST',
+            headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+            body:JSON.stringify({crm_documento_id:fila.id,crm_comentario_id:crmComentarioId||null,vendedor_usuario_id:currentUser.id})});
+          const j2=await r2.json().catch(()=>({}));
+          if(r2.ok&&j2.ok){ ok=true; j=j2; }
+        }catch(e2){}
+      }
+      const res2={ok};
       // Jp, 2026-10-21: "no funciona" — antes este error solo quedaba en la
       // consola del navegador (nadie lo veía) y en crm_documentos.crm_sync_error
       // (solo visible consultando Supabase directo). Ahora se avisa también
       // dentro de la app: el archivo YA quedó guardado en la App de cualquier
       // forma (Storage + crm_documentos), solo falló la réplica a Vtiger.
-      if(!res.ok||!j.ok){
+      if(!res2.ok){
         console.error('réplica de documento a CRM falló',j);
         alert('El documento "'+file.name+'" se guardó en la App, pero NO se pudo replicar en el CRM (Vtiger).\n\nMotivo: '+(j.error||'error desconocido')+'\n\nEsto normalmente es un tema de permisos del usuario de integración en Vtiger sobre el módulo Documents (Configuración → Roles), no un dato capturado mal — avísale a soporte/Jp si se repite.');
       }

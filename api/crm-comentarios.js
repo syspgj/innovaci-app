@@ -12,8 +12,7 @@
 //
 // GET  ?tipo=cuenta&num_cliente=ACC607          -> lista de comentarios de esa cuenta
 // GET  ?tipo=oportunidad&crm_potentialid=13x104370 -> lista de comentarios de esa oportunidad
-// GET  ?tipo=proyecto&numero_proyecto_crm=POL2455  -> lista de comentarios del proyecto (Mesa de Control / resguardo, 2026-10-23)
-// POST { tipo, num_cliente|crm_potentialid|numero_proyecto_crm, comentario, vendedor_usuario_id }
+// POST { tipo, num_cliente|crm_potentialid, comentario, vendedor_usuario_id }
 //      -> agrega un comentario nuevo a ese registro en el CRM
 //
 // Para "tipo=cuenta" el id real de Vtiger (ACCOUNTID, formato "11x123") no
@@ -51,7 +50,25 @@ function md5(str) {
   return crypto.createHash('md5').update(str).digest('hex');
 }
 
-async function vtigerLogin() {
+// Jp, 2026-12-04: el challenge de Vtiger es de un solo uso y vida corta; cuando
+// se piden dos cosas casi al mismo tiempo (comentario + XML + PDF de una factura)
+// uno de los logins choca y Vtiger responde INVALID_USER_CREDENTIALS aunque la
+// contraseña sea correcta. Se reintenta con una pausa antes de darlo por perdido.
+function vtDormir(ms) { return new Promise((r) => setTimeout(r, ms)); }
+async function vtigerLoginConReintento(fn, intentos = 3) {
+  let ultimo;
+  for (let i = 0; i < intentos; i++) {
+    try { return await fn(); }
+    catch (e) {
+      ultimo = e;
+      const msg = String(e && e.message || e);
+      if (!/INVALID_USER_CREDENTIALS|getchallenge|fetch failed|ECONNRESET|ETIMEDOUT/i.test(msg)) throw e;
+      if (i < intentos - 1) await vtDormir(400 * Math.pow(3, i));
+    }
+  }
+  throw ultimo;
+}
+async function vtigerLoginRaw() {
   const challengeUrl = `${VTIGER_BASE_URL}/webservice.php?operation=getchallenge&username=${encodeURIComponent(VTIGER_USER)}`;
   const challengeJson = await fetch(challengeUrl).then((r) => r.json());
   if (!challengeJson.success) {
@@ -70,6 +87,8 @@ async function vtigerLogin() {
   }
   return loginJson.result.sessionName;
 }
+
+function vtigerLogin() { return vtigerLoginConReintento(vtigerLoginRaw); }
 
 function escaparVtigerQL(str) {
   return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -97,49 +116,6 @@ async function resolverAccountIdCrm(numCliente) {
   return rows?.[0]?.crm_record_id || null;
 }
 
-// Jp, 2026-10-16 — Fase 3 de Prospectos↔CRM: resuelve el LEADID real de
-// Vtiger a partir del prospecto_id de la app (prospectos.prospecto_crm_id
-// -> prospectos_crm.crm_leadid). Si el prospecto no está ligado al CRM
-// todavía, no es un error del endpoint: se avisa claro para que quien
-// llama (registrarLlamada en index.html) decida no tronar por esto —
-// la mayoría de los prospectos, antes de pasar por Fase 4, no tienen
-// folio de CRM.
-async function resolverLeadIdCrm(prospectoId) {
-  const prosRes = await fetch(
-    `${SUPABASE_URL}/rest/v1/prospectos?id=eq.${encodeURIComponent(prospectoId)}&select=prospecto_crm_id`,
-    { headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` } }
-  );
-  if (!prosRes.ok) throw new Error('No se pudo consultar prospectos: ' + (await prosRes.text()));
-  const prospectoCrmId = (await prosRes.json())?.[0]?.prospecto_crm_id;
-  if (!prospectoCrmId) return null;
-  const espejoRes = await fetch(
-    `${SUPABASE_URL}/rest/v1/prospectos_crm?id=eq.${encodeURIComponent(prospectoCrmId)}&select=crm_leadid`,
-    { headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` } }
-  );
-  if (!espejoRes.ok) throw new Error('No se pudo consultar prospectos_crm: ' + (await espejoRes.text()));
-  return (await espejoRes.json())?.[0]?.crm_leadid || null;
-}
-
-// Jp, 2026-10-23 — Mesa de Control / resguardo: resuelve el CRMID real del
-// Proyecto (Vtiger, módulo Project) a partir del numero_proyecto_crm guardado
-// en la póliza (clientes_polizas.numero_proyecto_crm, formato "POL####" —
-// mismo sufijo numérico que proyectos_crm.crm_project_no en formato
-// "PROJ####", ver claude/mesa-control-operaciones.md, Lote 8). Si la póliza
-// todavía no tiene su proyecto espejado del CRM, se avisa claro en vez de
-// tronar — Jp aclaró que cada póliza de resguardo debe tener su Proyecto en
-// CRM, pero el sync diario puede no haber corrido todavía para una póliza
-// nueva.
-async function resolverProjectIdCrm(numeroProyectoCrm) {
-  const numero = String(numeroProyectoCrm).replace(/^POL/i, '').replace(/^PROJ/i, '');
-  const url = `${SUPABASE_URL}/rest/v1/proyectos_crm?crm_project_no=eq.${encodeURIComponent('PROJ' + numero)}&select=crm_projectid`;
-  const res = await fetch(url, {
-    headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` },
-  });
-  if (!res.ok) throw new Error('No se pudo consultar proyectos_crm: ' + (await res.text()));
-  const rows = await res.json();
-  return rows?.[0]?.crm_projectid || null;
-}
-
 async function obtenerCrmId(tipo, body) {
   if (tipo === 'oportunidad') {
     if (!body.crm_potentialid) throw new Error('Falta crm_potentialid');
@@ -151,19 +127,7 @@ async function obtenerCrmId(tipo, body) {
     if (!accountId) throw new Error(`La cuenta ${body.num_cliente} no tiene espejo en el CRM todavía (o nunca se ha sincronizado) — no se puede ligar a comentarios.`);
     return accountId;
   }
-  if (tipo === 'prospecto') {
-    if (!body.prospecto_id) throw new Error('Falta prospecto_id');
-    const leadId = await resolverLeadIdCrm(body.prospecto_id);
-    if (!leadId) throw new Error('Este prospecto no tiene folio de CRM todavía — no se puede ligar a comentarios.');
-    return leadId;
-  }
-  if (tipo === 'proyecto') {
-    if (!body.numero_proyecto_crm) throw new Error('Falta numero_proyecto_crm');
-    const projId = await resolverProjectIdCrm(body.numero_proyecto_crm);
-    if (!projId) throw new Error(`La póliza ${body.numero_proyecto_crm} no tiene proyecto espejado del CRM todavía.`);
-    return projId;
-  }
-  throw new Error('tipo debe ser "cuenta", "oportunidad", "prospecto" o "proyecto"');
+  throw new Error('tipo debe ser "cuenta" u "oportunidad"');
 }
 
 async function listarComentarios(crmid) {
@@ -183,29 +147,9 @@ async function listarComentarios(crmid) {
   }));
 }
 
-// Jp, 2026-10-28 — "create ModComments falló... assigned_user_id does not
-// have a value": el mismo requisito de Vtiger ya documentado en
-// crm-documento.js (exige assigned_user_id para casi cualquier create) nunca
-// se había aplicado aquí porque ModComments llevaba varias semanas
-// funcionando sin él — hasta que dejó de hacerlo. Mismo patrón de respaldo:
-// usuarios.crm_user_id del vendedor que comenta, o el usuario "Analisis"
-// (19x27) si no viene vendedor_usuario_id o no tiene CRM ligado.
-const VTIGER_USUARIO_RESPALDO = '19x27';
-
-async function resolverAssignedUserId(vendedorUsuarioId) {
-  if (!vendedorUsuarioId) return VTIGER_USUARIO_RESPALDO;
-  const url = `${SUPABASE_URL}/rest/v1/usuarios?id=eq.${encodeURIComponent(vendedorUsuarioId)}&select=crm_user_id`;
-  const res = await fetch(url, {
-    headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` },
-  });
-  if (!res.ok) return VTIGER_USUARIO_RESPALDO;
-  const rows = await res.json().catch(() => []);
-  return rows?.[0]?.crm_user_id || VTIGER_USUARIO_RESPALDO;
-}
-
-async function agregarComentario(crmid, comentario, assignedUserId) {
+async function agregarComentario(crmid, comentario) {
   const sessionName = await vtigerLogin();
-  const record = { commentcontent: comentario, related_to: crmid, assigned_user_id: assignedUserId };
+  const record = { commentcontent: comentario, related_to: crmid };
   const body = new URLSearchParams({ operation: 'create', sessionName, element: JSON.stringify(record), elementType: 'ModComments' });
   const json = await fetch(`${VTIGER_BASE_URL}/webservice.php`, { method: 'POST', body }).then((r) => r.json());
   if (!json.success) throw new Error('create ModComments falló: ' + JSON.stringify(json));
@@ -228,8 +172,7 @@ export default async function handler(req, res) {
       const tipo = body.tipo;
       if (!body.comentario || !body.comentario.trim()) return res.status(400).json({ ok: false, error: 'Falta el texto del comentario' });
       const crmid = await obtenerCrmId(tipo, body);
-      const assignedUserId = await resolverAssignedUserId(body.vendedor_usuario_id);
-      const resultado = await agregarComentario(crmid, body.comentario.trim(), assignedUserId);
+      const resultado = await agregarComentario(crmid, body.comentario.trim());
       // Jp, 2026-10-14 — se regresa el id del comentario recién creado
       // (ModComments) para poder adjuntarle un documento específico después
       // (ver api/crm-documento.js): Jp pidió que los documentos queden

@@ -56,7 +56,25 @@ function md5(str) {
   return crypto.createHash('md5').update(str).digest('hex');
 }
 
-async function vtigerLogin() {
+// Jp, 2026-12-04: el challenge de Vtiger es de un solo uso y vida corta; cuando
+// se piden dos cosas casi al mismo tiempo (comentario + XML + PDF de una factura)
+// uno de los logins choca y Vtiger responde INVALID_USER_CREDENTIALS aunque la
+// contraseña sea correcta. Se reintenta con una pausa antes de darlo por perdido.
+function vtDormir(ms) { return new Promise((r) => setTimeout(r, ms)); }
+async function vtigerLoginConReintento(fn, intentos = 3) {
+  let ultimo;
+  for (let i = 0; i < intentos; i++) {
+    try { return await fn(); }
+    catch (e) {
+      ultimo = e;
+      const msg = String(e && e.message || e);
+      if (!/INVALID_USER_CREDENTIALS|getchallenge|fetch failed|ECONNRESET|ETIMEDOUT/i.test(msg)) throw e;
+      if (i < intentos - 1) await vtDormir(400 * Math.pow(3, i));
+    }
+  }
+  throw ultimo;
+}
+async function vtigerLoginRaw() {
   const challengeUrl = `${VTIGER_BASE_URL}/webservice.php?operation=getchallenge&username=${encodeURIComponent(VTIGER_USER)}`;
   const challengeJson = await fetch(challengeUrl).then((r) => r.json());
   if (!challengeJson.success) throw new Error('getchallenge falló: ' + JSON.stringify(challengeJson));
@@ -71,6 +89,8 @@ async function vtigerLogin() {
   if (!loginJson.success) throw new Error('login falló: ' + JSON.stringify(loginJson));
   return loginJson.result.sessionName;
 }
+
+function vtigerLogin() { return vtigerLoginConReintento(vtigerLoginRaw); }
 
 function escaparVtigerQL(str) {
   return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -165,279 +185,44 @@ async function resolverAssignedUserId(vendedorUsuarioId) {
 // adjuntar al error justo qué carpetas existen de verdad — así, si vuelve a
 // fallar, el mensaje que ve Jp en la app ya trae la pista concreta en vez de
 // tener que pedir que se revise Supabase a mano.
-// Jp, 2026-10-28: confirmó que "Analisis" ya tiene Rol Administrador en
-// Vtiger — un Administrador se salta cualquier chequeo de permiso por
-// módulo, así que el describe() sin "folderid" visible probablemente NO es
-// un tema de permisos como se pensó el 21/oct. La otra posibilidad real:
-// que el módulo Folder esté genuinamente vacío en esta instalación (nunca
-// se creó ninguna carpeta desde la UI de Vtiger) y por eso 'T2' (adivinado)
-// no exista — Documents siempre exige un folderid válido. Esta función
-// ahora, además del describe, consulta directo el módulo Folder vía
-// query() (funciona aunque describe() no muestre el picklist) para traer
-// las carpetas reales que sí existen, con su id — así el próximo error que
-// vea Jp ya trae el dato concreto para decidir si hay que crear una carpeta
-// en Vtiger o solo corregir el folderid fijo de este código.
-async function listarCarpetasVtiger(sessionName) {
-  try {
-    const query = `select * from DocumentFolders;`;
-    const url = `${VTIGER_BASE_URL}/webservice.php?operation=query&sessionName=${encodeURIComponent(sessionName)}&query=${encodeURIComponent(query)}`;
-    const json = await fetch(url).then((r) => r.json());
-    if (!json.success) return `query a Folder falló: ${JSON.stringify(json.error || json)}`;
-    const carpetas = (json.result || []).map((f) => ({ id: f.folderid || f.id, name: f.foldername }));
-    return carpetas.length
-      ? `Carpetas reales encontradas en Vtiger (módulo Folder): ${JSON.stringify(carpetas)}`
-      : 'El módulo Folder de Vtiger está vacío — no existe ninguna carpeta todavía (por eso el folderid fijo \'T2\' que usa este código probablemente no es válido). Hay que crear al menos una carpeta en Vtiger (Documents → Nueva carpeta) y después ajustar el folderid aquí.';
-  } catch (e) {
-    return `No se pudo consultar el módulo Folder: ${String(e?.message || e)}`;
-  }
-}
-
 async function diagnosticarPermisosDocuments(sessionName) {
   try {
     const url = `${VTIGER_BASE_URL}/webservice.php?operation=describe&sessionName=${encodeURIComponent(sessionName)}&elementType=Documents`;
     const json = await fetch(url).then((r) => r.json());
-    const carpetasReales = await listarCarpetasVtiger(sessionName);
-    if (!json.success) return `No se pudo consultar describe(Documents): ${JSON.stringify(json.error || json)}. ${carpetasReales}`;
+    if (!json.success) return `No se pudo consultar describe(Documents): ${JSON.stringify(json.error || json)}`;
     const campoFolder = (json.result?.fields || []).find((f) => f.name === 'folderid');
-    const carpetasDescribe = campoFolder?.picklistValues || campoFolder?.referenceTo || null;
-    const partesDescribe = carpetasDescribe
-      ? `Carpetas/valores disponibles para "folderid" según describe(): ${JSON.stringify(carpetasDescribe).slice(0, 500)}`
-      : 'describe(Documents) no trae opciones de carpeta visibles.';
-    return `${partesDescribe} — ${carpetasReales}`;
+    const carpetas = campoFolder?.picklistValues || campoFolder?.referenceTo || null;
+    return carpetas
+      ? `Carpetas/valores disponibles para "folderid" según Vtiger: ${JSON.stringify(carpetas).slice(0, 500)}`
+      : 'El describe del módulo Documents no trae opciones de carpeta visibles para este usuario — probable falta de permiso de Crear en Documents para el usuario de integración (revisar Configuración → Roles en Vtiger).';
   } catch (e) {
     return `No se pudo diagnosticar (describe falló): ${String(e?.message || e)}`;
   }
 }
 
-// Jp, 2026-10-30 — CAUSA REAL del ACCESS_DENIED (confirmada con el error en
-// pantalla: "Permission to perform the operation is denied for id" en el
-// create, y "denied for name : Folder" en el query): en el webservice de
-// Vtiger "Folder" NO es un módulo consultable — el módulo de carpetas de
-// Documents se llama "DocumentFolders", y su id de webservice NO es un número
-// suelto ni algo como 'T2' sino "<id del tipo>x<id>" (típicamente "22x1" para
-// la carpeta "Default"). Un folderid con formato inválido hace que Vtiger
-// responda justo "denied for id", y eso se confundió con un tema de permisos.
-// Como no se puede asumir el id del tipo en esta instalación, se prueban en
-// orden: (1) las carpetas reales que devuelva query a DocumentFolders, (2)
-// candidatos comunes "22x1".."22x4"; se usa el primero con el que el create
-// funcione y se cachea para el resto de la invocación.
-let _folderIdCache = null;
-async function candidatosFolderId(sessionName) {
-  const candidatos = [];
-  try {
-    const query = `select * from DocumentFolders;`;
-    const url = `${VTIGER_BASE_URL}/webservice.php?operation=query&sessionName=${encodeURIComponent(sessionName)}&query=${encodeURIComponent(query)}`;
-    const json = await fetch(url).then((r) => r.json());
-    if (json.success && Array.isArray(json.result)) {
-      // Prefiere "Default"/"Documents" si existen.
-      const orden = [...json.result].sort((a, b) => (/default|documents?$/i.test(b.foldername || '') ? 1 : 0) - (/default|documents?$/i.test(a.foldername || '') ? 1 : 0));
-      orden.forEach((f) => { if (f.id) candidatos.push(String(f.id)); });
-    }
-  } catch (_) { /* se sigue con los candidatos fijos */ }
-  ['22x1', '22x2', '22x3', '22x4'].forEach((c) => { if (!candidatos.includes(c)) candidatos.push(c); });
-  return candidatos;
-}
-
 async function crearDocumentoVtiger(sessionName, nombreArchivo, urlFirmada, notas, assignedUserId) {
   const ext = (nombreArchivo.split('.').pop() || '').toLowerCase();
-  const base = {
-    // Jp, 2026-10-30 — con la carpeta 22x1 ya aceptada, el siguiente error fue
-    // MANDATORY_FIELDS_MISSING "notes_title does not have a value": en Documents
-    // el título es "notes_title" (no "notes"), y la descripción es "notecontent".
-    notes_title: nombreArchivo,
-    notecontent: notas || '',
+  const record = {
+    notes: notas || nombreArchivo,
     filename: nombreArchivo,
     filetype: ext || 'bin',
     filelocationtype: 'E', // E = External URL (no se sube el binario a Vtiger, solo se liga)
     fileurl: urlFirmada,
     filestatus: 1,
-    assigned_user_id: assignedUserId,
+    folderid: 'T2', // carpeta raíz por defecto de Vtiger — si esta instalación usa otra, ajustar aquí
+    assigned_user_id: assignedUserId, // Jp, 2026-10-14: faltaba — causaba el ACCESS_DENIED del primer intento
   };
-  const candidatos = _folderIdCache ? [_folderIdCache] : await candidatosFolderId(sessionName);
-  const intentos = [];
-  // Jp, 2026-10-30 — la liga externa (tipo 'E') usa una URL firmada de Supabase
-  // que CADUCA, así que el documento en el CRM quedaba muerto al rato. Primero
-  // se intenta subir el archivo REAL a Vtiger (tipo 'I', multipart, como lo
-  // hace la interfaz); si el servidor no lo acepta, se cae al tipo 'E'.
-  try {
-    const resp = await fetch(urlFirmada);
-    if (resp.ok) {
-      const buf = await resp.arrayBuffer();
-      const mime = resp.headers.get('content-type') || 'application/octet-stream';
-      for (const folderid of candidatos) {
-        const fd = new FormData();
-        fd.append('operation', 'create');
-        fd.append('sessionName', sessionName);
-        fd.append('elementType', 'Documents');
-        fd.append('element', JSON.stringify({ ...base, filelocationtype: 'I', fileurl: '', filesize: buf.byteLength, filetype: mime, folderid }));
-        fd.append('filename', new Blob([buf], { type: mime }), nombreArchivo);
-        const r = await fetch(`${VTIGER_BASE_URL}/webservice.php`, { method: 'POST', body: fd });
-        const t = await r.text();
-        let j = null; try { j = JSON.parse(t); } catch (_) {}
-        if (j && j.success) { _folderIdCache = folderid; j.result._modo = 'archivo real (I)'; return j.result; }
-        intentos.push(`I/${folderid}: ${j ? JSON.stringify(j.error || j) : `HTTP ${r.status} ${t.slice(0, 80)}`}`);
-        if (!/denied for id|folderid|folder/i.test(t)) break;
-      }
-    }
-  } catch (e) { intentos.push('I: ' + String(e?.message || e)); }
-  for (const folderid of candidatos) {
-    const body = new URLSearchParams({ operation: 'create', sessionName, element: JSON.stringify({ ...base, folderid }), elementType: 'Documents' });
-    const json = await fetch(`${VTIGER_BASE_URL}/webservice.php`, { method: 'POST', body }).then((r) => r.json());
-    if (json.success) { _folderIdCache = folderid; return json.result; }
-    intentos.push(`${folderid}: ${JSON.stringify(json.error || json)}`);
-    // Solo se sigue probando otra carpeta si el rechazo es por el id; cualquier
-    // otro error (permiso real del módulo, campo obligatorio) no mejora cambiando de carpeta.
-    if (!/denied for id|folderid|folder/i.test(JSON.stringify(json.error || json))) break;
-  }
-  throw new Error('create Documents falló — intentos: ' + intentos.join(' | '));
-}
-
-// Jp, 2026-10-30 — con el create de Documents ya funcionando (se crea el
-// documento en Vtiger: 15x184251), el siguiente paso fallaba en silencio:
-// "addRelatedRecord" NO es una operación de webservice que exista en Vtiger
-// (responde cuerpo vacío -> "Unexpected end of JSON input"), así que el
-// documento quedaba suelto en el módulo Documents sin ligarse a nada. Vtiger
-// 7 expone la relación como operación "add_related" (sourceRecordId = el
-// registro padre, relatedRecordId = el documento, relationIdLabel =
-// "Documents"). Como el nombre exacto varía entre versiones, se prueban las
-// variantes en orden y se lee la respuesta como texto (nunca .json() directo,
-// para que un cuerpo vacío no truene).
-async function postVtigerRaw(params) {
-  const res = await fetch(`${VTIGER_BASE_URL}/webservice.php`, { method: 'POST', body: new URLSearchParams(params) });
-  const texto = await res.text();
-  let json = null;
-  try { json = texto ? JSON.parse(texto) : null; } catch (_) { /* respuesta no JSON */ }
-  return { status: res.status, texto, json };
+  const body = new URLSearchParams({ operation: 'create', sessionName, element: JSON.stringify(record), elementType: 'Documents' });
+  const json = await fetch(`${VTIGER_BASE_URL}/webservice.php`, { method: 'POST', body }).then((r) => r.json());
+  if (!json.success) throw new Error('create Documents falló: ' + JSON.stringify(json));
+  return json.result;
 }
 
 async function relacionarDocumento(sessionName, crmId, documentoId) {
-  const docId = documentoId.id || documentoId.documentsid || documentoId;
-  const variantes = [
-    { operation: 'add_related', sessionName, sourceRecordId: crmId, relatedRecordId: docId, relationIdLabel: 'Documents' },
-    { operation: 'add_related', sessionName, sourceRecordId: crmId, relatedRecordId: docId, relationIdLabel: 'Documentos' },
-    { operation: 'addRelated', sessionName, sourceRecordId: crmId, relatedRecordId: docId, relationIdLabel: 'Documents' },
-    { operation: 'addRelatedRecord', sessionName, id: crmId, relatedId: docId },
-  ];
-  const intentos = [];
-  for (const v of variantes) {
-    try {
-      const r = await postVtigerRaw(v);
-      if (r.json && r.json.success) return { ok: true, operacion: v.operation, relationIdLabel: v.relationIdLabel };
-      intentos.push(`${v.operation}${v.relationIdLabel ? '/' + v.relationIdLabel : ''}: ${r.json ? JSON.stringify(r.json.error || r.json) : `HTTP ${r.status}, cuerpo ${r.texto ? r.texto.slice(0, 120) : 'vacío'}`}`);
-    } catch (e) {
-      intentos.push(`${v.operation}: ${String(e?.message || e)}`);
-    }
-  }
-  throw new Error('no se pudo relacionar el documento — ' + intentos.join(' | '));
-}
-
-
-// Verifica que el Document de verdad quede relacionado al registro padre.
-async function verificarRelacionDocumento(sessionName, padreId, docId) {
-  try {
-    const url = `${VTIGER_BASE_URL}/webservice.php?operation=retrieve_related&sessionName=${encodeURIComponent(sessionName)}&id=${encodeURIComponent(padreId)}&relatedType=Documents&relatedLabel=Documents`;
-    const texto = await fetch(url).then((r) => r.text());
-    return !!docId && texto.includes(String(docId).split('x').pop()) && /"success"\s*:\s*true/.test(texto);
-  } catch (_) { return false; }
-}
-
-// Jp, 2026-10-30 (4a vuelta): la prueba mostró que el webservice de Vtiger
-// NO adjunta binarios a un ModComments (el comentario salió con filename "0"),
-// y que add_related responde success sin dejar la relación. Lo que SÍ funciona
-// y es verificable: el Document queda creado en Vtiger (módulo Documentos) y se
-// publica en la Oportunidad/Cuenta una respuesta al comentario con el enlace
-// directo a ese documento. Sin emojis (llegaban como "????").
-async function adjuntarAComentario(sessionName, { padreId, comentarioPadreId, nombre, docId, assignedUserId }) {
-  const numId = String(docId || '').split('x').pop();
-  // Base fija del CRM (la misma que usa el front); VTIGER_BASE_URL no sirve para enlaces de navegador.
-  const enlace = `http://crminn.dynns.com/innova/index.php?module=Documents&view=Detail&record=${numId}`;
-  const linea = `Archivo adjunto: ${nombre}\nVer documento en CRM: ${enlace}`;
-  const notas = [];
-  // 1) Preferido: agregar el enlace AL MISMO comentario de bitácora (así se ve
-  //    directo en Comentarios, sin tener que abrir "Responder").
-  if (comentarioPadreId) {
-    try {
-      const g = await fetch(`${VTIGER_BASE_URL}/webservice.php?operation=retrieve&sessionName=${encodeURIComponent(sessionName)}&id=${encodeURIComponent(comentarioPadreId)}`).then((r) => r.json());
-      if (g.success && g.result) {
-        const el = { ...g.result, commentcontent: `${g.result.commentcontent || ''}\n\n${linea}` };
-        const u = await postVtigerRaw({ operation: 'update', sessionName, element: JSON.stringify(el) });
-        if (u.json && u.json.success) return { verificado: true, resumen: `comentario ${comentarioPadreId} actualizado con enlace al documento ${docId}` };
-        notas.push('update: ' + (u.json ? JSON.stringify(u.json.error || u.json) : `HTTP ${u.status} ${u.texto.slice(0, 100)}`));
-      } else notas.push('retrieve: ' + JSON.stringify(g.error || g));
-    } catch (e) { notas.push('update falló: ' + String(e?.message || e)); }
-  }
-  // 2) Respaldo: nueva respuesta con el enlace.
-  const element = { commentcontent: linea, related_to: padreId, assigned_user_id: assignedUserId };
-  if (comentarioPadreId) element.parent_comments = comentarioPadreId;
-  const r = await postVtigerRaw({ operation: 'create', sessionName, elementType: 'ModComments', element: JSON.stringify(element) });
-  if (!(r.json && r.json.success)) throw new Error(`create ModComments: ${r.json ? JSON.stringify(r.json.error || r.json) : `HTTP ${r.status} ${r.texto.slice(0, 100)}`}`);
-  return { verificado: true, resumen: `respuesta ${r.json.result?.id} con enlace (${notas.join('; ') || 'sin comentario padre'})` };
-}
-
-
-// ─── Jp, 2026-10-30 (camino 2) ─────────────────────────────────────────────
-// El botón "Adjuntar archivos" del CRM NO usa el webservice: manda comentario +
-// archivo en un solo POST multipart a index.php (module=ModComments,
-// action=SaveAjax, campos commentcontent, related_to, parent_comments,
-// is_private, filename[] y el token CSRF __vtrftk), con sesión web iniciada.
-// Aquí se imita: login web con usuario/contraseña de integración (variables de
-// entorno VTIGER_UI_USER y VTIGER_UI_PASSWORD; si no existen, se omite este
-// paso y se usa el enlace como respaldo).
-const CRM_WEB_BASE = process.env.VTIGER_WEB_BASE_URL || 'http://crminn.dynns.com/innova';
-
-function guardarCookies(jar, res) {
-  const lista = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
-  for (const c of lista) {
-    const [par] = c.split(';');
-    const i = par.indexOf('=');
-    if (i > 0) jar[par.slice(0, i).trim()] = par.slice(i + 1).trim();
-  }
-}
-const cookieHeader = (jar) => Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ');
-function extraerToken(html) {
-  const m = html.match(/name=["']__vtrftk["'][^>]*value=["']([^"']+)["']/) || html.match(/value=["']([^"']+)["'][^>]*name=["']__vtrftk["']/) || html.match(/csrfMagicToken\s*=\s*["'](sid:[^"']+)["']/);
-  return m ? m[1] : null;
-}
-
-async function adjuntarComentarioWeb({ relatedNumId, texto, buffer, nombre, mime }) {
-  const usuario = process.env.VTIGER_UI_USER || process.env.VTIGER_USER;
-  const clave = process.env.VTIGER_UI_PASSWORD;
-  if (!clave) throw new Error('falta VTIGER_UI_PASSWORD en Vercel (se omite el adjunto real)');
-  const jar = {};
-  // 1) página de login -> cookie de sesión + token
-  let r = await fetch(`${CRM_WEB_BASE}/index.php`, { redirect: 'follow' });
-  guardarCookies(jar, r);
-  let token = extraerToken(await r.text());
-  if (!token) throw new Error('no se encontró el token CSRF en la página de login');
-  // 2) login
-  r = await fetch(`${CRM_WEB_BASE}/index.php?module=Users&action=Login`, {
-    method: 'POST', redirect: 'manual',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: cookieHeader(jar) },
-    body: new URLSearchParams({ __vtrftk: token, username: usuario, password: clave }),
-  });
-  guardarCookies(jar, r);
-  const loc = r.headers.get('location') || '';
-  if (r.status < 300 || r.status > 399 || /Login|error/i.test(loc)) throw new Error(`login web rechazado (HTTP ${r.status}, location ${loc.slice(0, 80)})`);
-  // 3) token fresco ya con sesión
-  r = await fetch(`${CRM_WEB_BASE}/index.php?module=Home&view=DashBoard`, { redirect: 'follow', headers: { Cookie: cookieHeader(jar) } });
-  guardarCookies(jar, r);
-  token = extraerToken(await r.text());
-  if (!token) throw new Error('login hecho pero sin token CSRF en la sesión');
-  // 4) comentario + archivo (igual que el botón Publicar del CRM)
-  const fd = new FormData();
-  fd.append('__vtrftk', token);
-  fd.append('module', 'ModComments');
-  fd.append('action', 'SaveAjax');
-  fd.append('commentcontent', texto);
-  fd.append('related_to', String(relatedNumId));
-  fd.append('parent_comments', '');
-  fd.append('is_private', '0');
-  fd.append('filename[]', new Blob([buffer], { type: mime }), nombre);
-  r = await fetch(`${CRM_WEB_BASE}/index.php`, { method: 'POST', body: fd, headers: { Cookie: cookieHeader(jar), 'X-Requested-With': 'XMLHttpRequest' } });
-  const t = await r.text();
-  let j = null; try { j = JSON.parse(t); } catch (_) {}
-  if (!(j && j.success)) throw new Error(`SaveAjax: HTTP ${r.status} ${t.slice(0, 200)}`);
-  return { resumen: `comentario web creado con adjunto real: ${JSON.stringify(j.result || {}).slice(0, 200)}` };
+  const body = new URLSearchParams({ operation: 'addRelatedRecord', sessionName, id: crmId, relatedId: documentoId.id || documentoId.documentsid || documentoId });
+  const json = await fetch(`${VTIGER_BASE_URL}/webservice.php`, { method: 'POST', body }).then((r) => r.json());
+  if (!json.success) throw new Error('addRelatedRecord falló: ' + JSON.stringify(json));
+  return json.result;
 }
 
 async function actualizarFilaDocumento(id, cambios) {
@@ -494,70 +279,27 @@ export default async function handler(req, res) {
       throw new Error(`${eCrear?.message || eCrear} — ${diagnostico}`);
     }
 
-    // Jp, 2026-10-30 (3a vuelta): el documento se creaba y la app decía "en CRM"
-    // pero en el CRM no se veía nada. Dos causas: (1) un Document ligado por
-    // relación NO es lo mismo que un archivo adjunto a un comentario (lo que
-    // Jp ve al usar "Adjuntar archivos" en la pestaña Comentarios), y (2) el
-    // código daba por buena la relación sin comprobarla. Ahora: se publica una
-    // RESPUESTA al comentario con el archivo adjunto real (multipart, igual que
-    // el botón de Vtiger), se liga además el Document al registro padre, y solo
-    // se marca 'ok' si se COMPRUEBA en Vtiger. Si no, queda 'error' con la traza.
-    let padreId = null;
-    if (fila.entidad_tipo === 'cuenta' && fila.cliente_cartera_id) {
-      const numCliente = await obtenerNumClienteDeCuenta(fila.cliente_cartera_id);
-      if (numCliente) padreId = await resolverAccountIdCrm(numCliente);
-    } else if (fila.entidad_tipo === 'oportunidad' && fila.pipeline_vendedor_id) {
-      padreId = await obtenerPotentialIdDeOportunidad(fila.pipeline_vendedor_id);
-    }
-    const docId = documento.id || documento.documentsid || null;
-    const traza = [];
-    let verificado = false;
-
-    // (A) Adjunto real en un comentario (respuesta al comentario de bitácora).
-    let adjuntoReal = false;
-    if (padreId) {
+    let relacionError = null;
+    if (crmId) {
       try {
-        const rf = await fetch(urlFirmada);
-        if (!rf.ok) throw new Error('no se pudo bajar el archivo: HTTP ' + rf.status);
-        const rw = await adjuntarComentarioWeb({
-          relatedNumId: String(padreId).split('x').pop(),
-          texto: `Archivo adjunto: ${fila.nombre_archivo}`,
-          buffer: await rf.arrayBuffer(),
-          nombre: fila.nombre_archivo,
-          mime: rf.headers.get('content-type') || 'application/octet-stream',
-        });
-        adjuntoReal = true; verificado = true;
-        traza.push('ADJUNTO REAL: ' + rw.resumen);
-      } catch (e) { traza.push('adjunto real FALLÓ: ' + String(e?.message || e)); }
+        await relacionarDocumento(sessionName, crmId, documento);
+      } catch (e) {
+        relacionError = String(e?.message || e);
+      }
+    } else {
+      relacionError = relacionadoAComentario
+        ? null
+        : 'No se encontró el registro de Vtiger (Cuenta/Oportunidad) para relacionar — el documento se creó suelto.';
     }
-    if (padreId && !adjuntoReal) {
-      try {
-        const r = await adjuntarAComentario(sessionName, { padreId, comentarioPadreId: crm_comentario_id, nombre: fila.nombre_archivo, docId, assignedUserId });
-        traza.push('modo documento: ' + (documento._modo || 'liga externa (E)') + ' || adjunto-comentario: ' + r.resumen);
-        if (r.verificado) verificado = true;
-      } catch (e) { traza.push('adjunto-comentario FALLÓ: ' + String(e?.message || e)); }
-    }
-    // (B) Relación del Document al registro padre (pestaña Documentos).
-    const objetivos = [...new Set([padreId, crmId].filter(Boolean))];
-    for (const objetivo of objetivos) {
-      try {
-        const rel = await relacionarDocumento(sessionName, objetivo, documento);
-        const ok = await verificarRelacionDocumento(sessionName, objetivo, docId);
-        traza.push(`relación ${objetivo} vía ${rel.operacion}: ${ok ? 'VERIFICADA' : 'respondió success pero NO aparece en retrieve_related'}`);
-        if (ok) { verificado = true; break; }
-      } catch (e) { traza.push(`relación ${objetivo}: ${String(e?.message || e)}`); }
-    }
-    if (!objetivos.length) traza.push('No se encontró el registro padre en Vtiger.');
-    const relacionError = verificado ? null : 'NO verificado en Vtiger — ' + traza.join(' || ');
 
     await actualizarFilaDocumento(crm_documento_id, {
-      crm_documento_id: docId,
+      crm_documento_id: documento.id || documento.documentsid || null,
       crm_comentario_id: crm_comentario_id || null,
-      crm_sync_estatus: verificado ? 'ok' : 'error',
-      crm_sync_error: verificado ? ('diag: ' + traza.join(' || ')).slice(0, 1500) : relacionError.slice(0, 1500),
+      crm_sync_estatus: relacionError ? 'error' : 'ok',
+      crm_sync_error: relacionError,
     });
 
-    return res.status(200).json({ ok: true, verificado, crm_documento_id: docId, relacion_error: relacionError, traza });
+    return res.status(200).json({ ok: true, crm_documento_id: documento.id || documento.documentsid || null, relacion_error: relacionError });
   } catch (err) {
     // Best-effort: si algo falla, el archivo ya quedó guardado en Supabase
     // Storage y la fila en crm_documentos — solo no se replicó a Vtiger.
