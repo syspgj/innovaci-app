@@ -42918,6 +42918,26 @@ function licPlanDeConcepto(txt){
   const n=x=>parseInt(String(x).replace(/,/g,''),10);
   return {prod,min:n(m[1]),max:n(m[2])};
 }
+// ¿Esta venta da derecho a una clave de prepago? (Jp, 2026-12-04)
+//
+// La lista de candidatas se armaba con `concepto ilike '%asistente%'`, y eso
+// mete ventas que sólo MENCIONAN NOI Asistente sin incluir la licencia. Caso
+// real: BERICAP MÉXICO compró "3 TERMINAL BIOMÉTRICA BIOPAD + IMPLEMENTACIÓN
+// Y CONFIGURACIÓN NOI ASISTENTE" — servicio e equipo, cero licencias — y
+// aparecía como la única opción para entregarle una clave. Un clic distraído
+// y la clave se va a quien no la compró.
+//
+// Una venta de licencia SIEMPRE declara el plan ("PLAN 51 A 100", "1 a 25
+// empleados"): eso es lo que licPlanDeConcepto reconoce. Si alguien marcó la
+// solicitud como pendiente de licencia a mano, también cuenta — ésa es una
+// decisión humana explícita y no se le lleva la contraria.
+function licEsVentaDeLicencia(s){
+  if(!s) return false;
+  if(s.licencia_estado==='pendiente') return true;
+  if(licPlanDeConcepto(s.concepto)) return true;
+  const ps=Array.isArray(s.partidas)?s.partidas:[];
+  return ps.some(x=>x&&licPlanDeConcepto(x.producto||x.concepto||''));
+}
 // Jp, 2026-11-30: una venta puede llevar VARIAS licencias (varios paquetes del mismo
 // plan en una sola factura). La cantidad se guarda en la solicitud al enviar
 // (licencia_cantidad); si no está, es 1. Caso Corporativo Flores: 2 × NOI Asistente 1-25.
@@ -43087,7 +43107,12 @@ async function licLeerCorreo(solId){
   const yaClaves=new Set((ex||[]).map(x=>x.clave));
   const {data:cs}=await sb.from('solicitudes_factura').select('*').eq('pago_validado',true).neq('estado','cancelada').is('licencia_estado',null).ilike('concepto','%asistente%').order('created_at',{ascending:false}).limit(150);
   const {data:cs2}=await sb.from('solicitudes_factura').select('*').eq('pago_validado',true).neq('estado','cancelada').eq('licencia_estado','pendiente').order('created_at',{ascending:false}).limit(150);
-  _licCands=[...(cs||[]),...(cs2||[])].filter((r,i,a)=>a.findIndex(x=>x.id===r.id)===i);
+  // Mismo criterio que al asignar a mano: sólo ventas que incluyen licencia.
+  // Si ninguna califica, se dejan todas para que el emparejamiento no quede
+  // vacío, pero las que no declaran plan nunca van a empatar por plan.
+  const _licTodas=[...(cs||[]),...(cs2||[])].filter((r,i,a)=>a.findIndex(x=>x.id===r.id)===i);
+  const _licEstr=_licTodas.filter(licEsVentaDeLicencia);
+  _licCands=_licEstr.length?_licEstr:_licTodas;
   // Jp, 2026-11-30: cada solicitud acepta varias claves según su licencia_cantidad (menos
   // las que ya tenga asignadas). Así una venta de 2 paquetes recibe sus 2 claves.
   let _licCap={};
@@ -43446,8 +43471,13 @@ async function licAsignarManualModal(claveId){
     sb.from('solicitudes_factura').select('id,cliente_nombre,vendedor_nombre,concepto,created_at').eq('pago_validado',true).neq('estado','cancelada').is('licencia_estado',null).ilike('concepto','%asistente%').order('created_at',{ascending:false}).limit(150),
     sb.from('solicitudes_factura').select('id,cliente_nombre,vendedor_nombre,concepto,created_at').eq('pago_validado',true).neq('estado','cancelada').eq('licencia_estado','pendiente').order('created_at',{ascending:false}).limit(150),
   ]);
-  const seen=new Set(); const cands=[];
-  [...(cs2||[]),...(cs||[])].forEach(s=>{ if(s&&!seen.has(s.id)){seen.add(s.id);cands.push(s);} });
+  const seen=new Set(); const todas=[];
+  [...(cs2||[]),...(cs||[])].forEach(s=>{ if(s&&!seen.has(s.id)){seen.add(s.id);todas.push(s);} });
+  // Sólo ventas que de verdad incluyen licencia. Si ninguna califica no se
+  // deja a Dirección sin opciones: se muestran todas, pero avisando.
+  const estrictas=todas.filter(licEsVentaDeLicencia);
+  const cands=estrictas.length?estrictas:todas;
+  const _licListaFloja=!estrictas.length&&todas.length>0;
   // Marca con ⭐ las ventas cuyo plan empata con el de la clave.
   const planTxtVenta=s=>{const pl=licPlanDeConcepto(s.concepto);return pl?`${pl.min}-${pl.max}`:'';};
   const empata=s=>{const pl=licPlanDeConcepto(s.concepto);return pl&&Number(pl.min)===Number(p.plan_min)&&Number(pl.max)===Number(p.plan_max);};
@@ -43457,6 +43487,7 @@ async function licAsignarManualModal(claveId){
     ${cands.length?`
       ${solFld('Venta a la que se entrega',`<select id="lamSel" style="${SOL_INPUT_STYLE}">${cands.map(s=>{const pt=planTxtVenta(s);return `<option value="${s.id}">${empata(s)?'⭐ ':''}${solEsc(s.cliente_nombre)} · ${solEsc(s.concepto||'')}${pt?' ('+pt+')':''} · 👤 ${solEsc(s.vendedor_nombre||'')}</option>`;}).join('')}</select>`)}
       <div style="font-size:11px;color:#B45309;margin:-4px 0 10px;">⚠️ Verifica que el plan de la clave corresponda a la venta (⭐ = el plan empata). Puedes asignarla aunque el tamaño no empate exacto.</div>
+      ${_licListaFloja?`<div style="font-size:11px;color:#c0392b;margin:-6px 0 10px;">⚠️ <b>Ninguna de estas ventas declara un plan de licencia.</b> Se muestran todas para no dejarte sin opción, pero revisa bien: puede que esta clave todavía no tenga a quién entregarse.</div>`:''}
       <div style="display:flex;gap:8px;"><button onclick="licAsignarManualOk('${claveId}')" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Asignar y avisar</button><button onclick="solCerrarModal()" style="background:none;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`
     :`<div style="font-size:12px;color:var(--text3);padding:6px 0 12px;">No hay ventas pendientes de clave en este momento. (Solo aparecen las solicitudes con pago validado cuyo concepto es una licencia.)</div>
       <button onclick="solCerrarModal()" style="background:none;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cerrar</button>`}`);
