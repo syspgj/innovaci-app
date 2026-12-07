@@ -192,16 +192,39 @@ async function diagnosticarPermisosDocuments(sessionName) {
     if (!json.success) return `No se pudo consultar describe(Documents): ${JSON.stringify(json.error || json)}`;
     const campoFolder = (json.result?.fields || []).find((f) => f.name === 'folderid');
     const carpetas = campoFolder?.picklistValues || campoFolder?.referenceTo || null;
+    // Jp, 2026-12-07: el describe de Vtiger casi nunca expone folderid como
+    // picklist, así que ese mensaje confundía más que ayudar. Ahora se dice
+    // qué carpeta se usó de verdad y si se pudo leer una existente.
+    const folderUsado = _folderIdCache ? `folderid leído de un documento real: ${_folderIdCache}` : 'no se pudo leer ningún folderid existente (se usó T2)';
     return carpetas
-      ? `Carpetas/valores disponibles para "folderid" según Vtiger: ${JSON.stringify(carpetas).slice(0, 500)}`
-      : 'El describe del módulo Documents no trae opciones de carpeta visibles para este usuario — probable falta de permiso de Crear en Documents para el usuario de integración (revisar Configuración → Roles en Vtiger).';
+      ? `${folderUsado}. Carpetas según describe: ${JSON.stringify(carpetas).slice(0, 300)}`
+      : `${folderUsado}. Si el folderid es correcto y aun así se niega, es permiso de Crear en el módulo Documents para el usuario de integración (Vtiger → Configuración → Roles).`;
   } catch (e) {
     return `No se pudo diagnosticar (describe falló): ${String(e?.message || e)}`;
   }
 }
 
+// Jp, 2026-12-07: el ACCESS_DENIED volvió, ahora 3 de 3 con Manuel, y siguió
+// fallando incluso reintentando con el usuario de integración — así que NO es
+// el assigned_user_id. Queda la otra sospecha vieja: el folderid 'T2' estaba
+// adivinado. En vez de adivinar, se lee el folderid de un documento que YA
+// existe en este Vtiger; si no se puede, se cae a 'T2' como antes.
+let _folderIdCache = null;
+async function obtenerFolderIdValido(sessionName) {
+  if (_folderIdCache) return _folderIdCache;
+  try {
+    const q = encodeURIComponent('select folderid from Documents limit 1;');
+    const url = `${VTIGER_BASE_URL}/webservice.php?operation=query&sessionName=${encodeURIComponent(sessionName)}&query=${q}`;
+    const json = await fetch(url).then((r) => r.json());
+    const f = json?.success && Array.isArray(json.result) ? json.result[0]?.folderid : null;
+    if (f) { _folderIdCache = String(f); return _folderIdCache; }
+  } catch (e) { /* se cae al valor de antes */ }
+  return 'T2';
+}
+
 async function crearDocumentoVtiger(sessionName, nombreArchivo, urlFirmada, notas, assignedUserId) {
   const ext = (nombreArchivo.split('.').pop() || '').toLowerCase();
+  const folderId = await obtenerFolderIdValido(sessionName);
   const record = {
     notes: notas || nombreArchivo,
     filename: nombreArchivo,
@@ -209,7 +232,7 @@ async function crearDocumentoVtiger(sessionName, nombreArchivo, urlFirmada, nota
     filelocationtype: 'E', // E = External URL (no se sube el binario a Vtiger, solo se liga)
     fileurl: urlFirmada,
     filestatus: 1,
-    folderid: 'T2', // carpeta raíz por defecto de Vtiger — si esta instalación usa otra, ajustar aquí
+    folderid: folderId, // leído de un documento real de este Vtiger (antes era 'T2' adivinado)
     assigned_user_id: assignedUserId, // Jp, 2026-10-14: faltaba — causaba el ACCESS_DENIED del primer intento
   };
   const body = new URLSearchParams({ operation: 'create', sessionName, element: JSON.stringify(record), elementType: 'Documents' });
