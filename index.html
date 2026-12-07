@@ -42876,13 +42876,44 @@ function mostrarNovedades(){
 // esa cantidad queda "pendiente" y se reintenta al dar de alta paquetes.
 // ════════════════════════════════════════════════════════════════════════════
 let _timFiltro='disponible', _timRows=[], _solTimbres={}, _timImport=[];
-function timCantidadDeConcepto(txt){
+// Jp, 2026-12-07 (RADIACIÓN Y DOSIMETRÍA, INN777): el concepto era "Paquete de
+// 2,000 timbres + Paquete de 50 timbres + Paquete de 50 timbres" y el sistema
+// solo mandó el de 2,000. La causa: aquí se usaba .match(), que devuelve SOLO
+// la primera coincidencia. Ahora se leen todos los paquetes del concepto.
+// Devuelve, por ejemplo, [2000, 50, 50].
+function timPaquetesDeConcepto(txt){
   const t=String(txt||'');
-  if(!/timbr/i.test(t)) return null;
-  const m=t.match(/(\d[\d,\.]*)\s*timbres/i)||t.match(/PQ\s*(\d[\d,\.]*)/i);
-  if(!m) return null;
-  const n=parseInt(m[1].replace(/[,\.]/g,''),10);
+  if(!/timbr/i.test(t)) return [];
+  const out=[];
+  // "Paquete de 2,000 timbres", "2 paquetes de 50 timbres", "Paquete de 50 timbres x2"
+  const re=/(?:(\d+)\s*(?:x\s*)?paquetes?\s*(?:de\s*)?)?(\d[\d,\.]*)\s*timbres(?:\s*x\s*(\d+))?/gi;
+  let m;
+  while((m=re.exec(t))!==null){
+    const cant=parseInt(String(m[2]).replace(/[,\.]/g,''),10);
+    if(!(cant>0)) continue;
+    const veces=Math.max(1, parseInt(m[1]||m[3]||'1',10)||1);
+    for(let i=0;i<veces;i++) out.push(cant);
+  }
+  if(!out.length){
+    const pq=t.match(/PQ\s*(\d[\d,\.]*)/i);
+    if(pq){ const c=parseInt(pq[1].replace(/[,\.]/g,''),10); if(c>0) out.push(c); }
+  }
+  return out;
+}
+// Total de timbres de la solicitud (suma de todos sus paquetes).
+function timCantidadDeConcepto(txt){
+  const ps=timPaquetesDeConcepto(txt);
+  if(!ps.length) return null;
+  const n=ps.reduce((a,b)=>a+b,0);
   return n>0?n:null;
+}
+// Paquetes que FALTAN por entregar: los del concepto menos los ya asignados.
+function timPaquetesPendientes(r){
+  const pedidos=timPaquetesDeConcepto(r&&r.concepto);
+  const ya=(_solTimbres[r&&r.id]||[]).map(p=>Number(p.cantidad));
+  const faltan=[...pedidos];
+  ya.forEach(c=>{ const i=faltan.indexOf(c); if(i>=0) faltan.splice(i,1); });
+  return faltan;
 }
 function timFmtN(n){return Number(n||0).toLocaleString('es-MX');}
 async function timCargarDeSolicitudes(ids){
@@ -42898,9 +42929,11 @@ function timCopiar(txt){
 function timTarjetaHtml(r,esDir,esVend){
   const n=r.timbres_cantidad||timCantidadDeConcepto(r.concepto);
   const caja=(color,bg,html)=>`<div style="background:${bg};border:1px solid ${color};border-radius:8px;padding:7px 10px;margin-top:7px;font-size:12px;">${html}</div>`;
-  if(r.timbres_estado==='asignados'){
+  if(r.timbres_estado==='asignados'||r.timbres_estado==='parcial'){
     const ps=_solTimbres[r.id]||[];
     const claves=ps.map(p=>`<span style="display:inline-flex;align-items:center;gap:5px;margin:2px 8px 2px 0;"><span style="font-family:'JetBrains Mono',monospace;font-weight:700;">${solEsc(p.clave)}</span> <span style="color:var(--text3);">(${timFmtN(p.cantidad)})</span><button onclick="timCopiar('${solEsc(p.clave)}')" style="border:1px solid var(--border);background:#fff;border-radius:5px;font-size:10px;padding:1px 6px;cursor:pointer;">Copiar</button></span>`).join('');
+    const _falt=timPaquetesPendientes(r);
+    if(_falt.length) return caja('#f5a35a','#fff8ef',`🎟 <b>Entrega incompleta.</b> Entregados: ${claves||'—'}.<br>⚠️ <b>Falta:</b> ${_falt.map(c=>timFmtN(c)+' timbres').join(' + ')}.${esDir?` <button onclick="timAsignarManualModal('${r.id}')" style="border:1px solid var(--border);background:#fff;border-radius:5px;font-size:10px;padding:2px 8px;cursor:pointer;font-weight:600;">Asignar lo que falta</button>`:''}`);
     return caja('#9fd3d0','#eef6f6',`🎟 <b>Timbres asignados${n?' ('+timFmtN(n)+')':''}:</b> ${claves||'—'}${esDir?` <button onclick="timAsignarManualModal('${r.id}')" style="border:1px solid var(--border);background:#fff;border-radius:5px;font-size:10px;padding:1px 6px;cursor:pointer;">+ otro paquete</button>`:''}
       <div style="margin-top:5px;font-size:11px;color:${r.timbres_correo_at?'#2E7D32':'#B45309'};">${r.timbres_correo_at?'✉️ Correo enviado el '+new Date(r.timbres_correo_at).toLocaleString('es-MX'):'⚠️ Correo al vendedor sin enviar'+(r.timbres_correo_error?' ('+solEsc(r.timbres_correo_error)+')':'')}${esDir?` <button onclick="timReenviarCorreo('${r.id}')" style="border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:5px;font-size:10px;padding:1px 8px;cursor:pointer;font-weight:700;margin-left:4px;">📧 ${r.timbres_correo_at?'Reenviar':'Enviar'} correo</button>`:''}</div>`);
   }
@@ -42923,19 +42956,35 @@ async function timAvisarVendedor(solId){
   }catch(e){return {ok:false,error:String(e?.message||e)};}
 }
 // Asigna a la solicitud `r` un paquete: el indicado (paq) o el disponible más antiguo de su cantidad.
-async function timAsignar(r,paq){
-  let n=r.timbres_cantidad||timCantidadDeConcepto(r.concepto);
+// Toma UN paquete disponible de la cantidad pedida y lo marca asignado.
+async function timTomarPaquete(r,cantidad,paq){
   let cands=[];
-  if(paq){cands=[paq];n=n||paq.cantidad;}
+  if(paq) cands=[paq];
   else{
-    if(!n) return {estado:'sin_cantidad'};
-    const {data}=await sb.from('timbres_paquetes').select('id,clave,cantidad').eq('estatus','disponible').eq('cantidad',n).order('fecha_compra',{ascending:true}).order('created_at',{ascending:true}).limit(8);
+    const {data}=await sb.from('timbres_paquetes').select('id,clave,cantidad').eq('estatus','disponible').eq('cantidad',cantidad).order('fecha_compra',{ascending:true}).order('created_at',{ascending:true}).limit(8);
     cands=data||[];
   }
-  let got=null;
   for(const c of cands){
     const {data:upd,error}=await sb.from('timbres_paquetes').update({estatus:'asignado',solicitud_id:r.id,asignado_at:new Date().toISOString(),asignado_por:userProfile?.nombre||'Dirección'}).eq('id',c.id).eq('estatus','disponible').select('id,clave,cantidad');
-    if(!error&&upd&&upd.length){got=upd[0];break;}
+    if(!error&&upd&&upd.length) return upd[0];
+  }
+  return null;
+}
+async function timAsignar(r,paq){
+  let n=r.timbres_cantidad||timCantidadDeConcepto(r.concepto);
+  let got=null, entregados=[], faltantes=[];
+  if(paq){
+    got=await timTomarPaquete(r,paq.cantidad,paq);
+    if(got) entregados.push(got);
+    n=n||paq.cantidad;
+  }else{
+    const pendientes=timPaquetesPendientes(r);
+    if(!pendientes.length&&!n) return {estado:'sin_cantidad'};
+    // Se entrega UN paquete por cada uno del concepto: 2,000 + 50 + 50 son tres.
+    for(const cant of pendientes){
+      const g=await timTomarPaquete(r,cant);
+      if(g){ entregados.push(g); if(!got) got=g; } else faltantes.push(cant);
+    }
   }
   if(!got){
     const patch={timbres_cantidad:n,timbres_estado:'pendiente',timbres_visto:false};
@@ -42943,21 +42992,23 @@ async function timAsignar(r,paq){
     Object.assign(r,patch);
     return {estado:'pendiente',n};
   }
-  const patch={timbres_cantidad:n,timbres_estado:'asignados',timbres_visto:false};
+  // Si faltó alguno de los paquetes, la solicitud NO queda como completa.
+  const patch={timbres_cantidad:n,timbres_estado:faltantes.length?'parcial':'asignados',timbres_visto:false};
   const {error:e2}=await sb.from('solicitudes_factura').update(patch).eq('id',r.id);
   if(e2) return {estado:'error',error:e2.message};
   Object.assign(r,patch);
-  (_solTimbres[r.id]=_solTimbres[r.id]||[]).push(got);
-  if(r.pipeline_vendedor_id) pipeComentarioCrmLibre(r.pipeline_vendedor_id,`[Facturación] 📦 TIMBRES ENTREGADOS\nPaquete de ${timFmtN(got.cantidad)} timbres · Serie/clave: ${got.clave}`,r.vendedor_id);
+  entregados.forEach(g=>{(_solTimbres[r.id]=_solTimbres[r.id]||[]).push(g);});
+  if(r.pipeline_vendedor_id) pipeComentarioCrmLibre(r.pipeline_vendedor_id,`[Facturación] 📦 TIMBRES ENTREGADOS\n${entregados.map(g=>`Paquete de ${timFmtN(g.cantidad)} timbres · Serie/clave: ${g.clave}`).join('\n')}`,r.vendedor_id);
   const correo=await timAvisarVendedor(r.id);
   try{
     const pc=correo.ok?{timbres_correo_at:new Date().toISOString(),timbres_correo_error:null}:{timbres_correo_error:String(correo.error||'error').slice(0,300)};
     await sb.from('solicitudes_factura').update(pc).eq('id',r.id);Object.assign(r,pc);
   }catch(e){}
-  return {estado:'asignados',clave:got.clave,correo};
+  return {estado:faltantes.length?'parcial':'asignados',clave:entregados.map(g=>g.clave).join(', '),entregados,faltantes,correo};
 }
 function timMensajeResultado(r,res){
   if(res.estado==='asignados') return `🎟 Timbres asignados a ${r.cliente_nombre}: ${res.clave}.\nSe le avisó a ${r.vendedor_nombre||'el vendedor'} en la app${res.correo?.ok?' y por correo':' (el correo no se pudo enviar: '+(res.correo?.error||'—')+')'}.`;
+  if(res.estado==='parcial') return `⚠️ Entregados a ${r.cliente_nombre}: ${res.clave}.\n\nFALTAN por entregar: ${(res.faltantes||[]).map(c=>'un paquete de '+timFmtN(c)).join(', ')} — no hay disponibles en inventario. Dalos de alta en Finanzas › Timbres y se asignan solos.`;
   if(res.estado==='pendiente') return `⚠️ No hay un paquete disponible de ${timFmtN(res.n)} timbres. La solicitud de ${r.cliente_nombre} quedó pendiente de timbres; cuando des de alta uno se asignará.`;
   if(res.estado==='sin_cantidad') return 'No pude leer la cantidad de timbres del concepto. Asigna el paquete manualmente.';
   return 'No se pudieron asignar los timbres: '+(res.error||'error');
@@ -42992,19 +43043,31 @@ async function timAsignarManualModal(solId){
   const r=_solRows.find(x=>x.id===solId);if(!r) return;
   const {data}=await sb.from('timbres_paquetes').select('id,clave,cantidad,fecha_compra').eq('estatus','disponible').order('fecha_compra',{ascending:true});
   const n=r.timbres_cantidad||timCantidadDeConcepto(r.concepto);
-  const ps=(data||[]).sort((a,b)=>(a.cantidad===n?0:1)-(b.cantidad===n?0:1));
+  // Jp, 2026-12-07: antes se listaban TODOS los paquetes disponibles, así que
+  // se le podía mandar al cliente uno de 5,000 cuando compró uno de 50. Ahora
+  // solo se ofrecen las cantidades que faltan de ESTA compra.
+  const faltan=timPaquetesPendientes(r);
+  const permitidas=new Set(faltan);
+  const todos=data||[];
+  const ps=permitidas.size?todos.filter(p=>permitidas.has(Number(p.cantidad))):todos;
+  const hayOtros=permitidas.size&&todos.length>ps.length;
   window._timDisp=ps;
+  window._timFaltan=faltan;
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:4px;">🎟 Asignar paquete de timbres</div>
-    <div style="font-size:12px;color:var(--text2);margin-bottom:12px;">${solEsc(r.cliente_nombre)} · ${solEsc(r.concepto)}${n?` · pidió <b>${timFmtN(n)}</b>`:''}</div>
-    ${ps.length?`<select id="timPaqSel" style="${SOL_INPUT_STYLE}">${ps.map(p=>`<option value="${p.id}">${solEsc(p.clave)} · ${timFmtN(p.cantidad)} timbres${p.cantidad===n?' ✓ coincide':''}${p.fecha_compra?' · '+solFecha(p.fecha_compra):''}</option>`).join('')}</select>`:'<div style="font-size:12px;color:#B45309;">No hay paquetes disponibles. Da de alta uno en Finanzas › Timbres.</div>'}
+    <div style="font-size:12px;color:var(--text2);margin-bottom:6px;">${solEsc(r.cliente_nombre)} · ${solEsc(r.concepto)}</div>
+    ${faltan.length?`<div style="font-size:12px;background:#eef6f6;border:1px solid #9fd3d0;border-radius:8px;padding:7px 10px;margin-bottom:10px;">Falta entregar de esta compra: <b>${faltan.map(c=>timFmtN(c)+' timbres').join(' + ')}</b>.</div>`:(permitidas.size===0&&n?`<div style="font-size:12px;color:#2E7D32;background:#eefaf2;border:1px solid #9fd8b6;border-radius:8px;padding:7px 10px;margin-bottom:10px;">Esta compra ya tiene entregados todos sus paquetes. Si asignas otro, será adicional a lo comprado.</div>`:'')}
+    ${ps.length?`<select id="timPaqSel" style="${SOL_INPUT_STYLE}">${ps.map(p=>`<option value="${p.id}">${solEsc(p.clave)} · ${timFmtN(p.cantidad)} timbres${p.fecha_compra?' · '+solFecha(p.fecha_compra):''}</option>`).join('')}</select>${hayOtros?`<div style="font-size:11px;color:var(--text3);margin-top:4px;">Se ocultaron los paquetes de otras cantidades: no corresponden a lo que compró este cliente.</div>`:''}`:`<div style="font-size:12px;color:#B45309;">${permitidas.size?`No hay paquetes disponibles de ${faltan.map(c=>timFmtN(c)).join(' ni ')} timbres. Dalos de alta en Finanzas › Timbres.`:'No hay paquetes disponibles. Da de alta uno en Finanzas › Timbres.'}</div>`}
     <div style="display:flex;gap:8px;margin-top:12px;">${ps.length?`<button onclick="timAsignarManualOk('${solId}')" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Asignar</button>`:''}<button onclick="solCerrarModal()" style="background:none;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`);
 }
 async function timAsignarManualOk(solId){
   const r=_solRows.find(x=>x.id===solId);if(!r) return;
   const id=document.getElementById('timPaqSel')?.value;
   const p=(window._timDisp||[]).find(x=>x.id===id);if(!p) return;
-  const n=r.timbres_cantidad||timCantidadDeConcepto(r.concepto);
-  if(n&&p.cantidad!==n&&!confirm(`El paquete es de ${timFmtN(p.cantidad)} y la solicitud pide ${timFmtN(n)}. ¿Asignarlo de todos modos?`)) return;
+  const faltan=window._timFaltan||[];
+  if(faltan.length&&!faltan.includes(Number(p.cantidad))){
+    return alert(`No se puede asignar un paquete de ${timFmtN(p.cantidad)} timbres: de esta compra falta entregar ${faltan.map(c=>timFmtN(c)).join(' y ')}.`);
+  }
+  if(!faltan.length&&!confirm(`Esta compra ya tiene entregados todos sus paquetes.\n\nVas a asignarle uno ADICIONAL de ${timFmtN(p.cantidad)} timbres, que no se le facturó. ¿Continuar?`)) return;
   const res=await timAsignar(r,p);
   solCerrarModal();
   alert(timMensajeResultado(r,res));
