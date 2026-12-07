@@ -40794,11 +40794,21 @@ async function solCargarListaVendedor(){
 }
 // Jp, 2026-11-20: lista del vendedor con filtros (por default solo Pendientes, para
 // que no haya que bajar hasta abajo) + sección de comprobantes de servidores cloud.
+// Jp, 2026-12-07: los servidores en la nube salían DOS veces: arriba en la
+// sección morada (que lee fact_ingresos CLOUD sin cobrar) y abajo como
+// solicitud facturada sin pago validado. Es el mismo movimiento. Se queda
+// arriba, que es donde se sube el comprobante y se valida, y se quita de la
+// lista de abajo mientras siga ahí.
+function solCloudYaArriba(cloud){
+  const ids=new Set((cloud||[]).map(f=>f.id).filter(Boolean));
+  return r=>!(r && r.fact_ingreso_id && ids.has(r.fact_ingreso_id));
+}
 function solPintarListaVendedor(){
   const cont=document.getElementById('sfLista'); if(!cont) return;
   const cloud=window._solCloudPend||[];
+  const _noDup=solCloudYaArriba(cloud);
   const por={
-    pendientes:_solRows.filter(r=> r.estado!=='cancelada' && r.estado!=='cerrada' && (!r.factura_folio || !r.pago_validado)),
+    pendientes:_solRows.filter(r=> r.estado!=='cancelada' && r.estado!=='cerrada' && (!r.factura_folio || !r.pago_validado)).filter(_noDup),
     cerradas:_solRows.filter(r=> r.estado==='cerrada' || (r.factura_folio && r.pago_validado)),
     todas:_solRows,
   };
@@ -41441,9 +41451,14 @@ function solRefrescar(){
   if(rol==='director'||rol==='administracion'){ if(_solContenedor) renderSolFacturaGestion(_solContenedor); }
   else renderSolFacturaVendedor();
 }
+// Jp, 2026-12-07 (RAMTAV CONTADORES): la solicitud "desapareció" — en realidad
+// alguien la canceló desde aquí, pero no quedaba ni quién ni cuándo, así que no
+// había forma de saberlo. Ahora se guarda el rastro y el aviso es explícito.
 async function solCancelar(id){
-  if(!confirm('¿Cancelar esta solicitud?')) return;
-  const {error}=await sb.from('solicitudes_factura').update({estado:'cancelada'}).eq('id',id);
+  const _r=(_solRows||[]).find(x=>x.id===id);
+  const _quien=userProfile?.nombre||'—';
+  if(!confirm(`¿Cancelar esta solicitud?\n\n${_r?(_r.cliente_nombre||'')+' · '+(_r.concepto||''):''}\n\nDesaparece de las listas de pendientes y queda solo de lectura. Se registrará a tu nombre (${_quien}).`)) return;
+  const {error}=await sb.from('solicitudes_factura').update({estado:'cancelada',cancelada_at:new Date().toISOString(),cancelada_por:_quien}).eq('id',id);
   if(error) return alert('No se pudo cancelar: '+error.message);
   solRefrescar();
 }
@@ -42026,10 +42041,11 @@ async function renderSolFacturaGestion(el,skipLoad){
   const _cloudPend=window._solCloudPendCache||[]; // Servidores cloud sin comprobante
   window._solCloudPend=_cloudPend; // para que los modales (validar/comprobante) encuentren la factura
   const _pgGrupos=window._pgGrupos||[]; // Grupos de pago por validar
-  const por={validar:_solRows.filter(r=>!r.devuelta_motivo&&!r.pago_validado&&(r.estado==='solicitada'||r.estado==='facturada')),
+  const _noDup=solCloudYaArriba(_cloudPend);
+  const por={validar:_solRows.filter(r=>!r.devuelta_motivo&&!r.pago_validado&&(r.estado==='solicitada'||r.estado==='facturada')).filter(_noDup),
     facturar:_solRows.filter(r=>!r.devuelta_motivo&&(r.estado==='pago_validado'||r.estado==='pendiente_pago')),
     devueltas:_solRows.filter(r=>r.devuelta_motivo&&!['cancelada','cerrada'].includes(r.estado)),
-    pendientes:_solRows.filter(r=>['solicitada','pendiente_pago','pago_validado','facturada'].includes(r.estado)),
+    pendientes:_solRows.filter(r=>['solicitada','pendiente_pago','pago_validado','facturada'].includes(r.estado)).filter(_noDup),
     vencidos:_solRows.filter(r=>{const d=solDiasPagoVencido(r);return d!==null&&d>=0;}),
     sin_gen:_solRows.filter(r=>solAcadPendienteAsignar(r)&&(Date.now()-new Date(r.created_at).getTime())<=60*86400000),
     todas:_solRows};
@@ -42160,7 +42176,13 @@ function solCasar(){
     // y los movimientos también, el banco desempata antes de mandarla a "varios".
     if(exactos.length>1){
       const b=solBancoNorm(r.pago_banco);
-      if(b){ const mismoBanco=exactos.filter(m=>solBancoDeMov(m)===b); if(mismoBanco.length) exactos=mismoBanco; }
+      // Jp, 2026-12-07 (CLARA TELMA LUNA GARCIA): el movimiento de BBVA decía
+      // "PAGO CUENTA DE TERCERO" y NO nombraba al banco — una transferencia
+      // dentro del mismo banco casi nunca lo nombra. Antes se exigía que el
+      // movimiento dijera el banco, así que ninguno "coincidía" y se mostraban
+      // los tres. La regla correcta: se descarta el que diga OTRO banco; el que
+      // no diga ninguno se conserva, porque no contradice nada.
+      if(b){ const compatibles=exactos.filter(m=>{const mb=solBancoDeMov(m);return !mb||mb===b;}); if(compatibles.length) exactos=compatibles; }
     }
     let tipo,cands=exactos;
     if(exactos.length===1) tipo='coincide';
