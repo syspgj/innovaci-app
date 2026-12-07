@@ -41070,6 +41070,7 @@ function solTarjeta(r,modo){
       ${cancel?'<span style="font-size:11px;color:var(--text3);font-weight:600;align-self:center;">🚫 Solicitud cancelada — sin acciones</span>':''}
       ${!cancel&&r.crm_link?`<a href="${solEsc(r.crm_link)}" target="_blank" rel="noopener" style="border:1px solid var(--border);border-radius:6px;padding:5px 11px;font-size:11px;font-weight:600;color:var(--text2);text-decoration:none;">🔗 CRM</a>`:''}
       ${!cancel&&(esDir||esAdm)?btn('📋 Copiar datos',`solCopiarDatos('${r.id}')`):''}
+      ${(esDir||esAdm)?btn('🕘 Historial',`bitHistorialModal('solicitudes_factura','${r.id}',${JSON.stringify(solEsc((r.cliente_nombre||'')+' · '+(r.concepto||'')).slice(0,120))})`):''}
       ${!cancel&&(esDir||esAdm)&&r.factura_folio&&!r.fact_ingreso_id?btn('📊 Registrar en ingresos',`solCargarFinanzasBtn('${r.id}')`,'#1B4D6E'):''}
       ${!cancel&&(esDir||esAdm)&&r.fact_ingreso_id?'<span style="font-size:11px;color:#2E7D32;font-weight:700;align-self:center;">📊 En Finanzas ✓</span>':''}
       ${!cancel&&(esDir||esAdm)&&r.tipo==='con_pago'?btn('💵 Pagos',`solPagosModal('${r.id}')`,'#0f8b8d'):''}
@@ -41082,6 +41083,67 @@ function solTarjeta(r,modo){
       ${cancel?'':solCancelFactBotones(r,esDir,esAdm,esVend,btn)}
     </div>
   </div>`;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// HISTORIAL DE MOVIMIENTOS (Jp, 2026-12-07, a raíz del caso RAMTAV)
+// Lee bitacora_movimientos, que llenan disparadores en la base: registra pase
+// por donde pase el cambio (pantalla, cron o SQL directo). Solo Dirección y
+// Administración pueden leerla (política RLS).
+// ════════════════════════════════════════════════════════════════════════════
+const BIT_ETIQUETAS={estado:'Estado',monto_total:'Total',concepto:'Concepto',rfc:'RFC',
+  cliente_nombre:'Razón social',regimen:'Régimen fiscal',uso_cfdi:'Uso de CFDI',
+  forma_pago:'Forma de pago',metodo_pago:'Método de pago',pago_validado:'Pago validado',
+  pago_validado_por:'Validado por',pago_banco:'Banco del pago',pago_monto:'Monto del pago',
+  pago_fecha:'Fecha del pago',factura_serie:'Serie',factura_folio:'Folio',
+  facturada_por:'Facturada por',devuelta_motivo:'Motivo de devolución',devuelta_por:'Devuelta por',
+  cancelada_por:'Cancelada por',cancelada_at:'Cancelada el',notas:'Notas',
+  monto_mensual:'Monto mensual',cobrado:'Cobrado',fact_ingreso_id:'Ligada a Finanzas'};
+const bitEtiqueta=c=>BIT_ETIQUETAS[c]||String(c||'').replace(/_/g,' ');
+function bitValor(v){
+  if(v===null||v===undefined||v==='') return '<span style="color:var(--text3);">(vacío)</span>';
+  if(typeof v==='boolean') return v?'sí':'no';
+  if(typeof v==='object') return solEsc(JSON.stringify(v).slice(0,120));
+  const t=String(v);
+  return solEsc(t.length>140?t.slice(0,140)+'…':t);
+}
+function bitFechaHora(iso){
+  try{ return new Date(iso).toLocaleString('es-MX',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
+  catch(e){ return String(iso||''); }
+}
+async function bitHistorialModal(tabla,registroId,titulo){
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">🕘 Historial de movimientos</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc(titulo||'')}</div>
+    <div id="bitCuerpo" style="font-size:12px;color:var(--text3);">Cargando…</div>
+    <div style="margin-top:12px;"><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 16px;font-size:12px;cursor:pointer;">Cerrar</button></div>`,720);
+  const cuerpo=()=>document.getElementById('bitCuerpo');
+  const {data,error}=await sb.from('bitacora_movimientos')
+    .select('id,ocurrio_at,accion,usuario_nombre,campos,antes,despues')
+    .eq('tabla',tabla).eq('registro_id',registroId)
+    .order('ocurrio_at',{ascending:false}).limit(100);
+  const c=cuerpo(); if(!c) return;
+  if(error){ c.innerHTML=`<div style="color:#c0392b;">No se pudo leer el historial: ${solEsc(error.message)}</div>`; return; }
+  if(!data||!data.length){
+    c.innerHTML='<div>Sin movimientos registrados. La bitácora empezó a grabar el 7 de diciembre de 2026: lo anterior a esa fecha no quedó guardado.</div>';
+    return;
+  }
+  const ICONO={alta:['➕','#2E7D32'],cambio:['✏️','#1B4D6E'],baja:['🗑️','#c0392b']};
+  c.innerHTML=data.map(m=>{
+    const [ic,col]=ICONO[m.accion]||['•','var(--text2)'];
+    const esSistema=m.usuario_nombre==='sistema';
+    const filas=(m.campos||[]).map(k=>`<div style="display:flex;gap:6px;flex-wrap:wrap;padding:2px 0;">
+        <span style="font-weight:600;color:var(--text2);min-width:130px;">${solEsc(bitEtiqueta(k))}</span>
+        <span style="color:var(--text3);text-decoration:line-through;">${bitValor((m.antes||{})[k])}</span>
+        <span style="color:var(--text3);">→</span>
+        <span style="color:var(--navy);font-weight:600;">${bitValor((m.despues||{})[k])}</span>
+      </div>`).join('');
+    return `<div style="border-left:3px solid ${col};background:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;margin-bottom:8px;">
+      <div style="font-size:12px;font-weight:700;color:${col};">${ic} ${m.accion==='alta'?'Creada':m.accion==='baja'?'Eliminada':'Modificada'}
+        <span style="font-weight:600;color:var(--text2);">· ${solEsc(esSistema?'proceso automático':m.usuario_nombre)}</span></div>
+      <div style="font-size:11px;color:var(--text3);margin-bottom:4px;">${bitFechaHora(m.ocurrio_at)}</div>
+      ${filas||'<div style="font-size:11px;color:var(--text3);">(sin detalle de campos)</div>'}
+    </div>`;
+  }).join('');
 }
 // Candado de pedido: banner + autorización de Dirección (Jp, 2026-11-24).
 function solPedidoBannerHtml(r,esDir){
@@ -41208,6 +41270,20 @@ function solCorregirModal(id){
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 12px;">
       ${solFld('Total a facturar (con IVA)',`<input id="srTotal" type="number" step="0.01" value="${solEsc(r.monto_total||'')}" style="${SOL_INPUT_STYLE}">`)}
       ${solFld('RFC del cliente',`<input id="srRfc" value="${solEsc(r.rfc||'')}" style="${SOL_INPUT_STYLE}text-transform:uppercase;">`)}
+    </div>
+    ${/* Jp, 2026-12-07 (CRISTIAN CARRILLO GOMEZ): se devolvió por "DATOS FISCALES
+         INCORRECTOS" y el vendedor solo podía cambiar el RFC — ni razón social,
+         ni régimen, ni uso de CFDI estaban en este formulario, así que no había
+         forma de corregir lo que se le pidió. */''}
+    <div style="border:1px solid #f5a35a;background:#fffaf5;border-radius:8px;padding:9px 11px;margin-bottom:10px;">
+      <div style="font-size:12px;font-weight:700;color:#9a3412;margin-bottom:6px;">🧾 Datos fiscales</div>
+      ${solFld('Razón social (como viene en la constancia)',`<input id="srRazon" value="${solEsc(r.cliente_nombre||'')}" style="${SOL_INPUT_STYLE}text-transform:uppercase;">`)}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 12px;">
+        ${solFld('Régimen fiscal',solSelect('srReg',SOL_REGIMENES,r.regimen||SOL_REGIMENES[0]))}
+        ${solFld('Uso de CFDI',solSelect('srUso',SOL_USOS,r.uso_cfdi||'Gastos en general'))}
+        ${solFld('Forma de pago',solSelect('srForma',SOL_FORMAS,r.forma_pago||SOL_FORMAS[0]))}
+        ${solFld('Método de pago',solSelect('srMetodo',SOL_METODOS,r.metodo_pago||'PUE'))}
+      </div>
     </div>
     <div id="srFactABox" style="margin-bottom:8px;"></div>
     ${solFld('Notas para facturación (opcional)',`<input id="srNotas" value="${solEsc(r.notas||'')}" style="${SOL_INPUT_STYLE}">`)}
@@ -41361,7 +41437,11 @@ async function solCorregirGuardar(id){
     rfcFinal=(factA.rfc||rfc).toUpperCase();
     notaFactA=`🧾 FACTURAR A OTRA RAZÓN SOCIAL: ${factA.razon_social||''}${factA.num_cliente?' (#'+factA.num_cliente+')':''} · RFC ${rfcFinal} — la venta es de ${r.cliente_nombre}. `;
   }
+  const _razon=v('srRazon').toUpperCase()||r.cliente_nombre;
   const upd={concepto,monto_total:total,rfc:rfcFinal,
+    cliente_nombre:_razon,
+    regimen:v('srReg')||r.regimen, uso_cfdi:v('srUso')||r.uso_cfdi,
+    forma_pago:v('srForma')||r.forma_pago, metodo_pago:v('srMetodo')||r.metodo_pago,
     notas:(notaFactA+(nota?nota+' ':'')+`[↩ Corregida el ${todayLocal()} tras devolución: ${r.devuelta_motivo}]`).slice(0,900),
     asistente:ac.asistentes[0]?{...ac.asistentes[0],curso:ac.generaciones.map(g=>g.clave).join(' + ')}:null,
     generacion_id:ac.generaciones[0]?.id||null,
