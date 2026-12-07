@@ -271,12 +271,28 @@ export default async function handler(req, res) {
     const assignedUserId = await resolverAssignedUserId(vendedor_usuario_id || fila.subido_por);
     const urlFirmada = await crearUrlFirmada(fila.storage_path);
     const sessionName = await vtigerLogin();
-    let documento;
+    // Jp, 2026-12-07 (cotización VULCAFRIO): el create falló con ACCESS_DENIED
+    // asignándolo al vendedor (19x25), después de 185 documentos suyos que sí
+    // entraron. Vtiger niega de vez en cuando el assigned_user_id de un usuario
+    // normal; el usuario de integración nunca es rechazado. Antes de darlo por
+    // perdido se reintenta a su nombre: el documento SÍ llega al CRM, solo
+    // queda asignado a "Innovaci OS" en lugar del vendedor, y se deja la nota.
+    let documento, avisoAsignado = null;
     try {
       documento = await crearDocumentoVtiger(sessionName, fila.nombre_archivo, urlFirmada, `Subido desde App VENTAS`, assignedUserId);
     } catch (eCrear) {
-      const diagnostico = await diagnosticarPermisosDocuments(sessionName);
-      throw new Error(`${eCrear?.message || eCrear} — ${diagnostico}`);
+      const msg = String(eCrear?.message || eCrear);
+      const puedeReintentar = /ACCESS_DENIED/i.test(msg) && assignedUserId !== VTIGER_USUARIO_RESPALDO;
+      if (puedeReintentar) {
+        try {
+          documento = await crearDocumentoVtiger(sessionName, fila.nombre_archivo, urlFirmada, `Subido desde App VENTAS`, VTIGER_USUARIO_RESPALDO);
+          avisoAsignado = `Vtiger rechazó asignarlo a ${assignedUserId}; quedó a nombre del usuario de integración.`;
+        } catch (e2) { /* se reporta abajo con el diagnóstico */ }
+      }
+      if (!documento) {
+        const diagnostico = await diagnosticarPermisosDocuments(sessionName);
+        throw new Error(`${msg} — ${diagnostico}`);
+      }
     }
 
     let relacionError = null;
@@ -296,7 +312,7 @@ export default async function handler(req, res) {
       crm_documento_id: documento.id || documento.documentsid || null,
       crm_comentario_id: crm_comentario_id || null,
       crm_sync_estatus: relacionError ? 'error' : 'ok',
-      crm_sync_error: relacionError,
+      crm_sync_error: relacionError || avisoAsignado,
     });
 
     return res.status(200).json({ ok: true, crm_documento_id: documento.id || documento.documentsid || null, relacion_error: relacionError });
