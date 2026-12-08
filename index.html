@@ -32268,6 +32268,7 @@ function repLecturas(x){
 const FIN_TABS=[
   {id:'nomina',    label:'👥 Nómina'},
   {id:'proy_nomina',label:'📈 Proyección de nómina'},
+  {id:'compras',   label:'🛒 Compras'},
   {id:'admin',     label:'📋 Administración'},
   {id:'impuestos', label:'🏛 Impuestos'},
   {id:'flujo',     label:'📊 Flujo de efectivo'},
@@ -32320,6 +32321,7 @@ function dispatchFinTab(id){
   if(id==='egresos') id='admin';
   if(id==='nomina')    renderFinNomina();
   else if(id==='proy_nomina') renderFinProyeccionNomina();
+  else if(id==='compras') renderFinCompras();
   else if(id==='admin')     renderFinAdmin();
   else if(id==='impuestos') renderFinImpuestos();
   else if(id==='flujo')     renderFinFlujo();
@@ -32613,6 +32615,279 @@ function proyPintar(){
     <div style="font-size:10.5px;color:var(--text3);margin-top:7px;">El diario sale de dividir el bruto quincenal entre los días del año (quincenal × 24 ÷ 365). No incluye prima vacacional, bonos variables ni comisiones.</div>
   </div>`;
 }
+// ════════════════════════════════════════════════════════════════════════════
+// COMPRAS A PROVEEDOR (Jp, 2026-12-09)
+// Para qué: la cadena venta pagada → compra → pago al proveedor → llegada →
+// entrega al cliente vivía en un chat de Telegram. Si el mensaje se perdía,
+// nadie sabía qué faltaba comprar ni qué faltaba entregar.
+// Reglas acordadas: la compra SIEMPRE nace de una venta ya facturada (así el
+// margen sale solo), Dirección autoriza TODAS antes del pago, al marcar el
+// pago se crea el egreso en Finanzas, y la entrega al cliente la confirma el
+// vendedor.
+// ════════════════════════════════════════════════════════════════════════════
+const COM_ESTADOS={
+  solicitada:{l:'Por autorizar',c:'#B45309',bg:'#fff8ec',sig:'autorizada'},
+  autorizada:{l:'Autorizada · por pagar',c:'#1B4D6E',bg:'#eef5fa',sig:'pagada'},
+  pagada:{l:'Pagada · esperando producto',c:'#7C3AED',bg:'#f5f0fd',sig:'recibida'},
+  recibida:{l:'Recibida · por entregar',c:'#0F766E',bg:'#eefaf2',sig:'entregada'},
+  entregada:{l:'Entregada al cliente',c:'#166534',bg:'#f0fdf4',sig:null},
+  cancelada:{l:'Cancelada',c:'#991b1b',bg:'#fef2f2',sig:null},
+};
+let _comRows=[], _comProv=[], _comFiltro='abiertas';
+const comEsCompras=()=>['director','administracion'].includes(userProfile?.rol);
+
+async function comCargar(){
+  const [{data:rows},{data:prov}]=await Promise.all([
+    sb.from('compras_solicitudes').select('*, proveedor:proveedor_id(nombre,rfc,banco,cuenta,clabe,contacto_nombre,contacto_correo), venta:solicitud_factura_id(factura_serie,factura_folio,monto_total,concepto)').order('created_at',{ascending:false}).limit(200),
+    sb.from('proveedores').select('*').eq('activo',true).order('nombre'),
+  ]);
+  _comRows=rows||[]; _comProv=prov||[];
+}
+function comMargen(c){
+  const v=Number(c.venta&&c.venta.monto_total)||0, m=Number(c.monto)||0;
+  if(!v||!m) return null;
+  return {util:v-m, pct:(1-m/v)*100, venta:v};
+}
+async function renderFinCompras(){
+  finLoading();
+  await comCargar();
+  const c=finCont(); if(!c) return;
+  const abiertas=_comRows.filter(x=>!['entregada','cancelada'].includes(x.estado));
+  const porAut=_comRows.filter(x=>x.estado==='solicitada');
+  const porPagar=_comRows.filter(x=>x.estado==='autorizada');
+  const porRecibir=_comRows.filter(x=>x.estado==='pagada');
+  const porEntregar=_comRows.filter(x=>x.estado==='recibida');
+  const grupos={abiertas,autorizar:porAut,pagar:porPagar,recibir:porRecibir,entregar:porEntregar,todas:_comRows};
+  const lista=grupos[_comFiltro]||abiertas;
+  const tarj=(lab,n,col)=>`<div class="card" style="padding:10px 12px;border-left:3px solid ${col};">
+    <div style="font-size:10px;color:var(--text3);">${lab}</div>
+    <div style="font-size:18px;font-weight:700;color:${col};">${n}</div></div>`;
+  const btnF=(k,t)=>`<button onclick="_comFiltro='${k}';renderFinCompras()" style="border:1px solid var(--teal);background:${_comFiltro===k?'var(--teal)':'#fff'};color:${_comFiltro===k?'#fff':'var(--teal)'};border-radius:7px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">${t}</button>`;
+  const deuda=porAut.concat(porPagar).reduce((a,x)=>a+Number(x.monto||0),0);
+  c.innerHTML=`
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+    <div>
+      <div style="font-size:16px;font-weight:700;color:var(--navy);">🛒 Compras a proveedor</div>
+      <div style="font-size:12px;color:var(--text2);">Lo que hay que comprar para surtir ventas ya cobradas, y en qué va cada una.</div>
+    </div>
+    <button onclick="comProveedoresModal()" style="border:1px solid var(--border);background:#fff;border-radius:7px;padding:6px 13px;font-size:12px;font-weight:700;cursor:pointer;">🏭 Proveedores (${_comProv.length})</button>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:12px;">
+    ${tarj('⏳ Por autorizar',porAut.length,'#B45309')}
+    ${tarj('💳 Por pagar',porPagar.length,'#1B4D6E')}
+    ${tarj('📦 Por recibir',porRecibir.length,'#7C3AED')}
+    ${tarj('🚚 Por entregar',porEntregar.length,'#0F766E')}
+    ${tarj('Comprometido',fmt(deuda),'#991b1b')}
+  </div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+    ${btnF('abiertas','Abiertas ('+abiertas.length+')')}${btnF('autorizar','⏳ Por autorizar ('+porAut.length+')')}${btnF('pagar','💳 Por pagar ('+porPagar.length+')')}${btnF('recibir','📦 Por recibir ('+porRecibir.length+')')}${btnF('entregar','🚚 Por entregar ('+porEntregar.length+')')}${btnF('todas','Historial ('+_comRows.length+')')}
+  </div>
+  ${lista.map(comTarjeta).join('')||'<div style="font-size:12px;color:var(--text3);padding:14px;text-align:center;">No hay compras en esta vista.</div>'}`;
+}
+function comTarjeta(c){
+  const e=COM_ESTADOS[c.estado]||COM_ESTADOS.solicitada;
+  const p=c.proveedor||{}, v=c.venta||{};
+  const mg=comMargen(c);
+  const parts=Array.isArray(c.partidas)?c.partidas:[];
+  const esDir=comEsCompras();
+  const esVend=c.vendedor_id===(userProfile?.id||currentUser?.id);
+  const btn=(t,fn,bg)=>`<button onclick="uiUnSoloGuardado(this,function(){return ${fn};})" style="border:${bg?'none':'1px solid var(--border)'};background:${bg||'#fff'};color:${bg?'#fff':'var(--text2)'};border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">${t}</button>`;
+  const paso=[];
+  if(c.estado==='solicitada'&&esDir) paso.push(btn('✅ Autorizar',`comAvanzar('${c.id}','autorizada')`,'#1B4D6E'));
+  if(c.estado==='autorizada'&&esDir) paso.push(btn('💳 Marcar pagada',`comPagarModal('${c.id}')`,'#7C3AED'));
+  if(c.estado==='pagada'&&esDir) paso.push(btn('📦 Llegó el producto',`comAvanzar('${c.id}','recibida')`,'#0F766E'));
+  if(c.estado==='recibida'&&(esVend||esDir)) paso.push(btn('🚚 Entregada al cliente',`comAvanzar('${c.id}','entregada')`,'#166534'));
+  if(!['entregada','cancelada'].includes(c.estado)&&esDir) paso.push(btn('Cancelar',`comCancelar('${c.id}')`));
+  return `<div style="background:#fff;border:1px solid var(--border);border-left:4px solid ${e.c};border-radius:10px;padding:11px 14px;margin-bottom:9px;">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
+      <div style="font-size:13px;font-weight:800;color:var(--navy);">${solEsc(c.cliente_nombre||'—')}
+        <span style="font-weight:600;color:var(--text3);font-size:11px;">· ${solEsc(c.folio||'')}${v.factura_folio?' · venta '+solEsc((v.factura_serie||'')+v.factura_folio):''}</span></div>
+      <span style="background:${e.bg};color:${e.c};border-radius:10px;padding:2px 10px;font-size:10.5px;font-weight:800;">${e.l}</span>
+    </div>
+    <div style="font-size:12px;color:var(--text2);margin-top:3px;">
+      ${parts.map(x=>`${x.cantidad||1} × ${solEsc(x.descripcion||'')}`).join('<br>')||solEsc(v.concepto||'')}
+    </div>
+    <div style="font-size:11.5px;color:var(--text3);margin-top:4px;">
+      🏭 ${solEsc(p.nombre||'sin proveedor')}${c.factura_proveedor?' · factura '+solEsc(c.factura_proveedor):''}${c.cotizacion_proveedor?' · cotiz. '+solEsc(c.cotizacion_proveedor):''}
+      ${c.vendedor_nombre?' · vende '+solEsc(c.vendedor_nombre):''}
+    </div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px;font-size:12px;">
+      <span><b style="color:#991b1b;">Costo ${fmt(c.monto)}</b></span>
+      ${mg?`<span>Venta ${fmt(mg.venta)}</span><span><b style="color:#166534;">Utilidad ${fmt(mg.util)} (${mg.pct.toFixed(1)}%)</b></span>`:''}
+    </div>
+    ${c.estado!=='solicitada'?`<div style="font-size:10.5px;color:var(--text3);margin-top:5px;">
+      ${c.autorizada_at?'✅ Autorizó '+solEsc(c.autorizada_por||'')+' · '+fmtFecha(String(c.autorizada_at).slice(0,10)):''}
+      ${c.pagada_at?' · 💳 Pagó '+solEsc(c.pagada_por||'')+' · '+fmtFecha(String(c.pagada_at).slice(0,10))+(c.pago_referencia?' ('+solEsc(c.pago_referencia)+')':''):''}
+      ${c.recibida_at?' · 📦 Recibida '+fmtFecha(String(c.recibida_at).slice(0,10)):''}
+      ${c.entregada_at?' · 🚚 Entregada '+solEsc(c.entregada_por||'')+' · '+fmtFecha(String(c.entregada_at).slice(0,10)):''}
+    </div>`:''}
+    ${c.notas?`<div style="font-size:11px;color:var(--text3);margin-top:4px;font-style:italic;">${solEsc(c.notas)}</div>`:''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+      ${paso.join('')}
+      ${esDir&&p.clabe?btn('🏦 Datos de depósito',`comDatosDeposito('${c.id}')`):''}
+      ${btn('🕘 Historial',`bitHistorialModal('compras_solicitudes','${c.id}',${JSON.stringify(solEsc((c.folio||'')+' · '+(c.cliente_nombre||'')))})`)}
+    </div></div>`;
+}
+function comDatosDeposito(id){
+  const c=_comRows.find(x=>x.id===id); if(!c) return; const p=c.proveedor||{};
+  const linea=(l,v)=>v?`<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px solid var(--border);"><span style="font-size:11px;color:var(--text3);">${l}</span><span style="font-family:'JetBrains Mono',monospace;font-size:12px;font-weight:700;">${solEsc(v)} <button onclick="timCopiar('${solEsc(v)}')" style="border:1px solid var(--border);background:#fff;border-radius:4px;font-size:9px;padding:1px 5px;cursor:pointer;">copiar</button></span></div>`:'';
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">🏦 Datos para el depósito</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc(p.nombre||'')} · ${fmt(c.monto)}</div>
+    ${linea('Banco',p.banco)}${linea('RFC',p.rfc)}${linea('Cuenta',p.cuenta)}${linea('CLABE',p.clabe)}
+    <div style="font-size:11px;color:var(--text3);margin-top:8px;">Captúralos una sola vez en Proveedores: así nadie vuelve a teclear una CLABE a mano.</div>
+    <div style="margin-top:12px;"><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 16px;font-size:12px;cursor:pointer;">Cerrar</button></div>`,460);
+}
+function comPagarModal(id){
+  const c=_comRows.find(x=>x.id===id); if(!c) return; const p=c.proveedor||{};
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">💳 Marcar como pagada</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc(p.nombre||'')} · <b>${fmt(c.monto)}</b></div>
+    ${solFld('Referencia del pago (opcional)',`<input id="cmPagoRef" placeholder="Ej. folio de la transferencia" style="${SOL_INPUT_STYLE}">`)}
+    <label style="display:flex;gap:7px;align-items:flex-start;font-size:12px;margin-bottom:10px;">
+      <input type="checkbox" id="cmEgreso" checked>
+      <span>Registrar el egreso en Finanzas (proveedor, monto, factura y rubro). Así el flujo de efectivo queda al día sin capturarlo aparte.</span></label>
+    <div style="display:flex;gap:8px;"><button onclick="comPagarOk('${id}')" style="background:#7C3AED;color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Confirmar pago</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`,500);
+}
+async function comPagarOk(id){
+  const c=_comRows.find(x=>x.id===id); if(!c) return;
+  const ref=(document.getElementById('cmPagoRef')?.value||'').trim()||null;
+  const conEgreso=document.getElementById('cmEgreso')?.checked;
+  let egresoId=null;
+  if(conEgreso){
+    try{
+      const p=c.proveedor||{};
+      const {data:eg}=await sb.from('fact_egresos').insert({
+        anio:new Date().getFullYear(), mes:new Date().getMonth()+1,
+        fecha_factura:todayLocal(), fecha_pago:todayLocal(),
+        proveedor:p.nombre||'Proveedor', concepto:(Array.isArray(c.partidas)?c.partidas.map(x=>`${x.cantidad||1} × ${x.descripcion||''}`).join(' + '):'')||'Compra a proveedor',
+        rubro:'PROVEEDOR INNOVACI', folio:c.factura_proveedor||null,
+        total:c.monto, status:'pagada', tiene_factura:!!c.factura_proveedor,
+        notas:`Compra ${c.folio||''} para ${c.cliente_nombre||''}${ref?' · ref '+ref:''}`,
+      }).select('id').single();
+      egresoId=eg?.id||null;
+    }catch(e){ console.error('egreso compra',e); }
+  }
+  await comAvanzar(id,'pagada',{pago_referencia:ref,fact_egreso_id:egresoId});
+  solCerrarModal();
+  if(conEgreso&&!egresoId) alert('La compra quedó pagada, pero NO se pudo crear el egreso. Regístralo a mano en Finanzas › Administración.');
+}
+async function comAvanzar(id,nuevo,extra){
+  const c=_comRows.find(x=>x.id===id); if(!c) return;
+  const quien=userProfile?.nombre||'—';
+  const campos={autorizada:['autorizada_at','autorizada_por'],pagada:['pagada_at','pagada_por'],
+    recibida:['recibida_at','recibida_por'],entregada:['entregada_at','entregada_por']}[nuevo]||[];
+  const upd={estado:nuevo,updated_at:new Date().toISOString(),...(extra||{})};
+  if(campos.length){ upd[campos[0]]=new Date().toISOString(); upd[campos[1]]=quien; }
+  const {error}=await sb.from('compras_solicitudes').update(upd).eq('id',id);
+  if(error) return alert('No se pudo actualizar: '+error.message);
+  comAvisarTelegram(id,nuevo);
+  renderFinCompras();
+  uiToast('✓ '+(COM_ESTADOS[nuevo]?.l||nuevo),true);
+}
+async function comCancelar(id){
+  const m=prompt('¿Por qué se cancela esta compra?'); if(m===null) return;
+  if(!m.trim()) return alert('Escribe el motivo.');
+  const {error}=await sb.from('compras_solicitudes').update({estado:'cancelada',cancelada_at:new Date().toISOString(),cancelada_por:userProfile?.nombre||'—',cancelada_motivo:m.trim()}).eq('id',id);
+  if(error) return alert('No se pudo cancelar: '+error.message);
+  renderFinCompras();
+}
+// Aviso al canal INN - Compras, respondiendo en el hilo de la solicitud.
+async function comAvisarTelegram(id,estado){
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    await fetch('/api/compras-avisar-telegram',{method:'POST',
+      headers:{'content-type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},
+      body:JSON.stringify({compra_id:id,estado})});
+  }catch(e){ console.error('aviso compra telegram',e); }
+}
+// ── Proveedores ────────────────────────────────────────────────────────────
+function comProveedoresModal(){
+  const fila=p=>`<div style="border:1px solid var(--border);border-radius:8px;padding:8px 11px;margin-bottom:6px;">
+    <div style="font-size:12px;font-weight:700;color:var(--navy);">${solEsc(p.nombre)}${p.rfc?` <span style="font-weight:600;color:var(--text3);">· ${solEsc(p.rfc)}</span>`:''}</div>
+    <div style="font-size:10.5px;color:var(--text3);margin-top:1px;">${solEsc(p.contacto_nombre||'')}${p.contacto_correo?' · '+solEsc(p.contacto_correo):''}${p.banco?' · '+solEsc(p.banco):''}${p.clabe?' · CLABE capturada':' · <span style="color:#B45309;">sin CLABE</span>'}</div>
+    <div style="margin-top:5px;"><button onclick="comProvForm('${p.id}')" style="border:1px solid var(--border);background:#fff;border-radius:6px;padding:3px 9px;font-size:10.5px;font-weight:600;cursor:pointer;">Editar</button></div></div>`;
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:4px;">🏭 Proveedores</div>
+    <div style="font-size:11.5px;color:var(--text2);margin-bottom:10px;">Los datos de depósito se capturan una vez y se eligen de la lista. Así nadie vuelve a transcribir una CLABE a mano en cada solicitud.</div>
+    <button onclick="comProvForm('')" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;margin-bottom:10px;">➕ Nuevo proveedor</button>
+    <div style="max-height:380px;overflow-y:auto;">${_comProv.map(fila).join('')||'<div style="font-size:12px;color:var(--text3);">Sin proveedores todavía.</div>'}</div>
+    <div style="margin-top:10px;"><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 16px;font-size:12px;cursor:pointer;">Cerrar</button></div>`,560);
+}
+function comProvForm(id){
+  const p=_comProv.find(x=>x.id===id)||{};
+  const f=(k,l,v,ph)=>solFld(l,`<input id="cp_${k}" value="${solEsc(v||'')}" placeholder="${ph||''}" style="${SOL_INPUT_STYLE}">`);
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:10px;">${id?'Editar proveedor':'➕ Nuevo proveedor'}</div>
+    ${f('nombre','Nombre o razón social',p.nombre)}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;">
+      ${f('rfc','RFC',p.rfc)}${f('contacto_nombre','Contacto',p.contacto_nombre)}
+      ${f('contacto_correo','Correo',p.contacto_correo)}${f('contacto_telefono','Teléfono',p.contacto_telefono)}
+    </div>
+    <div style="font-size:12px;font-weight:700;color:var(--text2);margin:6px 0 4px;">Datos para depósito</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;">
+      ${f('banco','Banco',p.banco)}${f('cuenta','Cuenta',p.cuenta)}
+    </div>
+    ${f('clabe','CLABE',p.clabe,'18 dígitos')}
+    ${solFld('Notas',`<textarea id="cp_notas" rows="2" style="${SOL_INPUT_STYLE}">${solEsc(p.notas||'')}</textarea>`)}
+    <div style="display:flex;gap:8px;"><button onclick="comProvGuardar('${id}')" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Guardar</button><button onclick="comProveedoresModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`,560);
+}
+async function comProvGuardar(id){
+  const g=k=>(document.getElementById('cp_'+k)?.value||'').trim()||null;
+  const nombre=g('nombre'); if(!nombre) return alert('Falta el nombre del proveedor.');
+  const clabe=g('clabe');
+  if(clabe&&!/^\d{18}$/.test(clabe)) return alert('La CLABE debe tener exactamente 18 dígitos. Revísala: un dígito mal manda la transferencia a otra cuenta.');
+  const payload={nombre,rfc:g('rfc'),contacto_nombre:g('contacto_nombre'),contacto_correo:g('contacto_correo'),
+    contacto_telefono:g('contacto_telefono'),banco:g('banco'),cuenta:g('cuenta'),clabe,notas:g('notas'),updated_at:new Date().toISOString()};
+  const q=id?sb.from('proveedores').update(payload).eq('id',id):sb.from('proveedores').insert(payload);
+  const {error}=await q;
+  if(error) return alert('No se pudo guardar: '+error.message);
+  await comCargar(); comProveedoresModal(); uiToast('✓ Proveedor guardado',true);
+}
+// ── Alta de la compra desde la venta (lo usa Ventas en la tarjeta) ─────────
+function comNuevaModal(solicitudId){
+  const r=(_solRows||[]).find(x=>x.id===solicitudId);
+  if(!r) return alert('No encuentro la venta.');
+  const opts=_comProv.map(p=>`<option value="${p.id}">${solEsc(p.nombre)}${p.rfc?' · '+solEsc(p.rfc):''}</option>`).join('');
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">🛒 Solicitud de compra</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc(r.cliente_nombre||'')} · venta ${solEsc((r.factura_serie||'')+(r.factura_folio||''))} por ${fmt(r.monto_total)}</div>
+    ${solFld('Proveedor',`<select id="cnProv" style="${SOL_INPUT_STYLE}"><option value="">— elegir —</option>${opts}</select>`)}
+    ${solFld('Qué hay que comprar',`<textarea id="cnPart" rows="3" placeholder="1 BIOPAD LT PRO FP&#10;3 BIOPAD MINI" style="${SOL_INPUT_STYLE}"></textarea>`)}
+    <div style="font-size:10.5px;color:var(--text3);margin:-6px 0 10px;">Una línea por producto, empezando con la cantidad.</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;">
+      ${solFld('Costo total (lo que se le paga al proveedor)',`<input id="cnMonto" type="number" step="0.01" style="${SOL_INPUT_STYLE}">`)}
+      ${solFld('Factura del proveedor',`<input id="cnFact" style="${SOL_INPUT_STYLE}">`)}
+    </div>
+    ${solFld('Cotización del proveedor (opcional)',`<input id="cnCotiz" style="${SOL_INPUT_STYLE}">`)}
+    ${solFld('Nota (opcional)',`<textarea id="cnNota" rows="2" style="${SOL_INPUT_STYLE}"></textarea>`)}
+    <div style="display:flex;gap:8px;"><button onclick="comNuevaGuardar('${solicitudId}')" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Enviar a Compras</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`,560);
+}
+async function comNuevaGuardar(solicitudId){
+  const r=(_solRows||[]).find(x=>x.id===solicitudId); if(!r) return;
+  const prov=document.getElementById('cnProv')?.value;
+  const monto=parseFloat(document.getElementById('cnMonto')?.value);
+  const txt=(document.getElementById('cnPart')?.value||'').trim();
+  if(!prov) return alert('Elige el proveedor. Si no está, dalo de alta en Finanzas › Compras › Proveedores.');
+  if(!(monto>0)) return alert('Captura el costo que se le paga al proveedor.');
+  if(!txt) return alert('Escribe qué hay que comprar.');
+  const partidas=txt.split('\n').map(l=>l.trim()).filter(Boolean).map(l=>{
+    const m=l.match(/^(\d+)\s+(.*)$/);
+    return m?{cantidad:parseInt(m[1],10),descripcion:m[2]}:{cantidad:1,descripcion:l};
+  });
+  if(monto>Number(r.monto_total)&&!confirm(`Ojo: el costo (${fmt(monto)}) es MAYOR que la venta (${fmt(r.monto_total)}). La operación daría pérdida.\n\n¿Continuar?`)) return;
+  const {data,error}=await sb.from('compras_solicitudes').insert({
+    solicitud_factura_id:r.id, pipeline_vendedor_id:r.pipeline_vendedor_id||null,
+    cliente_cartera_id:r.cliente_cartera_id||null, cliente_nombre:r.cliente_nombre,
+    vendedor_id:r.vendedor_id, vendedor_nombre:r.vendedor_nombre,
+    proveedor_id:prov, partidas, monto,
+    factura_proveedor:(document.getElementById('cnFact')?.value||'').trim()||null,
+    cotizacion_proveedor:(document.getElementById('cnCotiz')?.value||'').trim()||null,
+    crm_link:r.crm_link||null, notas:(document.getElementById('cnNota')?.value||'').trim()||null,
+    created_by:userProfile?.id||currentUser?.id, created_por_nombre:userProfile?.nombre||'',
+  }).select('id,folio').single();
+  if(error) return alert('No se pudo crear: '+error.message);
+  solCerrarModal();
+  comAvisarTelegram(data.id,'solicitada');
+  alert(`✅ Solicitud de compra ${data.folio} enviada.\n\nDirección la autoriza y Compras hace el pago. Cuando llegue el producto te avisa para que lo entregues al cliente.`);
+  solRefrescar();
+}
+
 async function renderFinNomina(){
   finLoading();
   const [{data:emps},{data:pagos},{data:incs}]=await Promise.all([
@@ -41696,6 +41971,7 @@ function solTarjeta(r,modo){
       ${!cancel&&esContrato&&esVend?'<span style="font-size:11px;color:var(--text3);align-self:center;">🔒 Servicio bajo contrato — solo Dirección puede cancelarla</span>':''}
       ${!cancel&&r.crm_link?`<a href="${solEsc(r.crm_link)}" target="_blank" rel="noopener" style="border:1px solid var(--border);border-radius:6px;padding:5px 11px;font-size:11px;font-weight:600;color:var(--text2);text-decoration:none;">🔗 CRM</a>`:''}
       ${!cancel&&(esDir||esAdm)?btn('📋 Copiar datos',`solCopiarDatos('${r.id}')`):''}
+      ${!cancel&&r.factura_folio&&r.pago_validado?btn('🛒 Solicitar compra',`comNuevaModal('${r.id}')`,'#7C3AED'):''}
       ${(esDir||esAdm)?btn('🕘 Historial',`bitHistorialModal('solicitudes_factura','${r.id}',${JSON.stringify(solEsc((r.cliente_nombre||'')+' · '+(r.concepto||'')).slice(0,120))})`):''}
       ${!cancel&&(esDir||esAdm)&&r.factura_folio&&!r.fact_ingreso_id?btn('📊 Registrar en ingresos',`solCargarFinanzasBtn('${r.id}')`,'#1B4D6E'):''}
       ${!cancel&&(esDir||esAdm)&&r.fact_ingreso_id?'<span style="font-size:11px;color:#2E7D32;font-weight:700;align-self:center;">📊 En Finanzas ✓</span>':''}
@@ -43371,6 +43647,17 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'compras-proveedor-2026-12-09',
+    titulo:'Nuevo: solicitudes de compra a proveedor',
+    roles:['vendedor','director','administracion'],
+    texto:{
+      vendedor:'Cuando vendas algo que hay que comprarle a un proveedor (una terminal biométrica, por ejemplo), ya no lo pidas por Telegram: en la tarjeta de la venta —ya facturada y con el pago validado— hay un botón 🛒 Solicitar compra. Eliges proveedor, escribes qué hay que comprar y el costo, y el mensaje a Compras sale solo. Después ves en qué va tu compra, y cuando llegue el producto tú confirmas que ya se lo entregaste al cliente. La guía está aquí.',
+      director:'Entró Finanzas → 🛒 Compras: las solicitudes de compra a proveedor dejan de vivir en Telegram. Cada una nace de una venta facturada, así que la app calcula la utilidad real de la operación. El flujo es solicitada → autorizada (tú, todas) → pagada (se crea el egreso solo) → recibida → entregada (lo confirma el vendedor). Los datos de depósito del proveedor se capturan una vez, con la CLABE validada a 18 dígitos. La guía del equipo ya está en el glosario.',
+      administracion:'Nueva pestaña Finanzas → 🛒 Compras. Al marcar una compra como pagada, el egreso se registra solo con proveedor, monto, factura y rubro, así que ya no hay que capturarlo aparte. Los contadores de arriba muestran qué falta autorizar, pagar, recibir y entregar, y cuánto está comprometido con proveedores. La guía está en el glosario.',
+    },
+    doc:'a1b2c3d4-e5f6-4a70-8b91-c2d3e4f5a608',
+  },
   {
     id:'negocios-catalogo-2026-11-30',
     titulo:'Novedades: Negocios (antes Proyección), catálogo de productos y grupo de pago',
