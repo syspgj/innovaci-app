@@ -7187,7 +7187,7 @@ function buildVendorUI(){
   // Fila 2 (consulta/referencia): Cartera, Proyección, Histórico, Promociones, Reglas de comisión
   const _tabsBottom=[];
   if(esVendedor)_tabsBottom.push({l:'💼 Cartera',v:'cartera'},{l:'🧲 Prospectos',v:'prospectosV'},{l:'📁 Proyectos',v:'proyectos'},{l:'📋 Suscripciones',v:'suscripciones'});
-  _tabsBottom.push({l:'🛍 Pedidos Shopify',v:'pedidosShopify'},{l:'🧾 Solicitud de facturas',v:'factura'},{l:'💼 Negocios',v:'proyeccion'},{l:'🧮 Cotizador',v:'cotizador'},{l:'Histórico',v:'historico'},{l:'🏷 Promociones',v:'promos'},{l:'📜 Reglas de comisión',v:'reglas'},{l:'🖥 Servidores',v:'servidores'},{l:'🔑 Licencias TS Plus',v:'tsplus'});
+  _tabsBottom.push({l:'🛍 Pedidos Shopify',v:'pedidosShopify'},{l:'🧾 Solicitud de facturas',v:'factura'},{l:'💼 Negocios',v:'proyeccion'},{l:'🛒 Compras',v:'compras'},{l:'🧮 Cotizador',v:'cotizador'},{l:'Histórico',v:'historico'},{l:'🏷 Promociones',v:'promos'},{l:'📜 Reglas de comisión',v:'reglas'},{l:'🖥 Servidores',v:'servidores'},{l:'🔑 Licencias TS Plus',v:'tsplus'});
   if(_tabsBottom.length){
     _t2.style.display='flex';
     _t2.innerHTML='';
@@ -7224,6 +7224,7 @@ function swV(id){
   else if(id==='suscripciones')renderVendedorSuscripcionesModulo();
   else if(id==='registro')renderRegistroForm();
   else if(id==='proyeccion')renderProyeccion();
+  else if(id==='compras')renderComprasVendedor();
   else if(id==='cotizador')renderCotizador();
   else if(id==='promos')renderVistaPromociones();
   else if(id==='reglas')renderReglasComision();
@@ -7243,6 +7244,7 @@ async function renderVendor(){
   else if(currentVendTab==='suscripciones')renderVendedorSuscripcionesModulo();
   else if(currentVendTab==='registro')renderRegistroForm();
   else if(currentVendTab==='proyeccion')renderProyeccion();
+  else if(currentVendTab==='compras')renderComprasVendedor();
   else if(currentVendTab==='cotizador')renderCotizador();
   else if(currentVendTab==='historico')renderHistorico();
   else if(currentVendTab==='promos')renderVistaPromociones();
@@ -32648,6 +32650,60 @@ function comMargen(c){
   if(!v||!m) return null;
   return {util:v-m, pct:(1-m/v)*100, venta:v};
 }
+// ── Módulo COMPRAS del vendedor (Jp, 2026-12-09) ───────────────────────────
+// Jp: "no veo dónde es que ventas tiene que hacer la solicitud". El botón vivía
+// dentro de la tarjeta de Facturación, que es vista de Dirección. Aquí está su
+// propio apartado, después de Negocios y con la misma forma que Solicitud de
+// facturas: arriba lo que PUEDE pedir (ventas cobradas que aún no tienen
+// compra), abajo lo que ya pidió y en qué va.
+async function renderComprasVendedor(){
+  const mc=document.getElementById('mainContent');
+  mc.classList.remove('full-width');
+  mc.innerHTML='<div class="loading"><div class="spinner"></div> Cargando compras…</div>';
+  const yo=userProfile?.id||currentUser?.id;
+  const [{data:ventas},{data:compras},{data:prov}]=await Promise.all([
+    sb.from('solicitudes_factura')
+      .select('id,cliente_nombre,concepto,monto_total,factura_serie,factura_folio,facturada_at,pago_validado,estado,vendedor_id,vendedor_nombre,cliente_cartera_id,pipeline_vendedor_id,crm_link')
+      .eq('vendedor_id',yo).eq('pago_validado',true).neq('estado','cancelada')
+      .not('factura_folio','is',null).order('facturada_at',{ascending:false}).limit(60),
+    sb.from('compras_solicitudes').select('*, proveedor:proveedor_id(nombre), venta:solicitud_factura_id(factura_serie,factura_folio,monto_total)')
+      .eq('vendedor_id',yo).order('created_at',{ascending:false}).limit(60),
+    sb.from('proveedores').select('*').eq('activo',true).order('nombre'),
+  ]);
+  _comRows=compras||[]; _comProv=prov||[];
+  _solRows=ventas||[];   // comNuevaModal lee de aquí
+  const conCompra=new Set((compras||[]).filter(c=>c.estado!=='cancelada').map(c=>c.solicitud_factura_id));
+  const sinCompra=(ventas||[]).filter(v=>!conCompra.has(v.id));
+  const pendientes=(compras||[]).filter(c=>!['entregada','cancelada'].includes(c.estado));
+  const porEntregar=(compras||[]).filter(c=>c.estado==='recibida');
+
+  const filaVenta=v=>`<div style="background:#fff;border:1px solid var(--border);border-radius:9px;padding:9px 13px;margin-bottom:7px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;">
+    <div style="min-width:240px;">
+      <div style="font-size:12.5px;font-weight:700;color:var(--navy);">${solEsc(v.cliente_nombre||'—')}</div>
+      <div style="font-size:11px;color:var(--text3);">${solEsc(String(v.concepto||'').slice(0,80))}</div>
+      <div style="font-size:11px;color:var(--text3);">Factura ${solEsc((v.factura_serie||'')+(v.factura_folio||''))} · ${fmt(v.monto_total)}${v.facturada_at?' · '+fmtFecha(String(v.facturada_at).slice(0,10)):''}</div>
+    </div>
+    <button onclick="comNuevaModal('${v.id}')" style="background:#7C3AED;color:#fff;border:none;border-radius:7px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">🛒 Solicitar compra</button>
+  </div>`;
+
+  mc.innerHTML=`
+  <div style="margin-bottom:14px;">
+    <div style="font-size:18px;font-weight:800;color:var(--navy);">🛒 Compras</div>
+    <div style="font-size:12.5px;color:var(--text2);margin-top:2px;">Cuando vendes algo que hay que comprarle a un proveedor, pídelo aquí. Dirección autoriza, Compras paga, y cuando llegue el producto tú confirmas que se lo entregaste al cliente.</div>
+  </div>
+  ${porEntregar.length?`<div style="background:#eefaf2;border:1px solid #9fd8b6;border-left:5px solid #0F766E;border-radius:10px;padding:11px 14px;margin-bottom:14px;">
+    <div style="font-size:13px;font-weight:800;color:#166534;">📦 ${porEntregar.length} producto${porEntregar.length===1?'':'s'} ya llegó y falta entregarlo</div>
+    <div style="font-size:12px;color:var(--text2);margin-top:2px;">Cuando se lo des al cliente, márcalo abajo con “Entregada al cliente”.</div></div>`:''}
+
+  <div style="font-size:13px;font-weight:800;color:var(--navy);margin:0 0 7px;">Ventas cobradas que todavía no tienen compra (${sinCompra.length})</div>
+  <div style="font-size:11.5px;color:var(--text3);margin-bottom:8px;">Solo aparecen las tuyas, ya facturadas y con el pago validado. Si una no necesita compra a proveedor, ignórala.</div>
+  ${sinCompra.map(filaVenta).join('')||'<div style="font-size:12px;color:var(--text3);padding:10px;">No tienes ventas cobradas pendientes de compra.</div>'}
+
+  <div style="font-size:13px;font-weight:800;color:var(--navy);margin:18px 0 7px;">Tus solicitudes de compra (${(compras||[]).length})</div>
+  ${pendientes.length?`<div style="font-size:11.5px;color:var(--text3);margin-bottom:8px;">${pendientes.length} en proceso.</div>`:''}
+  ${(compras||[]).map(comTarjeta).join('')||'<div style="font-size:12px;color:var(--text3);padding:10px;">Todavía no has pedido ninguna compra.</div>'}`;
+}
+
 async function renderFinCompras(){
   finLoading();
   await comCargar();
@@ -32780,7 +32836,10 @@ async function comAvanzar(id,nuevo,extra){
   const {error}=await sb.from('compras_solicitudes').update(upd).eq('id',id);
   if(error) return alert('No se pudo actualizar: '+error.message);
   comAvisarTelegram(id,nuevo);
-  renderFinCompras();
+  // Jp, 2026-12-09: el mismo flujo se usa desde Finanzas (Dirección) y desde el
+  // módulo del vendedor; hay que repintar donde estés, no mandar a Finanzas.
+  if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor();
+  else renderFinCompras();
   uiToast('✓ '+(COM_ESTADOS[nuevo]?.l||nuevo),true);
 }
 async function comCancelar(id){
@@ -32788,7 +32847,8 @@ async function comCancelar(id){
   if(!m.trim()) return alert('Escribe el motivo.');
   const {error}=await sb.from('compras_solicitudes').update({estado:'cancelada',cancelada_at:new Date().toISOString(),cancelada_por:userProfile?.nombre||'—',cancelada_motivo:m.trim()}).eq('id',id);
   if(error) return alert('No se pudo cancelar: '+error.message);
-  renderFinCompras();
+  if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor();
+  else renderFinCompras();
 }
 // Aviso al canal INN - Compras, respondiendo en el hilo de la solicitud.
 async function comAvisarTelegram(id,estado){
@@ -32885,7 +32945,8 @@ async function comNuevaGuardar(solicitudId){
   solCerrarModal();
   comAvisarTelegram(data.id,'solicitada');
   alert(`✅ Solicitud de compra ${data.folio} enviada.\n\nDirección la autoriza y Compras hace el pago. Cuando llegue el producto te avisa para que lo entregues al cliente.`);
-  solRefrescar();
+  if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor();
+  else if(typeof solRefrescar==='function') solRefrescar();
 }
 
 async function renderFinNomina(){
@@ -43652,7 +43713,7 @@ const NOVEDADES=[
     titulo:'Nuevo: solicitudes de compra a proveedor',
     roles:['vendedor','director','administracion'],
     texto:{
-      vendedor:'Cuando vendas algo que hay que comprarle a un proveedor (una terminal biométrica, por ejemplo), ya no lo pidas por Telegram: en la tarjeta de la venta —ya facturada y con el pago validado— hay un botón 🛒 Solicitar compra. Eliges proveedor, escribes qué hay que comprar y el costo, y el mensaje a Compras sale solo. Después ves en qué va tu compra, y cuando llegue el producto tú confirmas que ya se lo entregaste al cliente. La guía está aquí.',
+      vendedor:'Tienes una pestaña nueva: 🛒 Compras, junto a Negocios. Cuando vendas algo que hay que comprarle a un proveedor (una terminal biométrica, por ejemplo), ya no lo pidas por Telegram: ahí te salen tus ventas ya cobradas y cada una trae el botón 🛒 Solicitar compra. Eliges proveedor, escribes qué comprar y el costo, y el mensaje a Compras sale solo. En esa misma pantalla ves en qué va cada compra, y cuando llegue el producto tú confirmas que se lo entregaste al cliente. La guía está aquí.',
       director:'Entró Finanzas → 🛒 Compras: las solicitudes de compra a proveedor dejan de vivir en Telegram. Cada una nace de una venta facturada, así que la app calcula la utilidad real de la operación. El flujo es solicitada → autorizada (tú, todas) → pagada (se crea el egreso solo) → recibida → entregada (lo confirma el vendedor). Los datos de depósito del proveedor se capturan una vez, con la CLABE validada a 18 dígitos. La guía del equipo ya está en el glosario.',
       administracion:'Nueva pestaña Finanzas → 🛒 Compras. Al marcar una compra como pagada, el egreso se registra solo con proveedor, monto, factura y rubro, así que ya no hay que capturarlo aparte. Los contadores de arriba muestran qué falta autorizar, pagar, recibir y entregar, y cuánto está comprometido con proveedores. La guía está en el glosario.',
     },
