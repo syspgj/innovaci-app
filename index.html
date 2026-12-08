@@ -31959,6 +31959,7 @@ function repLecturas(x){
 
 const FIN_TABS=[
   {id:'nomina',    label:'👥 Nómina'},
+  {id:'proy_nomina',label:'📈 Proyección de nómina'},
   {id:'admin',     label:'📋 Administración'},
   {id:'impuestos', label:'🏛 Impuestos'},
   {id:'flujo',     label:'📊 Flujo de efectivo'},
@@ -32010,6 +32011,7 @@ function swFin(id){
 function dispatchFinTab(id){
   if(id==='egresos') id='admin';
   if(id==='nomina')    renderFinNomina();
+  else if(id==='proy_nomina') renderFinProyeccionNomina();
   else if(id==='admin')     renderFinAdmin();
   else if(id==='impuestos') renderFinImpuestos();
   else if(id==='flujo')     renderFinFlujo();
@@ -32044,6 +32046,153 @@ const TIPO_PAGO_LABELS={'imss':'IMSS','honorarios':'Honorarios','factura_tercero
 const TIPO_PAGO_COLORS={'imss':'rgba(0,169,157,0.12)','honorarios':'rgba(139,92,246,0.12)','factura_tercero':'rgba(245,166,35,0.12)'};
 const TIPO_PAGO_TEXT={'imss':'var(--teal)','honorarios':'#7C3AED','factura_tercero':'#B45309'};
 
+
+// ════════════════════════════════════════════════════════════════════════════
+// PROYECCIÓN DE NÓMINA (Jp, 2026-12-08)
+// Para qué: el salario mínimo sube el 1 de enero y hay que saber el golpe ANTES.
+// La CONASAMI anunció el 7-dic-2026: zona general $315.04 → $348.12 al día
+// (+10.5%) y frontera norte $440.87 → $462.91 (+5%). Innovaci está en zona
+// general. Todos los parámetros son editables: si el dato oficial cambia o
+// quieres simular otro escenario, se recalcula sin tocar código.
+// Lo que NO hace: no calcula IMSS/Infonavit con la fórmula real (depende de
+// SBC, UMA y ramas). La carga patronal se captura como % y se dice claramente
+// que es un estimado tuyo, no un cálculo fiscal.
+// ════════════════════════════════════════════════════════════════════════════
+const PROY_DEF={sm_actual:315.04,sm_nuevo:348.12,pct_resto:0,carga:0,aguinaldo_dias:15,anio:2027};
+function proyParams(){
+  const g=(id,def)=>{const e=document.getElementById(id);const v=e?parseFloat(e.value):NaN;return isNaN(v)?def:v;};
+  return {
+    sm_actual:g('pnSmAct',PROY_DEF.sm_actual),
+    sm_nuevo:g('pnSmNvo',PROY_DEF.sm_nuevo),
+    pct_resto:g('pnPctResto',PROY_DEF.pct_resto),
+    carga:g('pnCarga',PROY_DEF.carga),
+    aguinaldo_dias:g('pnAguiDias',PROY_DEF.aguinaldo_dias),
+  };
+}
+// Un empleado "está en salario mínimo" si su diario queda por debajo del nuevo
+// mínimo: por ley hay que subirlo, no es opcional.
+function proyCalcular(emps,P){
+  const filas=(emps||[]).filter(e=>e.activo).map(e=>{
+    const qAct=Number(e.quincenal_bruto)||0;
+    const anualAct=qAct*24;
+    const diarioAct=anualAct/365;
+    const obligado=diarioAct<P.sm_nuevo-0.005;
+    let diarioNvo;
+    if(obligado) diarioNvo=P.sm_nuevo;
+    else diarioNvo=diarioAct*(1+P.pct_resto/100);
+    const anualNvo=diarioNvo*365;
+    return {
+      id:e.id,nombre:e.nombre,puesto:e.puesto||'—',obligado,
+      diarioAct,diarioNvo,
+      qAct,qNvo:anualNvo/24,
+      anualAct,anualNvo,
+      difAnual:anualNvo-anualAct,
+      vecesSM:P.sm_actual>0?diarioAct/P.sm_actual:0,
+    };
+  }).sort((a,b)=>(b.obligado-a.obligado)||(b.difAnual-a.difAnual));
+  const sum=k=>filas.reduce((a,f)=>a+f[k],0);
+  const sueldosAct=sum('anualAct'), sueldosNvo=sum('anualNvo');
+  // Aguinaldo: días de sueldo diario, aparte de los 365 ya contados.
+  const aguiAct=filas.reduce((a,f)=>a+f.diarioAct*P.aguinaldo_dias,0);
+  const aguiNvo=filas.reduce((a,f)=>a+f.diarioNvo*P.aguinaldo_dias,0);
+  const cargaAct=(sueldosAct+aguiAct)*(P.carga/100);
+  const cargaNvo=(sueldosNvo+aguiNvo)*(P.carga/100);
+  const totAct=sueldosAct+aguiAct+cargaAct, totNvo=sueldosNvo+aguiNvo+cargaNvo;
+  return {filas,sueldosAct,sueldosNvo,aguiAct,aguiNvo,cargaAct,cargaNvo,totAct,totNvo,
+    golpe:totNvo-totAct, golpePct:totAct>0?((totNvo/totAct)-1)*100:0,
+    nObligados:filas.filter(f=>f.obligado).length};
+}
+async function renderFinProyeccionNomina(){
+  finLoading();
+  const {data:emps}=await sb.from('nomina_empleados').select('*').order('orden');
+  window._proyEmps=emps||[];
+  const c=finCont(); if(!c) return;
+  const campo=(id,lab,val,paso,sufijo)=>`<div style="min-width:150px;">
+    <div style="font-size:10.5px;font-weight:700;color:var(--text2);margin-bottom:2px;">${lab}</div>
+    <input id="${id}" type="number" step="${paso}" value="${val}" oninput="proyPintar()"
+      style="width:100%;padding:6px 9px;border:1px solid var(--border);border-radius:6px;font-size:13px;font-family:'Inter',sans-serif;">
+    ${sufijo?`<div style="font-size:10px;color:var(--text3);margin-top:1px;">${sufijo}</div>`:''}</div>`;
+  c.innerHTML=`
+  <div style="margin-bottom:14px;">
+    <div style="font-size:16px;font-weight:700;color:var(--navy);">📈 Proyección de nómina ${PROY_DEF.anio}</div>
+    <div style="font-size:12px;color:var(--text2);margin-top:2px;">Qué cuesta la nómina el año que entra con el nuevo salario mínimo. Cambia cualquier dato y se recalcula al instante; no se guarda nada.</div>
+  </div>
+  <div style="background:#f7f9fa;border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px;">
+    <div style="display:flex;gap:12px;flex-wrap:wrap;">
+      ${campo('pnSmAct','Salario mínimo 2026 (diario)',PROY_DEF.sm_actual,'0.01','Zona general')}
+      ${campo('pnSmNvo','Salario mínimo 2027 (diario)',PROY_DEF.sm_nuevo,'0.01','CONASAMI, +10.5%')}
+      ${campo('pnPctResto','% de aumento al resto',PROY_DEF.pct_resto,'0.1','A quienes ya ganan más del mínimo')}
+      ${campo('pnAguiDias','Días de aguinaldo',PROY_DEF.aguinaldo_dias,'1','Mínimo de ley: 15')}
+      ${campo('pnCarga','Carga patronal %',PROY_DEF.carga,'0.1','IMSS + Infonavit, estimado tuyo')}
+    </div>
+    <div style="font-size:11px;color:var(--text3);margin-top:8px;">La carga patronal va en 0 porque no se calcula con la fórmula del IMSS — depende del SBC, la UMA y cada rama. Si quieres verla, captura el porcentaje que ya sabes que pagas y se aplica parejo.</div>
+  </div>
+  <div id="pnResultado"></div>`;
+  proyPintar();
+}
+function proyPintar(){
+  const cont=document.getElementById('pnResultado'); if(!cont) return;
+  const P=proyParams();
+  const R=proyCalcular(window._proyEmps||[],P);
+  const pct=n=>(n>=0?'+':'')+n.toFixed(1)+'%';
+  const tarjeta=(lab,val,sub,color)=>`<div style="flex:1;min-width:170px;background:#fff;border:1px solid var(--border);border-left:4px solid ${color};border-radius:10px;padding:10px 13px;">
+    <div style="font-size:10.5px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.3px;">${lab}</div>
+    <div style="font-size:19px;font-weight:800;color:${color};margin-top:2px;">${val}</div>
+    <div style="font-size:11px;color:var(--text3);margin-top:1px;">${sub}</div></div>`;
+  const filas=R.filas.map(f=>`<tr style="border-bottom:1px solid var(--border);">
+    <td style="padding:7px 9px;font-size:12px;">
+      <div style="font-weight:700;color:var(--navy);">${solEsc(f.nombre)}</div>
+      <div style="font-size:10.5px;color:var(--text3);">${solEsc(f.puesto)}</div></td>
+    <td style="padding:7px 9px;font-size:12px;text-align:center;">
+      ${f.obligado?'<span style="background:#fef2f2;color:#991b1b;border:1px solid #f1a1a1;border-radius:5px;padding:2px 7px;font-size:10.5px;font-weight:700;">Obligatorio</span>'
+                 :'<span style="background:#f7f9fa;color:var(--text3);border:1px solid var(--border);border-radius:5px;padding:2px 7px;font-size:10.5px;font-weight:600;">Decisión tuya</span>'}
+      <div style="font-size:10px;color:var(--text3);margin-top:2px;">${f.vecesSM.toFixed(2)} × mínimo</div></td>
+    <td style="padding:7px 9px;font-size:12px;text-align:right;">${fmt(f.diarioAct)}<div style="font-size:10px;color:var(--text3);">${fmt(f.qAct)} / quincena</div></td>
+    <td style="padding:7px 9px;font-size:12px;text-align:right;font-weight:700;color:var(--navy);">${fmt(f.diarioNvo)}<div style="font-size:10px;color:var(--text3);font-weight:500;">${fmt(f.qNvo)} / quincena</div></td>
+    <td style="padding:7px 9px;font-size:12px;text-align:right;font-weight:700;color:${f.difAnual>0?'#991b1b':'var(--text3)'};">${f.difAnual>0?'+'+fmt(f.difAnual):'—'}
+      <div style="font-size:10px;color:var(--text3);font-weight:500;">${f.anualAct>0?pct((f.anualNvo/f.anualAct-1)*100):''}</div></td>
+  </tr>`).join('');
+  cont.innerHTML=`
+  <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+    ${tarjeta('Nómina '+(PROY_DEF.anio-1),fmt(R.totAct),'sueldos + aguinaldo'+(P.carga?' + carga':''),'#64748b')}
+    ${tarjeta('Nómina '+PROY_DEF.anio,fmt(R.totNvo),'con el nuevo mínimo','#1B4D6E')}
+    ${tarjeta('El golpe',fmt(R.golpe),pct(R.golpePct)+' sobre el año','#dc2626')}
+    ${tarjeta('Por mes',fmt(R.golpe/12),'promedio adicional','#B45309')}
+  </div>
+  <div style="background:${R.nObligados?'#fff8ef':'#eefaf2'};border:1px solid ${R.nObligados?'#f5a35a':'#9fd8b6'};border-radius:10px;padding:10px 13px;margin-bottom:14px;font-size:12.5px;">
+    ${R.nObligados
+      ? `<b>${R.nObligados} de ${R.filas.length} personas quedan por debajo del mínimo de ${PROY_DEF.anio}.</b> A esas hay que subirlas por ley el 1 de enero; no es opcional. Las demás solo suben si tú lo decides — ahí entra el "% de aumento al resto".`
+      : `<b>Nadie queda por debajo del nuevo mínimo.</b> El aumento de enero no te obliga a nada; lo que subas es decisión tuya.`}
+  </div>
+  <div style="overflow-x:auto;background:#fff;border:1px solid var(--border);border-radius:10px;">
+    <table style="width:100%;border-collapse:collapse;min-width:640px;">
+      <thead><tr style="background:#f7f9fa;">
+        <th style="padding:8px 9px;text-align:left;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">Persona</th>
+        <th style="padding:8px 9px;text-align:center;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">Aumento</th>
+        <th style="padding:8px 9px;text-align:right;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">Hoy (diario)</th>
+        <th style="padding:8px 9px;text-align:right;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">${PROY_DEF.anio} (diario)</th>
+        <th style="padding:8px 9px;text-align:right;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">Más al año</th>
+      </tr></thead>
+      <tbody>${filas||'<tr><td colspan="5" style="padding:14px;font-size:12px;color:var(--text3);text-align:center;">No hay empleados activos.</td></tr>'}</tbody>
+      <tfoot><tr style="background:#f7f9fa;border-top:2px solid var(--border);">
+        <td colspan="2" style="padding:8px 9px;font-size:12px;font-weight:700;">Sueldos del año</td>
+        <td style="padding:8px 9px;font-size:12px;text-align:right;font-weight:700;">${fmt(R.sueldosAct)}</td>
+        <td style="padding:8px 9px;font-size:12px;text-align:right;font-weight:700;">${fmt(R.sueldosNvo)}</td>
+        <td style="padding:8px 9px;font-size:12px;text-align:right;font-weight:800;color:#991b1b;">+${fmt(R.sueldosNvo-R.sueldosAct)}</td>
+      </tr></tfoot>
+    </table>
+  </div>
+  <div style="margin-top:12px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:11px 14px;font-size:12px;">
+    <div style="font-weight:700;color:var(--navy);margin-bottom:5px;">Cómo se arma el total</div>
+    <div style="color:var(--text2);line-height:1.7;">
+      Sueldos del año: <b>${fmt(R.sueldosAct)}</b> → <b>${fmt(R.sueldosNvo)}</b><br>
+      Aguinaldo (${P.aguinaldo_dias} días): <b>${fmt(R.aguiAct)}</b> → <b>${fmt(R.aguiNvo)}</b><br>
+      ${P.carga?`Carga patronal (${P.carga}%): <b>${fmt(R.cargaAct)}</b> → <b>${fmt(R.cargaNvo)}</b><br>`:'<span style="color:var(--text3);">Carga patronal: no incluida (captúrala arriba si la quieres ver).</span><br>'}
+      <span style="color:#991b1b;font-weight:700;">Diferencia total: ${fmt(R.golpe)} al año (${pct(R.golpePct)}).</span>
+    </div>
+    <div style="font-size:10.5px;color:var(--text3);margin-top:7px;">El diario sale de dividir el bruto quincenal entre los días del año (quincenal × 24 ÷ 365). No incluye prima vacacional, bonos variables ni comisiones.</div>
+  </div>`;
+}
 async function renderFinNomina(){
   finLoading();
   const [{data:emps},{data:pagos},{data:incs}]=await Promise.all([
