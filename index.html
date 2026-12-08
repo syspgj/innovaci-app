@@ -32656,12 +32656,23 @@ function comMargen(c){
 // propio apartado, después de Negocios y con la misma forma que Solicitud de
 // facturas: arriba lo que PUEDE pedir (ventas cobradas que aún no tienen
 // compra), abajo lo que ya pidió y en qué va.
+// ¿La venta incluye algún producto marcado como "hay que comprarlo"?
+// Se compara el concepto de la venta contra el nombre del producto del catálogo,
+// normalizando acentos y signos, igual que el resto del app.
+function comNrm(t){return String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();}
+function comVentaRequiereCompra(v){
+  const nombres=window._comReqNombres||[];
+  if(!nombres.length) return false;
+  const partidas=Array.isArray(v.partidas)?v.partidas.map(x=>x&&(x.producto||x.concepto)||'').join(' '):'';
+  const txt=' '+comNrm(`${v.concepto||''} ${partidas}`)+' ';
+  return nombres.some(n=>{const k=comNrm(n);return k.length>5&&txt.includes(k);});
+}
 async function renderComprasVendedor(){
   const mc=document.getElementById('mainContent');
   mc.classList.remove('full-width');
   mc.innerHTML='<div class="loading"><div class="spinner"></div> Cargando compras…</div>';
   const yo=userProfile?.id||currentUser?.id;
-  const [{data:ventas},{data:compras},{data:prov}]=await Promise.all([
+  const [{data:ventas},{data:compras},{data:prov},{data:reqCompra}]=await Promise.all([
     sb.from('solicitudes_factura')
       .select('id,cliente_nombre,concepto,monto_total,factura_serie,factura_folio,facturada_at,pago_validado,estado,vendedor_id,vendedor_nombre,cliente_cartera_id,pipeline_vendedor_id,crm_link')
       .eq('vendedor_id',yo).eq('pago_validado',true).neq('estado','cancelada')
@@ -32669,11 +32680,16 @@ async function renderComprasVendedor(){
     sb.from('compras_solicitudes').select('*, proveedor:proveedor_id(nombre), venta:solicitud_factura_id(factura_serie,factura_folio,monto_total)')
       .eq('vendedor_id',yo).order('created_at',{ascending:false}).limit(60),
     sb.from('proveedores').select('*').eq('activo',true).order('nombre'),
+    // Jp, 2026-12-09: solo las ventas que incluyen un producto marcado como
+    // "hay que comprarlo a un proveedor" (hoy, los biométricos). Antes salían
+    // TODAS las ventas cobradas y la lista era inservible.
+    sb.from('catalogo_items').select('nombre,codigo').eq('requiere_compra',true),
   ]);
   _comRows=compras||[]; _comProv=prov||[];
+  window._comReqNombres=(reqCompra||[]).map(x=>x.nombre).filter(Boolean);
   _solRows=ventas||[];   // comNuevaModal lee de aquí
   const conCompra=new Set((compras||[]).filter(c=>c.estado!=='cancelada').map(c=>c.solicitud_factura_id));
-  const sinCompra=(ventas||[]).filter(v=>!conCompra.has(v.id));
+  const sinCompra=(ventas||[]).filter(v=>!conCompra.has(v.id)&&comVentaRequiereCompra(v));
   const pendientes=(compras||[]).filter(c=>!['entregada','cancelada'].includes(c.estado));
   const porEntregar=(compras||[]).filter(c=>c.estado==='recibida');
 
@@ -32696,7 +32712,7 @@ async function renderComprasVendedor(){
     <div style="font-size:12px;color:var(--text2);margin-top:2px;">Cuando se lo des al cliente, márcalo abajo con “Entregada al cliente”.</div></div>`:''}
 
   <div style="font-size:13px;font-weight:800;color:var(--navy);margin:0 0 7px;">Ventas cobradas que todavía no tienen compra (${sinCompra.length})</div>
-  <div style="font-size:11.5px;color:var(--text3);margin-bottom:8px;">Solo aparecen las tuyas, ya facturadas y con el pago validado. Si una no necesita compra a proveedor, ignórala.</div>
+  <div style="font-size:11.5px;color:var(--text3);margin-bottom:8px;">Solo las tuyas, ya facturadas y con el pago validado, y <b>solo las que incluyen un producto que hay que comprarle al proveedor</b> (hoy: los biométricos). Si falta algún producto en esta lista, pídele a Dirección que lo marque en Finanzas → Catálogo.</div>
   ${sinCompra.map(filaVenta).join('')||'<div style="font-size:12px;color:var(--text3);padding:10px;">No tienes ventas cobradas pendientes de compra.</div>'}
 
   <div style="font-size:13px;font-weight:800;color:var(--navy);margin:18px 0 7px;">Tus solicitudes de compra (${(compras||[]).length})</div>
@@ -45045,7 +45061,8 @@ function catEditarModal(id){
     <span id="cat_iaMsg" style="font-size:11px;margin-left:8px;"></span>
   </div>`:''}
   ${ta('descripcion_comercial','Descripción comercial (para cotización)')}${ta('incluye','Qué incluye')}${ta('requisitos_cliente','Requisitos para el cliente')}${ta('validaciones_previas','Validaciones previas (mesa de control)')}
-  <div style="display:flex;gap:18px;margin-bottom:10px;font-size:12px;"><label><input type="checkbox" id="cat_activo" ${it.activo?'checked':''}> Activo</label><label><input type="checkbox" id="cat_revisado" ${it.revisado?'checked':''}> ✅ Revisado / confirmado</label></div>
+  <div style="display:flex;gap:18px;margin-bottom:6px;font-size:12px;flex-wrap:wrap;"><label><input type="checkbox" id="cat_activo" ${it.activo?'checked':''}> Activo</label><label><input type="checkbox" id="cat_revisado" ${it.revisado?'checked':''}> ✅ Revisado / confirmado</label><label><input type="checkbox" id="cat_requiere_compra" ${it.requiere_compra?'checked':''}> 🛒 Hay que comprarlo a un proveedor</label></div>
+  <div style="font-size:11px;color:var(--text3);margin-bottom:10px;">Márcalo solo en lo que NO tenemos en existencia y hay que pedirle al proveedor antes de entregarlo (los biométricos). Las ventas que incluyan uno de estos le aparecen al vendedor en su módulo de Compras.</div>
   ${id?`<div style="border-top:1px solid var(--border);padding-top:10px;margin-bottom:10px;"><div style="font-size:12px;font-weight:700;margin-bottom:6px;">Alias (${al.length}) — nombres con los que aparece en facturas</div>
     <div style="max-height:180px;overflow-y:auto;font-size:11px;">${al.map(a=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px solid #f0f2f4;"><span>${solEsc(a.alias_original||a.alias_norm)} <span style="color:var(--text3);">· ${(_catUso[a.alias_norm]||{}).n||0} usos</span></span><button onclick="catQuitarAlias('${a.id}','${id}')" title="Regresar a por clasificar" style="border:none;background:none;color:#c0392b;cursor:pointer;">✕ quitar</button></div>`).join('')||'<div style="color:var(--text3);">Sin alias</div>'}</div>
     <div style="margin-top:8px;display:flex;gap:6px;align-items:center;font-size:12px;"><span>Fusionar en:</span><select id="cat_merge" style="${SOL_INPUT_STYLE}max-width:260px;"><option value="">— elegir ítem —</option>${otros.map(o=>`<option value="${o.id}">${solEsc(o.codigo)} · ${solEsc(o.nombre)}</option>`).join('')}</select><button onclick="catFusionar('${id}')" style="border:1px solid var(--border);background:#fff;border-radius:6px;padding:6px 10px;font-size:11px;cursor:pointer;">Fusionar</button></div></div>`:''}
@@ -45057,7 +45074,8 @@ async function catGuardar(id){
   const row={codigo:g('codigo'),nombre:g('nombre'),familia:g('familia'),tipo:g('tipo')||'servicio',rubro_ingreso:g('rubro_ingreso'),
     precio_lista:g('precio_lista')===null?null:parseFloat(g('precio_lista')),clave_sae:g('clave_sae'),clave_sat:g('clave_sat'),
     descripcion_comercial:g('descripcion_comercial'),incluye:g('incluye'),requisitos_cliente:g('requisitos_cliente'),validaciones_previas:g('validaciones_previas'),
-    activo:document.getElementById('cat_activo').checked,revisado:document.getElementById('cat_revisado').checked,updated_at:new Date().toISOString()};
+    activo:document.getElementById('cat_activo').checked,revisado:document.getElementById('cat_revisado').checked,
+    requiere_compra:!!document.getElementById('cat_requiere_compra')?.checked,updated_at:new Date().toISOString()};
   if(!row.codigo||!row.nombre)return alert('Captura código y nombre.');
   row.codigo=row.codigo.toUpperCase().replace(/\s+/g,'-');
   const r=id?await sb.from('catalogo_items').update(row).eq('id',id):await sb.from('catalogo_items').insert(row);
