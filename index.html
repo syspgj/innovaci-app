@@ -15258,6 +15258,10 @@ async function abrirFichaClienteModal(clienteId){
           </div>`:''}).join('')}`:''}
       </div>
       <div id="fcDupBox"></div>
+      ${seccion('🔑 Licencias de prepago',
+        `<div id="fcPrepagoBox" style="font-size:12px;color:var(--text3);">Cargando licencias…</div>`,
+        'fcSeccionPrepago'
+      )}
       ${seccion('Oportunidades abiertas (este año)',
         `<div id="fcOportunidadesBox" style="font-size:12px;color:var(--text3);">Cargando oportunidades del CRM...</div>`,
         'fcSeccionOportunidades'
@@ -15340,6 +15344,7 @@ async function abrirFichaClienteModal(clienteId){
   respondPintarBoton('respondSlot_fc_'+clienteId,{clienteCarteraId:clienteId,tel:cl.telefono_whatsapp||cl.telefono});
   fcCargarExpediente(clienteId,(subcuentas||[]).map(x=>x.id));
   fcCargarOportunidadesAbiertas(clienteId);
+  fcCargarLicenciasPrepago(clienteId);
   fcPintarDuplicados(cl);
   fcCargarComentariosCrm(clienteId,cl.num_cliente);
   cargarDocumentosAdjuntos('cuenta',clienteId,'docListCuenta_'+clienteId);
@@ -15676,6 +15681,44 @@ async function fcCargarCirculoInnovaci(clienteId){
     </div>`).join('')}</div>`;
 }
 
+
+// ── LICENCIAS DE PREPAGO en la ficha de la cuenta (Jp, 2026-12-09) ──────────
+// Van debajo de Suscripciones porque son lo mismo para el cliente: NOI
+// Asistente vigente. También dan derecho al Taller NOI Asistente, así que
+// aquí se ve la clave que el vendedor necesita capturar en la solicitud.
+async function fcCargarLicenciasPrepago(clienteId){
+  const box=document.getElementById('fcPrepagoBox'); if(!box) return;
+  let rows=[];
+  try{
+    const {data}=await sb.from('licencias_claves')
+      .select('id,clave,producto,plan_min,plan_max,periodicidad,estatus,fecha_facturacion,fecha_activacion,fecha_vencimiento,fecha_max_activacion')
+      .eq('cliente_cartera_id',clienteId).order('fecha_facturacion',{ascending:false,nullsFirst:false});
+    rows=data||[];
+  }catch(e){ box.innerHTML=''; return; }
+  if(!rows.length){ box.innerHTML='<div style="font-size:12px;color:var(--text3);font-style:italic;">Sin licencias de prepago.</div>'; return; }
+  const hoy=todayLocal();
+  const vig=r=>!r.fecha_vencimiento||r.fecha_vencimiento>=hoy;
+  const nVig=rows.filter(vig).length;
+  box.innerHTML=`
+    <div style="font-size:11.5px;color:var(--text2);margin-bottom:7px;">
+      ${nVig?`<b style="color:#0F766E;">${nVig} licencia${nVig===1?'':'s'} vigente${nVig===1?'':'s'}</b> — da derecho al Taller NOI Asistente.`
+            :'<b style="color:#B45309;">Ninguna vigente.</b> No procede el acceso por beneficio al taller.'}
+    </div>
+    <div style="display:grid;gap:6px;">${rows.map(r=>{
+      const v=vig(r);
+      return `<div style="border:1px solid ${v?'#9fd3d0':'var(--border)'};background:${v?'#f3faf8':'#fff'};border-radius:var(--radsm);padding:8px 11px;">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span style="font-family:'JetBrains Mono',monospace;font-size:12px;font-weight:700;color:var(--navy);">${solEsc(r.clave)}</span>
+          <span style="font-size:10px;font-weight:700;border-radius:9px;padding:1px 8px;background:${v?'#eefaf2':'#fff1e6'};color:${v?'#0F766E':'#9a3412'};">${v?'vigente':'vencida'}</span>
+        </div>
+        <div style="font-size:10.5px;color:var(--text3);margin-top:2px;">
+          ${solEsc(r.producto||'NOI Asistente')}${r.plan_min!=null?` · ${r.plan_min}–${r.plan_max} empleados`:''}${r.periodicidad?' · '+solEsc(r.periodicidad):''}
+          ${r.fecha_vencimiento?' · vence '+fmtFecha(r.fecha_vencimiento):' · sin vencimiento capturado'}
+          ${!r.fecha_activacion&&r.fecha_max_activacion?` · <span style="color:#B45309;">activar antes del ${fmtFecha(r.fecha_max_activacion)}</span>`:''}
+        </div>
+        <div style="margin-top:4px;"><button onclick="timCopiar('${solEsc(r.clave)}')" style="border:1px solid var(--border);background:#fff;border-radius:5px;font-size:10px;padding:2px 8px;cursor:pointer;">Copiar clave</button></div>
+      </div>`;}).join('')}</div>`;
+}
 // ── TALLER NOI ASISTENTE — solicitud del vendedor desde la ficha (Jp, 2026-11-24) ──
 const TALLER_SOL_ESTADO={pendiente_capacitacion:['📨 Con Capacitación','#1A7FA0'],dada_de_alta:['✅ Con acceso','#27AE60'],rechazada:['❌ Rechazada','#C0392B']};
 async function fcCargarTallerNoi(clienteId){
@@ -15683,7 +15726,7 @@ async function fcCargarTallerNoi(clienteId){
   const {data:solsAll}=await sb.from('taller_solicitudes').select('*').eq('cliente_cartera_id',clienteId).order('created_at',{ascending:false}).limit(20);
   const sols=(solsAll||[]).filter(x=>!/fiscal/i.test(x.taller_nombre||'')).slice(0,10);
   const enc=`<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-    <span style="font-size:11px;color:var(--text3);">Acceso al taller por beneficio (cliente con NOI Asistente vigente).</span>
+    <span style="font-size:11px;color:var(--text3);">Acceso al taller por beneficio: cliente con NOI Asistente vigente, por suscripción o por licencia de prepago.</span>
     <button onclick="abrirSolicitudTaller('${clienteId}')" style="padding:6px 14px;background:#6B3FA0;color:#fff;border:none;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;">🎓 Solicitar registro al taller</button></div>`;
   const lista=(sols||[]).map(x=>{const e=TALLER_SOL_ESTADO[x.estado]||[x.estado,'#666'];return `<div style="padding:7px 10px;margin-bottom:5px;border:1px dashed ${e[1]};border-radius:8px;font-size:11.5px;"><b>${solEsc(x.nombre)}</b> · ${solEsc(x.taller_nombre||'')}${x.numserie?' · serie '+solEsc(x.numserie):''}<br><span style="color:${e[1]};font-weight:700;">${e[0]}</span>${x.estado==='rechazada'&&x.motivo_rechazo?' — '+solEsc(x.motivo_rechazo):''}</div>`;}).join('')||'<div style="font-size:12px;color:var(--text3);font-style:italic;">Sin solicitudes de taller todavía.</div>';
   box.innerHTML=enc+lista;
@@ -15773,7 +15816,7 @@ async function abrirSolicitudTaller(clienteId){
     <div style="font-size:12px;color:var(--text3);margin-bottom:12px;">${solEsc(cl?cl.razon_social:'Cliente')}. Captura al asistente y la serie de NOI Asistente; se valida y la solicitud le llega a Capacitación para darle el acceso.</div>
     ${!opciones?'<div style="color:var(--red);font-size:12px;margin-bottom:10px;">No hay generaciones de taller NOI Asistente configuradas todavía.</div>':''}
     ${solFld('Taller',`<select id="tsGen" style="${SOL_INPUT_STYLE}">${opciones}</select>`)}
-    ${solFld('Número de serie de NOI Asistente',`<div style="display:flex;gap:8px;"><input id="tsSerie" style="${SOL_INPUT_STYLE}" placeholder="Ej. JMLOGISTIC" oninput="window._tallerSolVal=null;var b=document.getElementById('tsResult');if(b)b.innerHTML='';"><button onclick="tallerSolValidar()" style="background:#0D2240;color:#fff;border:none;border-radius:6px;padding:0 16px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;">Validar</button></div>`)}
+    ${solFld('Número de serie o clave de prepago',`<div style="display:flex;gap:8px;"><input id="tsSerie" style="${SOL_INPUT_STYLE}" placeholder="Serie (Ej. JMLOGISTIC) o clave de prepago (Ej. P8008…)" oninput="window._tallerSolVal=null;var b=document.getElementById('tsResult');if(b)b.innerHTML='';"><button onclick="tallerSolValidar()" style="background:#0D2240;color:#fff;border:none;border-radius:6px;padding:0 16px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;">Validar</button></div>`)}
     <div id="tsResult" style="margin:-4px 0 10px;"></div>
     <div style="height:1px;background:var(--border);margin:6px 0 12px;"></div>
     <div style="font-size:12px;color:var(--text2);font-weight:700;margin-bottom:8px;">Datos del asistente</div>
@@ -15785,7 +15828,17 @@ async function abrirSolicitudTaller(clienteId){
     ${solFld('Nota (opcional)',`<textarea id="tsNotas" rows="2" style="${SOL_INPUT_STYLE}"></textarea>`)}
     <div style="display:flex;gap:8px;margin-top:6px;"><button id="tsOk" onclick="enviarSolicitudTaller()" style="background:#6B3FA0;color:#fff;border:none;border-radius:8px;padding:9px 18px;font-size:13px;font-weight:700;cursor:pointer;">Enviar solicitud</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 14px;cursor:pointer;">Cancelar</button></div>`);
   // Jp, 2026-11-24: si la cuenta ya tiene serie de NOI Asistente, precárgala y valídala.
-  const _pre=await _serieClienteProducto(clienteId,'asist');
+  // Jp, 2026-12-09: si no hay serie de suscripción, se precarga la clave de
+  // prepago vigente de la cuenta: también da derecho al taller.
+  let _pre=await _serieClienteProducto(clienteId,'asist');
+  if(!_pre){
+    try{
+      const {data:lp}=await sb.from('licencias_claves').select('clave,fecha_vencimiento')
+        .eq('cliente_cartera_id',clienteId).ilike('producto','%asist%').neq('estatus','disponible')
+        .order('fecha_vencimiento',{ascending:false,nullsFirst:false}).limit(1);
+      if(lp&&lp[0]&&(!lp[0].fecha_vencimiento||lp[0].fecha_vencimiento>=todayLocal())) _pre=lp[0].clave;
+    }catch(e){}
+  }
   if(_pre){ const el=document.getElementById('tsSerie'); if(el){ el.value=_pre; tallerSolValidar(); } }
 }
 // Busca la serie que la cuenta ya tiene para un producto (NOI Asistente / Siigo
