@@ -42507,6 +42507,7 @@ async function solValidarPago(id,mov,nota,desdeCasado,desdeShopify,quien){
   Object.assign(r,upd);
   if(r.pipeline_vendedor_id) pipeComentarioCrmLibre(r.pipeline_vendedor_id,`[Facturación] ✅ PAGO VALIDADO\nMonto: ${fmt(r.pago_monto||r.monto_total)}${r.pago_fecha?' · '+solFecha(r.pago_fecha):''}\nValidado por: ${r.pago_validado_por||'—'}${nota?'\nNota: '+nota:''}${r.factura_folio?'\nFactura: '+(r.factura_serie||'')+r.factura_folio:'\nFactura: pendiente de emitir'}`,r.vendedor_id);
   try{ await solMarcarIngresoCobrado(r,mov); }catch(e){ console.error('ingreso cobrado',e); }
+  solAvisarSeguimientoTelegram(id,'pago');
   // Timbres: si el concepto es de timbres, se asigna solo un paquete disponible de esa cantidad.
   let msgTim=null;
   if(!r.timbres_estado&&timCantidadDeConcepto(r.concepto)){
@@ -42705,6 +42706,7 @@ async function solFacturarGuardar(id){
       }).catch(e=>console.error('comentario factura CRM',e));
     }
     Object.assign(r,upd);
+    solAvisarSeguimientoTelegram(id,'factura');
     let finMsg='';
     if(window._solXmlText){finMsg=solMensajeFinanzas(r,await solRegistrarIngresoFinanzas(r,window._solXmlText));}
     else finMsg='\n\nSin XML no se carga a Finanzas; cuando lo tengas usa "📊 Registrar en ingresos" en la tarjeta.';
@@ -42947,6 +42949,19 @@ function timTarjetaHtml(r,esDir,esVend){
   }
   return '';
 }
+// Jp, 2026-12-08: responder EN EL MISMO HILO del canal de Facturación cuando
+// avanza la solicitud (pago validado, timbres entregados, factura emitida), en
+// vez de mandar un mensaje suelto que nadie liga con la solicitud original.
+// Si la solicitud es vieja y no trae el hilo guardado, el aviso se manda igual,
+// suelto pero con el nombre del cliente.
+async function solAvisarSeguimientoTelegram(id,tipo,extra){
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    await fetch('/api/facturacion-avisar-telegram',{method:'POST',
+      headers:{'content-type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},
+      body:JSON.stringify({solicitud_id:id,evento:'seguimiento',tipo,...(extra||{})})});
+  }catch(e){ console.error('seguimiento telegram',tipo,e); }
+}
 async function timAvisarVendedor(solId){
   try{
     const {data:sess}=await sb.auth.getSession();
@@ -42999,6 +43014,7 @@ async function timAsignar(r,paq){
   Object.assign(r,patch);
   entregados.forEach(g=>{(_solTimbres[r.id]=_solTimbres[r.id]||[]).push(g);});
   if(r.pipeline_vendedor_id) pipeComentarioCrmLibre(r.pipeline_vendedor_id,`[Facturación] 📦 TIMBRES ENTREGADOS\n${entregados.map(g=>`Paquete de ${timFmtN(g.cantidad)} timbres · Serie/clave: ${g.clave}`).join('\n')}`,r.vendedor_id);
+  solAvisarSeguimientoTelegram(r.id,'timbres',{paquetes:entregados.map(g=>({cantidad:g.cantidad,clave:g.clave})),faltantes});
   const correo=await timAvisarVendedor(r.id);
   try{
     const pc=correo.ok?{timbres_correo_at:new Date().toISOString(),timbres_correo_error:null}:{timbres_correo_error:String(correo.error||'error').slice(0,300)};
@@ -43360,6 +43376,12 @@ async function licCerrarAsignacion(r,clave){
   const patch={licencia_estado:completo?'asignadas':'pendiente',licencia_visto:completo?false:true};
   await sb.from('solicitudes_factura').update(patch).eq('id',r.id); Object.assign(r,patch);
   if(r.pipeline_vendedor_id) pipeComentarioCrmLibre(r.pipeline_vendedor_id,`[Facturación] Licencia asignada: ${clave}${completo?'':' (faltan '+(need-total)+' de '+need+')'}`,r.vendedor_id);
+  // Jp, 2026-12-08: avisar también en el hilo de Telegram de la solicitud, con
+  // las claves entregadas (NOI Asistente y demás licencias de prepago).
+  try{
+    const {data:todas}=await sb.from('licencias_claves').select('clave,producto,plan_min,plan_max,fecha_max_activacion').eq('solicitud_id',r.id).order('created_at');
+    solAvisarSeguimientoTelegram(r.id,'licencias',{claves:(todas||[]).map(c=>({clave:c.clave,producto:c.producto||null,plan:(c.plan_min!=null&&c.plan_max!=null)?`${c.plan_min} a ${c.plan_max} empleados`:null,activar_antes:c.fecha_max_activacion||null})),faltan:completo?0:(need-total),pedidas:need});
+  }catch(e){ console.error('seguimiento licencias telegram',e); }
   if(!completo) return {ok:true,parcial:true};
   const correo=await licAvisarVendedor(r.id);
   const pc=correo.ok?{licencia_correo_at:new Date().toISOString(),licencia_correo_error:null}:{licencia_correo_error:String(correo.error||'error').slice(0,300)};
