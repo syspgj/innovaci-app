@@ -32253,6 +32253,9 @@ async function renderFinNomina(){
 
   const c=finCont();
   c.innerHTML=`
+  <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
+    <button onclick="abrirFichaEmpleado('nuevo')" style="background:var(--teal);color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">➕ Alta de empleado</button>
+  </div>
   <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px;">
     <div class="thc">
       <div class="th-lbl">1ª Quincena · pago ${fp1}</div>
@@ -32505,11 +32508,17 @@ async function guardarIncidencia(empId,quincena){
   renderFinNomina();
 }
 
+// Jp, 2026-12-08: faltaba dar de alta empleados desde la app — solo se podían
+// editar los que ya existían. Con empId='nuevo' se abre la misma ficha en
+// blanco y al guardar se inserta en vez de actualizar.
 async function abrirFichaEmpleado(empId){
-  const emp=(window._nominaEmps||[]).find(e=>e.id===empId);
+  const esNuevo=(empId==='nuevo');
+  const emp=esNuevo
+    ? {id:null,nombre:'',activo:true,tipo_pago:'nomina',tipo_nomina:'Quincenal',quincenal_bruto:null,sdi:null,aguinaldo:0,fecha_ingreso:todayLocal()}
+    : (window._nominaEmps||[]).find(e=>e.id===empId);
   if(!emp)return;
   // Cargar historial de pagos e incidencias del año
-  const [{data:pagos},{data:incs}]=await Promise.all([
+  const [{data:pagos},{data:incs}]=esNuevo?[{data:[]},{data:[]}]:await Promise.all([
     sb.from('nomina_pagos').select('*').eq('empleado_id',empId).eq('anio',currentYear).order('mes').order('quincena'),
     sb.from('nomina_incidencias').select('*').eq('empleado_id',empId).eq('anio',currentYear).order('mes').order('quincena')
   ]);
@@ -32532,7 +32541,7 @@ async function abrirFichaEmpleado(empId){
     <!-- Header -->
     <div style="padding:20px 24px 16px;border-bottom:1px solid var(--border);display:flex;align-items:flex-start;justify-content:space-between;position:sticky;top:0;background:var(--bg,#fff);z-index:1;">
       <div>
-        <div style="font-size:18px;font-weight:700;color:var(--text);margin-bottom:4px;">${emp.nombre}</div>
+        <div style="font-size:18px;font-weight:700;color:var(--text);margin-bottom:4px;">${esNuevo?'➕ Alta de empleado':emp.nombre}</div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           ${tipoBadge}
           ${!emp.activo?`<span style="font-size:11px;padding:3px 10px;border-radius:10px;background:rgba(232,64,64,0.1);color:var(--red);font-weight:600;">Inactivo · Egreso: ${emp.fecha_egreso||'—'}</span>`:''}
@@ -32648,7 +32657,7 @@ async function abrirFichaEmpleado(empId){
     <!-- Footer -->
     <div style="padding:14px 24px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px;position:sticky;bottom:0;background:var(--bg,#fff);">
       <button onclick="document.getElementById('fichaModal').remove()" style="padding:8px 16px;border:1px solid var(--border);border-radius:6px;background:none;cursor:pointer;font-family:'Inter',sans-serif;font-size:12px;">Cerrar</button>
-      <button onclick="guardarFichaEmpleado('${empId}')" style="padding:8px 20px;background:var(--navy);color:#fff;border:none;border-radius:6px;cursor:pointer;font-family:'Inter',sans-serif;font-size:12px;font-weight:600;">Guardar cambios</button>
+      <button onclick="guardarFichaEmpleado('${esNuevo?'nuevo':empId}')" style="padding:8px 20px;background:var(--navy);color:#fff;border:none;border-radius:6px;cursor:pointer;font-family:'Inter',sans-serif;font-size:12px;font-weight:600;">${esNuevo?'Dar de alta':'Guardar cambios'}</button>
     </div>
   </div>`;
   document.body.appendChild(modal);
@@ -32674,6 +32683,20 @@ async function guardarFichaEmpleado(empId){
     updated_at:new Date().toISOString()
   };
   if(document.getElementById('fi_activo')?.value==='0'&&!payload.fecha_egreso) payload.fecha_egreso=new Date().toISOString().slice(0,10);
+  if(empId==='nuevo'){
+    if(!payload.nombre) return alert('Falta el nombre del empleado.');
+    if(!(payload.quincenal_bruto>0||payload.sdi>0)) return alert('Captura el sueldo quincenal bruto (o el SDI).');
+    const orden=((window._nominaEmps||[]).reduce((a,e)=>Math.max(a,Number(e.orden)||0),0))+1;
+    const {error:eIns}=await sb.from('nomina_empleados').insert({...payload,
+      tipo_nomina:payload.tipo_nomina||'Quincenal',
+      tipo_pago:payload.tipo_pago||'nomina',
+      activo:payload.activo!==false, orden});
+    if(eIns){alert('No se pudo dar de alta: '+eIns.message);return;}
+    document.getElementById('fichaModal')?.remove();
+    uiToast('✅ '+payload.nombre+' dado(a) de alta en nómina',true);
+    renderFinNomina();
+    return;
+  }
   const {error}=await sb.from('nomina_empleados').update(payload).eq('id',empId);
   if(error){alert('Error: '+error.message);return;}
   document.getElementById('fichaModal')?.remove();
