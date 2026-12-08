@@ -13925,9 +13925,114 @@ function clienteTieneProyectoActivo(cl){
 // alcance actual (vendedor/sub-pestaña) + conteo por Tipo con proyecto
 // activo. Se recalcula cada vez que cambia la sub-pestaña o el filtro de
 // vendedor (ver swCartera), no solo al entrar al módulo.
+
+// ════════════════════════════════════════════════════════════════════════════
+// CUENTAS DUPLICADAS — panel (Jp, 2026-12-09)
+// Dirección ve todas; cada vendedor ve solo los grupos donde al menos una de
+// las cuentas es suya, para que él las atienda sin ver la cartera de los demás.
+// ════════════════════════════════════════════════════════════════════════════
+function dupTel(c){return String(c.tel10||c.telefono||'').replace(/\D/g,'').slice(-10);}
+function dupMail(c){return String(c.correo_principal||c.email||'').trim().toLowerCase();}
+function dupAgrupar(clientes){
+  const porMail={},porTel={};
+  (clientes||[]).forEach(c=>{
+    if(c.fusionada_en_id) return;
+    const m=dupMail(c); if(m&&m.includes('@')) (porMail[m]=porMail[m]||[]).push(c);
+    const t=dupTel(c);  if(t&&t.length===10)   (porTel[t]=porTel[t]||[]).push(c);
+  });
+  const grupos=[],vistos=new Set();
+  const meter=(motivo,llave,arr)=>{
+    if(arr.length<2) return;
+    const firma=arr.map(c=>c.id).sort().join('|');
+    if(vistos.has(firma)) return; vistos.add(firma);
+    grupos.push({motivo,llave,cuentas:arr.slice().sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)))});
+  };
+  Object.entries(porMail).forEach(([k,v])=>meter('correo',k,v));
+  Object.entries(porTel).forEach(([k,v])=>meter('teléfono',k,v));
+  return grupos.sort((a,b)=>b.cuentas.length-a.cuentas.length);
+}
+function dupLigadas(g){
+  // ya resueltas: todas cuelgan del mismo padre, o una es padre de las demás
+  const ids=new Set(g.cuentas.map(c=>c.id));
+  return g.cuentas.every(c=>c.cliente_padre_id&&(ids.has(c.cliente_padre_id)||c.cliente_padre_id===g.cuentas[0].cliente_padre_id))
+      || g.cuentas.filter(c=>!c.cliente_padre_id).length===1&&g.cuentas.filter(c=>c.cliente_padre_id&&ids.has(c.cliente_padre_id)).length===g.cuentas.length-1;
+}
+function renderCarteraDuplicados(clientes){
+  const wrap=document.getElementById('carteraDupWrap'); if(!wrap) return;
+  const esDir=['director','administracion'].includes(userProfile?.rol);
+  const yo=userProfile?.id||currentUser?.id;
+  let grupos=dupAgrupar(clientes);
+  if(!esDir) grupos=grupos.filter(g=>g.cuentas.some(c=>c.vendedor_asignado===yo));
+  const pend=grupos.filter(g=>!dupLigadas(g));
+  if(!grupos.length){ wrap.innerHTML=''; return; }
+  if(window._dupAbierto===undefined) window._dupAbierto=false;
+  const cuerpo=!window._dupAbierto?'':`<div style="margin-top:10px;display:grid;gap:8px;max-height:460px;overflow-y:auto;">
+    ${pend.map((g,gi)=>`<div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;">
+      <div style="font-size:10.5px;color:var(--text3);margin-bottom:5px;">Mismo <b>${g.motivo}</b>: ${solEsc(g.llave)}</div>
+      ${g.cuentas.map(c=>`<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;padding:3px 0;">
+        <div style="min-width:220px;">
+          <span style="font-size:12px;font-weight:700;color:var(--navy);">${solEsc(c.razon_social||'(sin nombre)')}</span>
+          <span style="font-size:10.5px;color:var(--text3);"> · ${solEsc(c.num_cliente||'—')}${c.rfc?' · RFC '+solEsc(c.rfc):' · sin RFC'}${c.cliente_padre_id?' · subcuenta':''}</span>
+        </div>
+        <button onclick="abrirFichaClienteModal('${c.id}')" style="border:1px solid var(--border);background:#fff;border-radius:6px;padding:3px 9px;font-size:10.5px;font-weight:600;cursor:pointer;">Abrir</button>
+      </div>`).join('')}
+      <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
+        <button onclick="dupLigarGrupo(${gi})" style="border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:6px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">🔗 Ligar entre sí</button>
+        ${esDir?`<button onclick="fcFusionarModal('${g.cuentas[1].id}','${g.cuentas[0].id}')" style="border:none;background:#dc2626;color:#fff;border-radius:6px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">⇄ Fusionar</button>`:'<span style="font-size:10.5px;color:var(--text3);align-self:center;">Fusionar: solo Dirección</span>'}
+      </div></div>`).join('')||'<div style="font-size:12px;color:#0F766E;">Todas las que había ya quedaron ligadas. 👏</div>'}
+  </div>`;
+  window._dupGrupos=pend;
+  wrap.innerHTML=`<div style="background:${pend.length?'#fff8ef':'#eefaf2'};border:1px solid ${pend.length?'#f5a35a':'#9fd8b6'};border-radius:10px;padding:10px 13px;margin-bottom:12px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div>
+        <div style="font-size:13px;font-weight:700;color:${pend.length?'#9a3412':'#166534'};">
+          ${pend.length?`⚠️ ${pend.length} posible${pend.length===1?'':'s'} duplicado${pend.length===1?'':'s'}`:'✅ Sin duplicados por atender'}
+          ${esDir?'<span style="font-size:11px;font-weight:600;color:var(--text3);"> · toda la cartera</span>':'<span style="font-size:11px;font-weight:600;color:var(--text3);"> · de tus cuentas</span>'}
+        </div>
+        <div style="font-size:11.5px;color:var(--text2);margin-top:2px;">Cuentas con el mismo correo o teléfono. Si son el mismo cliente dos veces, fusiónalas; si son la persona física y la moral, líga­las.</div>
+      </div>
+      ${pend.length?`<button onclick="window._dupAbierto=!window._dupAbierto;renderCarteraDuplicados(window._cartClientesCache||[])" style="border:1px solid var(--border);background:#fff;border-radius:7px;padding:6px 13px;font-size:12px;font-weight:700;cursor:pointer;">${window._dupAbierto?'Ocultar':'Revisar'}</button>`:''}
+    </div>${cuerpo}</div>`;
+}
+async function dupLigarGrupo(gi){
+  const g=(window._dupGrupos||[])[gi]; if(!g) return;
+  // El padre natural es la cuenta MÁS ANTIGUA con RFC; si ninguna tiene, la más antigua.
+  const conRfc=g.cuentas.filter(c=>c.rfc);
+  const padre=(conRfc.length?conRfc:g.cuentas)[0];
+  const hijos=g.cuentas.filter(c=>c.id!==padre.id&&c.cliente_padre_id!==padre.id);
+  if(!hijos.length) return uiToast('Ya estaban ligadas.',true);
+  if(!confirm(`¿Colgar ${hijos.length} cuenta(s) como subcuentas de "${padre.razon_social}"?\n\nSe conservan todas; solo quedan relacionadas.`)) return;
+  const {error}=await sb.from('clientes_cartera').update({cliente_padre_id:padre.id}).in('id',hijos.map(h=>h.id));
+  if(error) return alert('No se pudo ligar: '+error.message);
+  uiToast('✓ Ligadas a '+padre.razon_social,true);
+  hijos.forEach(h=>{h.cliente_padre_id=padre.id;});
+  renderCarteraDuplicados(window._cartClientesCache||[]);
+}
+// ── Candado al crear cuentas: avisa si ya existe una con ese correo/teléfono/RFC.
+// No bloquea (a veces sí hay dos razones sociales con el mismo contacto), pero
+// obliga a verlo antes de duplicar.
+async function carteraAvisarDuplicado({correo,tel,rfc,razon}){
+  const ors=[];
+  const m=String(correo||'').trim().toLowerCase();
+  const t=String(tel||'').replace(/\D/g,'').slice(-10);
+  const r=String(rfc||'').trim().toUpperCase();
+  if(m&&m.includes('@')) ors.push(`correo_principal.ilike.${m}`,`email.ilike.${m}`);
+  if(t&&t.length===10) ors.push(`tel10.eq.${t}`);
+  if(r) ors.push(`rfc.eq.${r}`);
+  if(!ors.length) return {seguir:true,existentes:[]};
+  let data=[];
+  try{ const q=await sb.from('clientes_cartera').select('id,num_cliente,razon_social,rfc,correo_principal,email,tel10,vendedor_asignado').or(ors.join(',')).is('fusionada_en_id',null).limit(5); data=q.data||[]; }
+  catch(e){ return {seguir:true,existentes:[]}; }
+  if(!data.length) return {seguir:true,existentes:[]};
+  const lista=data.map(c=>`• ${c.razon_social||'(sin nombre)'} (${c.num_cliente||'sin número'})${c.rfc?' · RFC '+c.rfc:''}`).join('\n');
+  const seguir=confirm(`⚠️ Ya existe${data.length===1?'':'n'} ${data.length} cuenta${data.length===1?'':'s'} con ese correo, teléfono o RFC:\n\n${lista}\n\nSi es el mismo cliente, cancela y trabaja sobre la que ya existe.\nSi de verdad es otra razón social, puedes continuar.\n\n¿Crear "${razon||'la cuenta nueva'}" de todos modos?`);
+  return {seguir,existentes:data};
+}
 function renderCarteraStats(lista){
   const wrap=document.getElementById('carteraStatsWrap');
   if(!wrap) return;
+  window._cartClientesCache=lista;
+  setTimeout(()=>{try{renderCarteraDuplicados(lista);}catch(e){console.error('duplicados',e);}},0);
   const conteosTipo=CARTERA_TIPO_CATEGORIAS.map(c=>({...c,total:lista.filter(cl=>c.match(cl.tipo_cliente)&&clienteTieneProyectoActivo(cl)).length}));
   wrap.innerHTML=`
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px;">
@@ -13986,6 +14091,7 @@ async function renderCarteraVendedor(){
     <div style="font-size:18px;font-weight:600;color:var(--text);">Cartera de cuentas</div>
     <div style="font-size:12px;color:var(--text3);">Da clic en un cliente para ver su ficha completa. Las suscripciones Aspel/Siigo viven en el módulo 📋 Suscripciones.</div>
   </div>
+  <div id="carteraDupWrap"></div>
   <div id="carteraStatsWrap"></div>
   <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
     <button onclick="swCartera('mia')" id="carteraSub_mia" class="cartera-subtab">Mi cartera</button>
@@ -15151,6 +15257,7 @@ async function abrirFichaClienteModal(clienteId){
             </div>
           </div>`:''}).join('')}`:''}
       </div>
+      <div id="fcDupBox"></div>
       ${seccion('Oportunidades abiertas (este año)',
         `<div id="fcOportunidadesBox" style="font-size:12px;color:var(--text3);">Cargando oportunidades del CRM...</div>`,
         'fcSeccionOportunidades'
@@ -15233,6 +15340,7 @@ async function abrirFichaClienteModal(clienteId){
   respondPintarBoton('respondSlot_fc_'+clienteId,{clienteCarteraId:clienteId,tel:cl.telefono_whatsapp||cl.telefono});
   fcCargarExpediente(clienteId,(subcuentas||[]).map(x=>x.id));
   fcCargarOportunidadesAbiertas(clienteId);
+  fcPintarDuplicados(cl);
   fcCargarComentariosCrm(clienteId,cl.num_cliente);
   cargarDocumentosAdjuntos('cuenta',clienteId,'docListCuenta_'+clienteId);
   fcCargarActividades(clienteId,cl.num_cliente);
@@ -16001,6 +16109,124 @@ async function fcCargarExpediente(clienteId,subIds){
     box.innerHTML='<div style="font-size:12px;color:var(--red);">No se pudo cargar el expediente: '+(e.message||e)+'</div>';
   }
 }
+
+// Jp, 2026-12-09: desde el expediente se veía en los comentarios que al cliente
+// ya se le había facturado, pero no había forma de llegar a esa factura. Aquí
+// se listan sus solicitudes/facturas con liga al comprobante y al XML.
+async function fcCargarFacturasCuenta(clienteId){
+  const box=document.getElementById('fcFacturasBox'); if(!box) return;
+  const {data,error}=await sb.from('solicitudes_factura')
+    .select('id,cliente_nombre,concepto,monto_total,estado,factura_serie,factura_folio,facturada_at,pago_validado,comprobante_path,cotizacion_pdf_path,created_at')
+    .eq('cliente_cartera_id',clienteId).neq('estado','cancelada')
+    .order('created_at',{ascending:false}).limit(12);
+  if(error||!data||!data.length){ box.innerHTML=''; return; }
+  const chip=(t,c,bg)=>`<span style="background:${bg};color:${c};border-radius:9px;padding:1px 8px;font-size:10px;font-weight:700;">${t}</span>`;
+  box.innerHTML=`
+    <div style="font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin-bottom:5px;">🧾 Facturas y solicitudes</div>
+    <div style="display:grid;gap:5px;">${data.map(r=>{
+      const fol=(r.factura_serie||'')+(r.factura_folio||'');
+      return `<div style="border:1px solid var(--border);border-radius:var(--radsm);padding:7px 11px;">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span style="font-size:12px;font-weight:600;color:var(--text);">${fol?'Factura '+solEsc(fol):'Solicitud sin facturar'}</span>
+          <span style="font-size:12px;font-weight:700;color:var(--teal);">${fmt(r.monto_total)}</span>
+        </div>
+        <div style="font-size:10.5px;color:var(--text3);margin-top:2px;">${solEsc(String(r.concepto||'').slice(0,90))}</div>
+        <div style="margin-top:4px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+          ${r.pago_validado?chip('pago validado','#0F766E','#eefaf2'):chip('pago pendiente','#B45309','#fff8ec')}
+          ${r.facturada_at?`<span style="font-size:10px;color:var(--text3);">${fmtFecha(String(r.facturada_at).slice(0,10))}</span>`:''}
+          ${r.comprobante_path?`<a href="#" onclick="solVerArchivo('${solEsc(r.comprobante_path)}');return false;" style="font-size:10.5px;color:var(--teal);font-weight:600;">📎 Comprobante</a>`:''}
+          ${r.cotizacion_pdf_path?`<a href="#" onclick="solVerArchivo('${solEsc(r.cotizacion_pdf_path)}');return false;" style="font-size:10.5px;color:var(--teal);font-weight:600;">📄 Cotización</a>`:''}
+          <a href="#" onclick="fcIrASolicitud('${r.id}');return false;" style="font-size:10.5px;color:var(--teal);font-weight:600;">Ver en Facturación ↗</a>
+        </div>
+      </div>`;}).join('')}</div>`;
+}
+function fcIrASolicitud(id){
+  window._solBusca='';
+  if(typeof swDArea==='function') swDArea('finanzas');
+  setTimeout(()=>{ if(typeof swFin==='function') swFin('facturacion');
+    setTimeout(()=>{ const el=document.getElementById('sfBuscar'); const r=(_solRows||[]).find(x=>x.id===id);
+      if(el&&r){ el.value=r.factura_folio||r.cliente_nombre||''; el.dispatchEvent(new Event('input',{bubbles:true})); }
+    },700);
+  },80);
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// CUENTAS DUPLICADAS (Jp, 2026-12-09)
+// Dos caminos distintos, y confundirlos hace daño:
+//   • FUSIONAR  → es la MISMA entidad capturada dos veces. Todo se repunta a
+//     una sola cuenta y la otra queda marcada (no se borra).
+//   • LIGAR     → son entidades DISTINTAS del mismo cliente (persona física y
+//     moral, o varias razones sociales). Se conservan las dos y se cuelga una
+//     de la otra con cliente_padre_id.
+// Por eso el aviso ofrece ambas y no decide solo.
+// ════════════════════════════════════════════════════════════════════════════
+function fcNrmTel(t){return String(t||'').replace(/\D/g,'').slice(-10);}
+async function fcBuscarDuplicados(cliente){
+  if(!cliente) return [];
+  const tel=fcNrmTel(cliente.tel10||cliente.telefono), mail=String(cliente.correo_principal||cliente.email||'').trim().toLowerCase();
+  if(!tel&&!mail) return [];
+  const ors=[];
+  if(mail) ors.push(`correo_principal.ilike.${mail}`,`email.ilike.${mail}`);
+  if(tel&&tel.length===10) ors.push(`tel10.eq.${tel}`);
+  if(!ors.length) return [];
+  const {data}=await sb.from('clientes_cartera')
+    .select('id,num_cliente,razon_social,rfc,tipo_cliente,origen,created_at,cliente_padre_id,correo_principal,email,tel10,fusionada_en_id')
+    .or(ors.join(',')).is('fusionada_en_id',null).limit(10);
+  return (data||[]).filter(c=>c.id!==cliente.id);
+}
+async function fcPintarDuplicados(cliente){
+  const box=document.getElementById('fcDupBox'); if(!box) return;
+  let dups=[];
+  try{ dups=await fcBuscarDuplicados(cliente); }catch(e){ return; }
+  if(!dups.length){ box.innerHTML=''; return; }
+  const yaLigada=c=>c.cliente_padre_id===cliente.id||cliente.cliente_padre_id===c.id;
+  box.innerHTML=`<div style="background:#fff8ef;border:1px solid #f5a35a;border-left:5px solid #ea580c;border-radius:10px;padding:11px 14px;margin-bottom:14px;">
+    <div style="font-size:13px;font-weight:700;color:#9a3412;">⚠️ ${dups.length} cuenta${dups.length===1?'':'s'} con el mismo correo o teléfono</div>
+    <div style="font-size:11.5px;color:var(--text2);margin:3px 0 8px;">Si es el <b>mismo cliente capturado dos veces</b>, fusiónalas. Si son la <b>persona física y la moral</b> (o dos razones sociales), no las fusiones: líga­las y se conservan las dos.</div>
+    ${dups.map(c=>`<div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:8px 11px;margin-bottom:6px;">
+      <div style="font-size:12px;font-weight:700;color:var(--navy);">${solEsc(c.razon_social||'(sin nombre)')} <span style="font-weight:600;color:var(--text3);">· ${solEsc(c.num_cliente||'')}</span></div>
+      <div style="font-size:10.5px;color:var(--text3);margin-top:1px;">${c.rfc?'RFC '+solEsc(c.rfc):'sin RFC'} · ${solEsc(c.tipo_cliente||'sin tipo')} · alta ${fmtFecha(String(c.created_at).slice(0,10))} · origen ${solEsc(c.origen||'—')}</div>
+      <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
+        <button onclick="fcAbrirCuenta('${c.id}')" style="border:1px solid var(--border);background:#fff;border-radius:6px;padding:4px 10px;font-size:11px;font-weight:600;cursor:pointer;">Ver cuenta</button>
+        ${yaLigada(c)?'<span style="font-size:11px;color:#0F766E;font-weight:700;align-self:center;">✓ ya ligadas</span>'
+          :`<button onclick="fcLigarSubcuenta('${c.id}','${cliente.id}')" style="border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:6px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">🔗 Ligar como subcuenta</button>`}
+        <button onclick="fcFusionarModal('${c.id}','${cliente.id}')" style="border:none;background:#dc2626;color:#fff;border-radius:6px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;">⇄ Fusionar</button>
+      </div></div>`).join('')}</div>`;
+}
+function fcAbrirCuenta(id){ if(typeof abrirFichaClienteModal==='function') abrirFichaClienteModal(id); else uiToast('Abre la cuenta desde Cartera.'); }
+async function fcLigarSubcuenta(hijoId,padreId){
+  if(!confirm('¿Colgar esa cuenta como SUBCUENTA de esta?\n\nSe conservan las dos: sirve cuando son la persona física y la moral del mismo cliente, o dos razones sociales.')) return;
+  const {error}=await sb.from('clientes_cartera').update({cliente_padre_id:padreId}).eq('id',hijoId);
+  if(error) return alert('No se pudo ligar: '+error.message);
+  uiToast('✓ Cuentas ligadas',true);
+  if(typeof abrirFichaClienteModal==='function') abrirFichaClienteModal(padreId);
+}
+async function fcFusionarModal(aId,bId){
+  const {data}=await sb.from('clientes_cartera').select('id,num_cliente,razon_social,rfc,tipo_cliente,created_at').in('id',[aId,bId]);
+  const map={}; (data||[]).forEach(c=>{map[c.id]=c;});
+  const op=c=>`<option value="${c.id}">${solEsc((c.num_cliente||'')+' · '+(c.razon_social||''))}${c.rfc?' · RFC '+solEsc(c.rfc):''}</option>`;
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:4px;">⇄ Fusionar cuentas duplicadas</div>
+    <div style="font-size:12px;color:#9a3412;background:#fff1e6;border:1px solid #f5a35a;border-radius:8px;padding:8px 11px;margin-bottom:10px;">
+      Úsalo solo si es el <b>mismo cliente capturado dos veces</b>. Si son dos razones sociales o la física y la moral, cierra esto y usa <b>Ligar como subcuenta</b>.</div>
+    ${solFld('La cuenta que se CONSERVA',`<select id="fuDest" style="${SOL_INPUT_STYLE}">${[map[bId],map[aId]].filter(Boolean).map(op).join('')}</select>`)}
+    ${solFld('La cuenta que se ABSORBE',`<select id="fuOrig" style="${SOL_INPUT_STYLE}">${[map[aId],map[bId]].filter(Boolean).map(op).join('')}</select>`)}
+    <div style="font-size:11.5px;color:var(--text2);line-height:1.6;margin-bottom:10px;">
+      Todo lo de la absorbida —oportunidades, facturas, pólizas, cursos, prospectos, comentarios— pasa a la que se conserva.
+      Los campos vacíos de la que se conserva se completan con los de la otra; <b>nunca se pisa un dato que ya tenga</b>.
+      La absorbida no se borra: queda marcada como fusionada y deja de aparecer en Cartera.</div>
+    <div style="display:flex;gap:8px;"><button onclick="fcFusionarOk()" style="background:#dc2626;color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Fusionar</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`,560);
+}
+async function fcFusionarOk(){
+  const orig=document.getElementById('fuOrig')?.value, dest=document.getElementById('fuDest')?.value;
+  if(!orig||!dest) return;
+  if(orig===dest) return alert('Elige dos cuentas distintas: una se conserva y la otra se absorbe.');
+  if(!confirm('¿Seguro? Esto mueve todo el historial de una cuenta a la otra.\n\nNo es automático de deshacer.')) return;
+  const {data,error}=await sb.rpc('cartera_fusionar',{p_origen:orig,p_destino:dest,p_quien:userProfile?.nombre||'Dirección'});
+  if(error) return alert('No se pudo fusionar: '+error.message);
+  solCerrarModal();
+  alert(`✅ Cuentas fusionadas.\n\nSe conserva: ${data?.destino||''}\nSe absorbió: ${data?.origen||''}\n\nRegistros movidos: ${data?.registros_movidos||0}`);
+  if(typeof abrirFichaClienteModal==='function') abrirFichaClienteModal(dest);
+}
 async function fcCargarOportunidadesAbiertas(clienteId){
   const box=document.getElementById('fcOportunidadesBox');
   if(!box) return;
@@ -16020,14 +16246,25 @@ async function fcCargarOportunidadesAbiertas(clienteId){
     box.innerHTML=`<div style="font-size:12px;color:var(--text3);font-style:italic;">Sin oportunidades abiertas registradas en ${anioActual}.</div>`;
     return;
   }
-  box.innerHTML=`<div style="display:grid;gap:6px;">${ops.map(o=>`
-    <div style="border:1px solid var(--border);border-radius:var(--radsm);padding:8px 12px;">
+  // Jp, 2026-12-09: la oportunidad se veía pero no se podía abrir. Ahora cada
+  // una es una liga al CRM, y si además existe la negociación en la app se
+  // ofrece abrirla aquí mismo.
+  const crmUrlOp=o=>o.crm_potentialid
+    ? `http://crminn.dynns.com/innova/index.php?module=Potentials&view=Detail&record=${String(o.crm_potentialid).replace(/^\d+x/,'')}&app=SALES`
+    : null;
+  box.innerHTML=`<div style="display:grid;gap:6px;">${ops.map(o=>{
+    const u=crmUrlOp(o);
+    return `<div style="border:1px solid var(--border);border-radius:var(--radsm);padding:8px 12px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <span style="font-size:12px;font-weight:600;color:var(--text);">${o.nombre_oportunidad||'Sin nombre'}</span>
+        ${u?`<a href="${u}" target="_blank" rel="noopener" style="font-size:12px;font-weight:600;color:var(--teal);text-decoration:none;">${o.nombre_oportunidad||'Sin nombre'} ↗</a>`
+           :`<span style="font-size:12px;font-weight:600;color:var(--text);">${o.nombre_oportunidad||'Sin nombre'}</span>`}
         ${o.monto?`<span style="font-size:12px;font-weight:700;color:var(--teal);">${fmt(o.monto)}</span>`:''}
       </div>
       <div style="font-size:10px;color:var(--text3);margin-top:2px;">${o.crm_folio?o.crm_folio+' · ':''}${o.fase_venta||'Sin fase'}${o.fecha_cierre_prevista?' · cierre previsto '+fmtFecha(o.fecha_cierre_prevista):''}${o.vendedor_crm_texto?' · '+o.vendedor_crm_texto:''}</div>
-    </div>`).join('')}</div>`;
+      ${u?`<div style="margin-top:5px;"><a href="${u}" target="_blank" rel="noopener" style="display:inline-block;border:1px solid var(--border);border-radius:6px;padding:3px 9px;font-size:10.5px;font-weight:600;color:var(--text2);text-decoration:none;">🔗 Abrir en CRM</a></div>`:''}
+    </div>`;}).join('')}</div>
+    <div id="fcFacturasBox" style="margin-top:10px;"></div>`;
+  fcCargarFacturasCuenta(clienteId);
 }
 
 // ── CARTERA — Actividades de seguimiento sin Oportunidad (cartera_actividades) ──
@@ -16956,6 +17193,9 @@ async function guardarAltaCuenta(){
     estado:'reclamada',
     origen:'alta_vendedor',
   };
+  // Jp, 2026-12-09: antes de crear, avisar si ya existe una cuenta con ese
+  // correo, teléfono o RFC — así se deja de duplicar desde el origen.
+  { const chk=await carteraAvisarDuplicado({rfc:payload.rfc,razon}); if(!chk.seguir) return; }
   // Insertar primero el cliente, luego la suscripción
   const {data:nuevoCliente,error:errCliente}=await sb.from('clientes_cartera').insert({
     razon_social:razon,
@@ -32104,8 +32344,17 @@ function proyCalcular(emps,P){
 }
 async function renderFinProyeccionNomina(){
   finLoading();
-  const {data:emps}=await sb.from('nomina_empleados').select('*').order('orden');
+  // Jp, 2026-12-08: el costo del IMSS NO se calcula con la fórmula del Instituto
+  // (depende de SBC, UMA y ramas). Se lee lo que REALMENTE se pagó, registrado
+  // en Finanzas › Egresos con rubro IMSS, y se reparte entre los asegurados.
+  // Solo cuentan los que tienen fecha de pago: esos son salida de dinero real;
+  // las filas sin fecha son la provisión y duplicarían el gasto.
+  const [{data:emps},{data:imssPagos}]=await Promise.all([
+    sb.from('nomina_empleados').select('*').order('orden'),
+    sb.from('fact_egresos').select('total,fecha_pago,concepto,proveedor').eq('rubro','IMSS').not('fecha_pago','is',null).order('fecha_pago'),
+  ]);
   window._proyEmps=emps||[];
+  window._proyImss=imssPagos||[];
   const c=finCont(); if(!c) return;
   const campo=(id,lab,val,paso,sufijo)=>`<div style="min-width:150px;">
     <div style="font-size:10.5px;font-weight:700;color:var(--text2);margin-bottom:2px;">${lab}</div>
@@ -32127,11 +32376,114 @@ async function renderFinProyeccionNomina(){
     </div>
     <div style="font-size:11px;color:var(--text3);margin-top:8px;">La carga patronal va en 0 porque no se calcula con la fórmula del IMSS — depende del SBC, la UMA y cada rama. Si quieres verla, captura el porcentaje que ya sabes que pagas y se aplica parejo.</div>
   </div>
-  <div id="pnResultado"></div>`;
+  <div id="pnResultado"></div>
+  <div id="pnImss" style="margin-top:18px;"></div>`;
   proyPintar();
+  proyPintarImss();
+}
+// Promedio mensual real del IMSS, con los últimos N meses completos pagados.
+function proyImssMensual(meses){
+  const pagos=window._proyImss||[];
+  if(!pagos.length) return null;
+  const porMes={};
+  pagos.forEach(p=>{const k=String(p.fecha_pago).slice(0,7);porMes[k]=(porMes[k]||0)+Number(p.total||0);});
+  const claves=Object.keys(porMes).sort();
+  // Se descarta el mes en curso: todavía no está completo.
+  const hoyK=todayLocal().slice(0,7);
+  const usables=claves.filter(k=>k<hoyK);
+  const ult=usables.slice(-Math.max(2,meses||6));
+  if(!ult.length) return null;
+  const suma=ult.reduce((a,k)=>a+porMes[k],0);
+  return {meses:ult,porMes,promedio:suma/ult.length,suma,desde:ult[0],hasta:ult[ult.length-1]};
+}
+function proyPintarImss(){
+  const cont=document.getElementById('pnImss'); if(!cont) return;
+  const P=proyParams();
+  const emps=(window._proyEmps||[]).filter(e=>e.activo);
+  const asegurados=emps.filter(e=>e.imss);
+  const I=proyImssMensual(6);
+  if(!I){
+    cont.innerHTML=`<div style="background:#fff8ef;border:1px solid #f5a35a;border-radius:10px;padding:11px 14px;font-size:12.5px;">No encontré pagos de IMSS con fecha de pago en Finanzas › Egresos (rubro IMSS). En cuanto estén registrados, aquí sale el costo real por asegurado.</div>`;
+    return;
+  }
+  const porAsegurado=asegurados.length?I.promedio/asegurados.length:I.promedio;
+  const pctImss=P.pct_resto; // mismo % que el usuario eligió para escalar
+  const g=(id,def)=>{const e=document.getElementById(id);const v=e?parseFloat(e.value):NaN;return isNaN(v)?def:v;};
+  const pctImss2027=g('pnImssPct',P.sm_actual>0?((P.sm_nuevo/P.sm_actual)-1)*100:10.5);
+  const nuevoPorAsegurado=porAsegurado*(1+pctImss2027/100);
+  const mesTxt=k=>{const [a,m]=k.split('-');return ['','ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'][Number(m)]+' '+a.slice(2);};
+  const filaEmp=e=>{
+    const qm=(Number(e.quincenal_bruto)||0)*2;
+    const diarioAct=(Number(e.quincenal_bruto)||0)*24/365;
+    const obligado=diarioAct<P.sm_nuevo-0.005;
+    const diarioNvo=obligado?P.sm_nuevo:diarioAct*(1+P.pct_resto/100);
+    const qmNvo=diarioNvo*365/12;
+    const ya=!!e.imss;
+    const imssAct=ya?porAsegurado:0;
+    const imssNvo=ya?nuevoPorAsegurado:0;
+    return {nombre:e.nombre,ya,sueldoAct:qm,sueldoNvo:qmNvo,imssAct,imssNvo,
+      totalAct:qm+imssAct,totalNvo:qmNvo+imssNvo,
+      siAlta:{act:qm+porAsegurado,nvo:qmNvo+nuevoPorAsegurado,extraNvo:nuevoPorAsegurado}};
+  };
+  const filas=emps.map(filaEmp);
+  const conSeguro=filas.filter(f=>f.ya), sinSeguro=filas.filter(f=>!f.ya);
+  cont.innerHTML=`
+  <div style="font-size:15px;font-weight:700;color:var(--navy);margin-bottom:3px;">🏥 Costo real con IMSS</div>
+  <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">Sale de lo que de verdad se pagó al IMSS, registrado en Egresos — no de una fórmula.</div>
+  <div style="background:#f7f9fa;border:1px solid var(--border);border-radius:10px;padding:11px 14px;margin-bottom:12px;font-size:12px;">
+    <div style="color:var(--text2);line-height:1.8;">
+      Últimos ${I.meses.length} meses pagados (${mesTxt(I.desde)} a ${mesTxt(I.hasta)}): <b>${fmt(I.suma)}</b><br>
+      Promedio mensual: <b>${fmt(I.promedio)}</b> · Asegurados hoy: <b>${asegurados.length||'—'}</b> (${asegurados.map(e=>solEsc(e.nombre)).join(', ')||'ninguno'})<br>
+      <span style="color:var(--navy);font-weight:700;">Costo del IMSS por persona asegurada: ${fmt(porAsegurado)} al mes.</span>
+    </div>
+    <div style="font-size:10.5px;color:var(--text3);margin-top:6px;">Por mes: ${I.meses.map(k=>mesTxt(k)+' '+fmt(I.porMes[k])).join(' · ')}. Alterna alto/bajo porque INFONAVIT y retiro se pagan cada dos meses.</div>
+    <div style="display:flex;gap:10px;align-items:flex-end;margin-top:9px;flex-wrap:wrap;">
+      <div style="min-width:170px;">
+        <div style="font-size:10.5px;font-weight:700;color:var(--text2);margin-bottom:2px;">% que sube el IMSS en ${PROY_DEF.anio}</div>
+        <input id="pnImssPct" type="number" step="0.1" value="${pctImss2027.toFixed(1)}" oninput="proyPintarImss()" style="width:100%;padding:6px 9px;border:1px solid var(--border);border-radius:6px;font-size:13px;font-family:'Inter',sans-serif;">
+        <div style="font-size:10px;color:var(--text3);margin-top:1px;">Estimado: parte de la cuota va sobre UMA, no sobre el mínimo</div>
+      </div>
+    </div>
+  </div>
+  <div style="overflow-x:auto;background:#fff;border:1px solid var(--border);border-radius:10px;">
+    <table style="width:100%;border-collapse:collapse;min-width:680px;">
+      <thead><tr style="background:#f7f9fa;">
+        <th style="padding:8px 9px;text-align:left;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">Persona</th>
+        <th style="padding:8px 9px;text-align:right;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">Sueldo / mes</th>
+        <th style="padding:8px 9px;text-align:right;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">IMSS / mes</th>
+        <th style="padding:8px 9px;text-align:right;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">Total hoy</th>
+        <th style="padding:8px 9px;text-align:right;font-size:10.5px;font-weight:700;color:var(--text2);text-transform:uppercase;">Total ${PROY_DEF.anio}</th>
+      </tr></thead>
+      <tbody>
+      ${conSeguro.map(f=>`<tr style="border-bottom:1px solid var(--border);background:#f3faf8;">
+        <td style="padding:7px 9px;font-size:12px;font-weight:700;color:var(--navy);">${solEsc(f.nombre)} <span style="font-size:10px;font-weight:600;color:#0F766E;">· asegurado</span></td>
+        <td style="padding:7px 9px;font-size:12px;text-align:right;">${fmt(f.sueldoAct)}</td>
+        <td style="padding:7px 9px;font-size:12px;text-align:right;">${fmt(f.imssAct)}</td>
+        <td style="padding:7px 9px;font-size:12px;text-align:right;font-weight:700;">${fmt(f.totalAct)}</td>
+        <td style="padding:7px 9px;font-size:12px;text-align:right;font-weight:700;color:var(--navy);">${fmt(f.totalNvo)}</td></tr>`).join('')}
+      ${sinSeguro.map(f=>`<tr style="border-bottom:1px solid var(--border);">
+        <td style="padding:7px 9px;font-size:12px;">${solEsc(f.nombre)} <span style="font-size:10px;color:var(--text3);">· sin seguro</span></td>
+        <td style="padding:7px 9px;font-size:12px;text-align:right;">${fmt(f.sueldoAct)}</td>
+        <td style="padding:7px 9px;font-size:12px;text-align:right;color:var(--text3);">—</td>
+        <td style="padding:7px 9px;font-size:12px;text-align:right;">${fmt(f.totalAct)}</td>
+        <td style="padding:7px 9px;font-size:12px;text-align:right;">${fmt(f.totalNvo)}
+          <div style="font-size:10px;color:#B45309;font-weight:600;">con IMSS: ${fmt(f.siAlta.nvo)}</div></td></tr>`).join('')}
+      </tbody>
+    </table>
+  </div>
+  <div style="margin-top:12px;background:#fff8ef;border:1px solid #f5a35a;border-radius:10px;padding:11px 14px;font-size:12.5px;">
+    <div style="font-weight:700;color:#9a3412;margin-bottom:5px;">Si das de alta a alguien más en el IMSS</div>
+    <div style="color:var(--text2);line-height:1.8;">
+      Cada persona que asegures cuesta <b>${fmt(porAsegurado)} al mes</b> hoy, y <b>${fmt(nuevoPorAsegurado)} al mes</b> en ${PROY_DEF.anio}
+      — <b>${fmt(nuevoPorAsegurado*12)} al año</b> por cabeza.<br>
+      ${sinSeguro.map(f=>`Dar de alta a <b>${solEsc(f.nombre)}</b>: su costo pasa de ${fmt(f.totalNvo)} a <b>${fmt(f.siAlta.nvo)}</b> al mes en ${PROY_DEF.anio}.`).join('<br>')}
+    </div>
+    <div style="font-size:10.5px;color:var(--text3);margin-top:7px;">El costo por asegurado es el promedio real dividido entre los asegurados de hoy. Con una sola persona asegurada incluye la parte fija que no crece igual al agregar gente, así que para el segundo asegurado esto es un techo, no un piso.</div>
+  </div>`;
 }
 function proyPintar(){
   const cont=document.getElementById('pnResultado'); if(!cont) return;
+  setTimeout(()=>{try{proyPintarImss();}catch(e){}},0);
   const P=proyParams();
   const R=proyCalcular(window._proyEmps||[],P);
   const pct=n=>(n>=0?'+':'')+n.toFixed(1)+'%';
@@ -39107,6 +39459,7 @@ async function shpCrearCuentaDePedido(p){
     const {data:ex}=await sb.from('clientes_cartera').select('id,razon_social,num_cliente,rfc').eq('rfc',dat.rfc).limit(1);
     if(ex&&ex.length){ if(confirm(`Ya existe la cuenta ${ex[0].razon_social} (${ex[0].num_cliente||'—'}) con ese RFC. ¿Usarla?`)) return ex[0]; }
   }
+  { const chk=await carteraAvisarDuplicado({correo:dat.correo,tel:dat.tel,rfc:dat.rfc,razon:dat.razon}); if(!chk.seguir) return null; }
   const {data:nc,error}=await sb.from('clientes_cartera').insert({razon_social:dat.razon,rfc:dat.rfc,correo_principal:dat.correo,telefono:dat.tel,vendedor_asignado:currentUser.id,origen:'alta_vendedor',num_cliente:'ALT-'+Date.now()}).select().single();
   if(error){shpErrorVisible('No se pudo crear la cuenta en la App',error.message+(error.details?'\n'+error.details:''));return null;}
   uiToast('⏳ Cuenta creada en la App. Creándola en el CRM…',true);
@@ -39214,6 +39567,7 @@ async function shpPasarProyeccion(id){
         if(ex&&ex.length&&confirm(`Ya existe la cuenta ${ex[0].razon_social} (${ex[0].num_cliente||'—'}) con ese RFC. ¿Usarla?`)){cuenta=ex[0];cuentaNueva=false;}
       }
       if(cuentaNueva){
+        { const chk=await carteraAvisarDuplicado({correo:dat.correo,tel:dat.tel,rfc:dat.rfc,razon:dat.razon}); if(!chk.seguir) return null; }
         const {data:nc,error}=await sb.from('clientes_cartera').insert({razon_social:dat.razon,rfc:dat.rfc,correo_principal:dat.correo,telefono:dat.tel,vendedor_asignado:currentUser.id,origen:'alta_vendedor',num_cliente:'ALT-'+Date.now()}).select().single();
         if(error||!nc){pg.falla('cuenta','No se pudo crear: '+(error?.message||'sin respuesta')+(error?.details?' · '+error.details:''));pg.fin([['Cerrar',pg.cerrar]]);return;}
         cuenta=nc;
