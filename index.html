@@ -9528,6 +9528,7 @@ function modalPipeTeleHTML(r,hoy){
         <select id="pProductoSel" onchange="catProyElegir()" style="display:none;padding:8px 12px;border:1px solid var(--border);border-radius:var(--radsm);font-size:13px;width:100%;margin-bottom:6px;"></select>
         <input type="text" id="pProducto" value="${v.producto||''}" placeholder="Ej. Póliza Infinito · Curso Empresarial · Servidor Cloud…" ${TIPOS_SOLO_CATALOGO.includes(v.tipo_servicio||'')?'style="display:none"':''}>
         <div id="opsFichaVenta"></div>
+        ${pipePreciosHtml('','','pPartida1Precios')}
         <img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" style="display:none" onload="catProyCargar().then(()=>{catProyPintar();pipeRepintarPartidas();})">
         <div id="pPartidasLista">${(Array.isArray(v.partidas)?v.partidas:[]).map(pipePartidaHtml).join('')}</div>
         <div id="pipeDescAviso"></div>
@@ -11101,17 +11102,16 @@ function catProyPrecioCon(tipo,nombre){
 // tienen importe conocido (producto principal con precio de catálogo + partidas).
 // Solo actúa cuando hay algún importe: así no borra un total leído de la cotización.
 function pipeRecalcTotal(){
-  const tipoP=document.getElementById('pTipo')?.value||'';
-  const prodP=document.getElementById('pProducto')?.value||'';
   // Jp, 2026-11-30: Subtotal = suma de partidas SIN IVA; Monto Total = suma CON IVA.
   // El "con IVA" de cada partida sale del catálogo (precio_con_iva); si se capturó el monto
   // a mano, se asume 16% sobre ese monto.
+  // Jp, 2026-12-09: cada partida (incluida la 1) tiene su propio subtotal capturado
+  // —precio de lista menos el descuento aplicado—, así que el Subtotal de la
+  // negociacion es la suma de esos subtotales y el Monto Total los mismos con IVA.
   let sumSin=0,sumCon=0,hay=false;
-  const ps=catProyPrecio(tipoP,prodP);
-  if(ps!=null){ sumSin+=ps; sumCon+=(catProyPrecioCon(tipoP,prodP)||ps); hay=true; }
-  document.querySelectorAll('#pPartidasLista .pPartida').forEach(r=>{
-    const m=parseFloat(r.querySelector('.ptMonto')?.value)||0;
-    if(m>0){ sumSin+=m; const con=parseFloat(r.dataset.con)||0; sumCon+=(con>0?con:Math.round(m*1.16*100)/100); hay=true; }
+  document.querySelectorAll('.pPartidaPrecios').forEach(sc=>{
+    const m=parseFloat(sc.querySelector('.ptMonto')?.value)||0;
+    if(m>0){ sumSin+=m; sumCon+=Math.round(m*pipeFactorIva(sc)*100)/100; hay=true; }
   });
   if(hay){
     const sEl=document.getElementById('pSubtotal'); if(sEl){ sEl.value=Math.round(sumSin*100)/100; sEl.dispatchEvent(new Event('input',{bubbles:true})); }
@@ -11227,6 +11227,8 @@ function catProyPintar(actual){
   catProyLlenar(tipo,sel,inp,actual);
   const val=(actual!==undefined?actual:(inp?inp.value:''))||'';
   prodFichaPintar(tipo,val,document.getElementById('opsFichaVenta'));
+  const sc1=document.getElementById('pPartida1Precios');
+  if(sc1){ if(actual===''){ const m=sc1.querySelector('.ptMonto'); if(m) m.value=''; sc1.removeAttribute('data-listaguardada'); } pipePreciosPintar(sc1,actual===''); }
 }
 function catProyElegir(){
   const sel=document.getElementById('pProductoSel'), inp=document.getElementById('pProducto');
@@ -11235,7 +11237,111 @@ function catProyElegir(){
   inp.style.display='none'; inp.value=sel.value; inp.dispatchEvent(new Event('input',{bubbles:true}));
   const tipo=document.getElementById('pTipo')?.value;
   prodFichaPintar(tipo,inp.value,document.getElementById('opsFichaVenta'));
+  const sc1=document.getElementById('pPartida1Precios');
+  if(sc1){ const m=sc1.querySelector('.ptMonto'); if(m) m.value=''; sc1.removeAttribute('data-listaguardada'); pipePreciosPintar(sc1,true); }
+  else pipeRecalcTotal();
+}
+
+// ─── Precio de lista · descuento · subtotal por partida (Jp, 2026-12-09) ───────
+// "Debería de cargar el precio del catálogo y si se está aplicando algún descuento.
+//  El subtotal ya es con el descuento aplicado." Cada partida —la 1 incluida, que
+//  antes no tenía dónde capturar su importe— muestra el precio de lista del catálogo,
+//  el % de descuento y el subtotal resultante. Se escribe cualquiera de los dos
+//  (descuento o subtotal) y el otro se recalcula solo. El Subtotal y el Monto Total
+//  de abajo son la suma de las partidas.
+function pipePreciosHtml(sub,listaGuardada,id){
+  const st="padding:6px 9px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;width:100%;box-sizing:border-box;text-align:right;";
+  const et="font-size:10px;color:var(--text3);font-weight:600;margin-bottom:2px;";
+  return `<div ${id?`id="${id}" `:''}class="pPartidaPrecios" ${listaGuardada?`data-listaguardada="${listaGuardada}"`:''} style="display:grid;grid-template-columns:1.1fr 0.8fr 1.1fr;gap:7px;align-items:end;margin-top:6px;">
+    <div><div style="${et}">Precio de lista</div><div class="ptLista" style="padding:6px 9px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;background:#f5f6f7;color:var(--text2);text-align:right;">—</div></div>
+    <div class="ptDescWrap"><div style="${et}">Descuento %</div><input class="ptDesc" type="number" step="0.1" min="0" max="100" placeholder="0" oninput="pipeSubDesdeDesc(this.closest('.pPartidaPrecios'))" style="${st}"></div>
+    <div><div style="${et}">Subtotal (sin IVA)</div><input class="ptMonto" type="number" step="0.01" min="0" value="${sub||''}" placeholder="0.00" oninput="pipeSubCambio(this.closest('.pPartidaPrecios'))" style="${st}"></div>
+    <div class="ptDescNota" style="grid-column:1/-1;font-size:10px;margin-top:-2px;"></div>
+  </div>`;
+}
+// Tipo y producto de la partida a la que pertenece el bloque de precios
+// (la Partida 1 vive fuera de una .pPartida: son #pTipo y #pProducto).
+function pipeScopeProd(sc){
+  if(!sc) return {tipo:'',nombre:''};
+  const row=sc.closest('.pPartida');
+  if(row) return {tipo:row.querySelector('.ptTipo')?.value||'', nombre:(row.querySelector('.ptInp')?.value||'').trim()};
+  return {tipo:document.getElementById('pTipo')?.value||'', nombre:(document.getElementById('pProducto')?.value||'').trim()};
+}
+function pipeListaDe(sc){
+  if(!sc) return null;
+  const {tipo,nombre}=pipeScopeProd(sc);
+  const l=catProyPrecio(tipo,nombre);
+  if(l!=null&&l>0) return l;
+  const g=parseFloat(sc.dataset.listaguardada); // precio de lista con el que se cerró en su momento
+  return (g>0)?g:null;
+}
+// Proporción IVA del producto (si el catálogo trae precio con IVA se respeta; si no, 16%).
+function pipeFactorIva(sc){
+  const {tipo,nombre}=pipeScopeProd(sc);
+  const s=catProyPrecio(tipo,nombre), c=catProyPrecioCon(tipo,nombre);
+  if(s>0&&c>0) return c/s;
+  return 1.16;
+}
+function pipePreciosPintar(sc,recalc){
+  if(!sc) return;
+  const lista=pipeListaDe(sc);
+  const elL=sc.querySelector('.ptLista'), wD=sc.querySelector('.ptDescWrap'), elD=sc.querySelector('.ptDesc'), elM=sc.querySelector('.ptMonto');
+  if(!elL||!elM) return;
+  sc.dataset.lista=(lista!=null?lista:'');
+  if(lista!=null){
+    elL.textContent=fmt(lista);
+    if(wD) wD.style.display='';
+    if(!(parseFloat(elM.value)>0)) elM.value=lista;
+  }else{
+    elL.textContent='sin precio en catálogo';
+    if(wD) wD.style.display='none';
+    if(elD) elD.value='';
+  }
+  pipeDescDesdeSub(sc);
+  if(recalc) pipeRecalcTotal();
+}
+function pipeDescNota(sc,d,lista,sub){
+  const n=sc.querySelector('.ptDescNota'); if(!n) return;
+  if(lista==null||!(sub>0)){ n.innerHTML=''; return; }
+  if(d>0.05) n.innerHTML=`<span style="color:#B45309;">Descuento de <b>${fmt(lista-sub)}</b> sobre el precio de lista.</span>`;
+  else if(d<-0.05) n.innerHTML=`<span style="color:#1D5FA8;"><b>${fmt(sub-lista)}</b> por arriba del precio de lista.</span>`;
+  else n.innerHTML=`<span style="color:#1E8449;">Precio de lista, sin descuento.</span>`;
+}
+function pipeDescDesdeSub(sc){
+  if(!sc) return;
+  const lista=parseFloat(sc.dataset.lista)||null, elD=sc.querySelector('.ptDesc');
+  const sub=parseFloat(sc.querySelector('.ptMonto')?.value)||0;
+  let d=0;
+  if(lista&&sub>0){ d=Math.round((1-sub/lista)*1000)/10; if(elD) elD.value=(Math.abs(d)<0.05?0:d); }
+  else if(elD) elD.value='';
+  pipeDescNota(sc,d,lista,sub);
+}
+function pipeSubCambio(sc){ if(!sc) return; pipeDescDesdeSub(sc); pipeRecalcTotal(); }
+function pipeSubDesdeDesc(sc){
+  if(!sc) return;
+  const lista=parseFloat(sc.dataset.lista)||null; if(!lista) return;
+  let d=parseFloat(sc.querySelector('.ptDesc').value); if(isNaN(d)) d=0;
+  if(d>100) d=100; if(d<-100) d=-100;
+  const sub=Math.round(lista*(1-d/100)*100)/100;
+  sc.querySelector('.ptMonto').value=sub;
+  pipeDescNota(sc,Math.round(d*10)/10,lista,sub);
   pipeRecalcTotal();
+}
+// Al abrir una negociación ya guardada no se conoce el subtotal de la Partida 1
+// por separado (solo el total): se reconstruye restando las demás partidas. No se
+// recalculan los totales en ese momento, para no pisar lo que ya estaba guardado.
+function pipePreciosInicial(){
+  const sc1=document.getElementById('pPartida1Precios'); if(!sc1) return;
+  const m1=sc1.querySelector('.ptMonto');
+  if(m1&&!(parseFloat(m1.value)>0)){
+    const guardado=parseFloat(document.getElementById('pSubtotal')?.value)||0;
+    let otras=0;
+    document.querySelectorAll('#pPartidasLista .pPartida .ptMonto').forEach(i=>{otras+=parseFloat(i.value)||0;});
+    const resto=Math.round((guardado-otras)*100)/100;
+    if(resto>0) m1.value=resto;
+  }
+  pipePreciosPintar(sc1,false);
+  document.querySelectorAll('#pPartidasLista .pPartidaPrecios').forEach(sc=>pipePreciosPintar(sc,false));
 }
 // ── Partidas adicionales (varios productos/servicios en una misma venta o cotización) ──
 function pipePartidaHtml(pt){
@@ -11246,7 +11352,7 @@ function pipePartidaHtml(pt){
     <select class="ptTipo" onchange="pipePartidaPintar(this.closest('.pPartida'),'')" style="${st}">${TIPOS_SERVICIO.map(t=>`<option ${pt.tipo_servicio===t?'selected':''}>${t}</option>`).join('')}</select>
     <select class="ptSel" onchange="pipePartidaElegir(this.closest('.pPartida'))" style="${st}display:none;"></select>
     <input class="ptInp" type="text" value="${String(pt.producto||'').replace(/"/g,'&quot;')}" placeholder="Producto o servicio" style="${st}">
-    <input class="ptMonto" type="number" step="0.01" min="0" value="${pt.subtotal||''}" oninput="this.closest('.pPartida').removeAttribute('data-con');pipeRecalcTotal()" placeholder="Subtotal de esta partida (sin IVA)" style="${st}margin-bottom:0;">
+    ${pipePreciosHtml(pt.subtotal||'',pt.precio_lista||'')}
     <div class="ptFicha"></div>
   </div>`;
 }
@@ -11255,6 +11361,7 @@ function pipePartidaPintar(row,actual){
   catProyLlenar(row.querySelector('.ptTipo').value,row.querySelector('.ptSel'),row.querySelector('.ptInp'),actual);
   const f=row.querySelector('.ptFicha');
   if(f){ const val=(actual!==undefined?actual:(row.querySelector('.ptInp').value||''))||''; prodFichaPintar(row.querySelector('.ptTipo').value,val,f); }
+  pipePreciosPintar(row.querySelector('.pPartidaPrecios'),false);
 }
 function pipePartidaElegir(row){
   const sel=row.querySelector('.ptSel'), inp=row.querySelector('.ptInp');
@@ -11263,13 +11370,11 @@ function pipePartidaElegir(row){
   inp.style.display='none'; inp.value=sel.value;
   const f=row.querySelector('.ptFicha');
   if(f) prodFichaPintar(row.querySelector('.ptTipo').value,inp.value,f);
-  const tsv=row.querySelector('.ptTipo').value;
-  const precio=catProyPrecio(tsv,inp.value);
-  const precioCon=catProyPrecioCon(tsv,inp.value);
-  const mInp=row.querySelector('.ptMonto');
-  if(precio!=null && mInp && !(parseFloat(mInp.value)>0)) mInp.value=precio;
-  if(precioCon!=null) row.dataset.con=precioCon; else row.removeAttribute('data-con');
-  pipeRecalcTotal();
+  // Jp, 2026-12-09: al cambiar el producto se trae su precio de lista y el
+  // subtotal arranca en lista (descuento 0); el vendedor baja el precio desde ahi.
+  const sc=row.querySelector('.pPartidaPrecios');
+  if(sc){ const m=sc.querySelector('.ptMonto'); if(m) m.value=''; sc.removeAttribute('data-listaguardada'); pipePreciosPintar(sc,true); }
+  else pipeRecalcTotal();
 }
 async function pipeAgregarPartida(pt){
   await catProyCargar();
@@ -11285,13 +11390,20 @@ function pipeRenumerarPartidas(){
   const et=document.getElementById('pPartida1Et'); if(et) et.textContent='Partida 1 · ';
   document.querySelectorAll('#pPartidasLista .pPartida .ptNum').forEach((b,i)=>{ b.textContent='Partida '+(i+2); });
 }
-function pipeRepintarPartidas(){ document.querySelectorAll('#pPartidasLista .pPartida').forEach(r=>pipePartidaPintar(r,r.dataset.prod||'')); pipeRenumerarPartidas(); }
+function pipeRepintarPartidas(){ document.querySelectorAll('#pPartidasLista .pPartida').forEach(r=>pipePartidaPintar(r,r.dataset.prod||'')); pipeRenumerarPartidas(); pipePreciosInicial(); }
 function pipeLeerPartidas(){
-  return [...document.querySelectorAll('#pPartidasLista .pPartida')].map(r=>({
-    tipo_servicio:r.querySelector('.ptTipo').value,
-    producto:(r.querySelector('.ptInp').value||'').trim(),
-    subtotal:parseFloat(r.querySelector('.ptMonto').value)||null,
-  })).filter(x=>x.producto);
+  return [...document.querySelectorAll('#pPartidasLista .pPartida')].map(r=>{
+    const sc=r.querySelector('.pPartidaPrecios');
+    const sub=parseFloat(r.querySelector('.ptMonto').value)||null;
+    const lista=pipeListaDe(sc);
+    return {
+      tipo_servicio:r.querySelector('.ptTipo').value,
+      producto:(r.querySelector('.ptInp').value||'').trim(),
+      subtotal:sub,
+      precio_lista:lista,
+      descuento_pct:(lista&&sub)?Math.round((1-sub/lista)*1000)/10:null,
+    };
+  }).filter(x=>x.producto);
 }
 // Jp, 2026-12-03: "valoración y demostración no son un producto, son una
 // etapa de la negociación — ahí no les tendría que pedir producto".
@@ -12107,6 +12219,7 @@ function modalPipeHTML(r,hoy){
         <select id="pProductoSel" onchange="catProyElegir()" style="display:none;padding:8px 12px;border:1px solid var(--border);border-radius:var(--radsm);font-size:13px;width:100%;margin-bottom:6px;"></select>
         <input type="text" id="pProducto" value="${v.producto||''}" placeholder="Ej. Póliza Infinito · Curso Empresarial · Servidor Cloud…" ${TIPOS_SOLO_CATALOGO.includes(v.tipo_servicio||'')?'style="display:none"':''}>
         <div id="opsFichaVenta"></div>
+        ${pipePreciosHtml('','','pPartida1Precios')}
         <img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" style="display:none" onload="catProyCargar().then(()=>{catProyPintar();pipeRepintarPartidas();})">
         <div id="pPartidasLista">${(Array.isArray(v.partidas)?v.partidas:[]).map(pipePartidaHtml).join('')}</div>
         <div id="pipeDescAviso"></div>
@@ -32796,6 +32909,8 @@ function comTarjeta(c){
     ${c.notas?`<div style="font-size:11px;color:var(--text3);margin-top:4px;font-style:italic;">${solEsc(c.notas)}</div>`:''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
       ${paso.join('')}
+      ${c.factura_xml_path?btn('📄 XML del proveedor',`solVerArchivo('${solEsc(c.factura_xml_path)}')`):''}
+      ${c.factura_pdf_path?btn('📕 PDF del proveedor',`solVerArchivo('${solEsc(c.factura_pdf_path)}')`):''}
       ${c.comprobante_pago_path?btn('📎 Comprobante de pago',`solVerArchivo('${solEsc(c.comprobante_pago_path)}')`):''}
       ${esDir&&c.estado!=='solicitada'&&!c.comprobante_pago_path?btn('📎 Subir comprobante',`comSubirComprobante('${c.id}')`):''}
       ${esDir&&p.clabe?btn('🏦 Datos de depósito',`comDatosDeposito('${c.id}')`):''}
@@ -32852,6 +32967,7 @@ function comPagarModal(id){
   const c=_comRows.find(x=>x.id===id); if(!c) return; const p=c.proveedor||{};
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">💳 Marcar como pagada</div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc(p.nombre||'')} · <b>${fmt(c.monto)}</b></div>
+    ${!c.factura_xml_path?`<div style="background:#fff8ef;border:1px solid #f5a35a;border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11.5px;color:#9a3412;">⚠️ Esta compra no trae el XML de la factura del proveedor. El egreso se va a crear sin él; pídeselo al vendedor y súbelo desde la tarjeta.</div>`:''}
     ${solFld('Referencia del pago (opcional)',`<input id="cmPagoRef" placeholder="Ej. folio de la transferencia" style="${SOL_INPUT_STYLE}">`)}
     ${solFld('Comprobante de la transferencia',`<input id="cmComp" type="file" accept="image/*,.pdf" style="font-size:12px;">`)}
     <div style="font-size:11px;color:var(--text3);margin:-6px 0 10px;">Se guarda aquí y el vendedor lo puede descargar para mandárselo al proveedor.</div>
@@ -32876,7 +32992,9 @@ async function comPagarOk(id){
       const p=c.proveedor||{};
       const {data:eg}=await sb.from('fact_egresos').insert({
         anio:new Date().getFullYear(), mes:new Date().getMonth()+1,
-        fecha_factura:todayLocal(), fecha_pago:todayLocal(),
+        fecha_factura:c.factura_fecha||todayLocal(), fecha_pago:todayLocal(),
+        xml_path:c.factura_xml_path||null,
+        subtotal:c.factura_subtotal??null, iva_trasladado:c.factura_iva??null,
         proveedor:p.nombre||'Proveedor', concepto:(Array.isArray(c.partidas)?c.partidas.map(x=>`${x.cantidad||1} × ${x.descripcion||''}`).join(' + '):'')||'Compra a proveedor',
         rubro:'PROVEEDOR INNOVACI', folio:c.factura_proveedor||null,
         total:c.monto, status:'pagada', tiene_factura:!!c.factura_proveedor,
@@ -32966,7 +33084,28 @@ async function comProvGuardar(id){
   await comCargar(); comProveedoresModal(); uiToast('✓ Proveedor guardado',true);
 }
 // ── Alta de la compra desde la venta (lo usa Ventas en la tarjeta) ─────────
+// Jp, 2026-12-09: al elegir el XML de la factura del proveedor se leen monto,
+// folio y UUID y se llenan solos. Es el mismo lector que usa Facturación.
+async function comLeerXml(){
+  const f=document.getElementById('cnXml')?.files?.[0];
+  const msg=document.getElementById('cnXmlMsg'); if(!f||!msg) return;
+  msg.style.color='var(--text3)'; msg.textContent='Leyendo el XML…';
+  try{
+    const txt=await f.text();
+    const d=parsearCFDI(txt);
+    window._comXml=d;
+    const set=(id,v)=>{const e=document.getElementById(id); if(e&&v!=null&&v!=='' ) e.value=v;};
+    set('cnMonto',d.total); set('cnFact',d.folio);
+    msg.style.color='#0F766E';
+    msg.innerHTML=`✅ ${solEsc(d.proveedor||'')} · folio <b>${solEsc(d.folio||'—')}</b> · total <b>${fmt(d.total)}</b>${d.uuid?' · UUID leído':''}. Verifícalo antes de enviar.`;
+  }catch(e){
+    window._comXml=null;
+    msg.style.color='#B45309';
+    msg.textContent='No pude leer el XML. Captura el monto y el folio a mano; el archivo se guarda igual.';
+  }
+}
 function comNuevaModal(solicitudId){
+  window._comXml=null;
   const r=(_solRows||[]).find(x=>x.id===solicitudId);
   if(!r) return alert('No encuentro la venta.');
   const opts=_comProv.map(p=>`<option value="${p.id}">${solEsc(p.nombre)}${p.rfc?' · '+solEsc(p.rfc):''}</option>`).join('');
@@ -32975,9 +33114,18 @@ function comNuevaModal(solicitudId){
     ${solFld('Proveedor',`<select id="cnProv" style="${SOL_INPUT_STYLE}"><option value="">— elegir —</option>${opts}</select>`)}
     ${solFld('Qué hay que comprar',`<textarea id="cnPart" rows="3" placeholder="1 BIOPAD LT PRO FP&#10;3 BIOPAD MINI" style="${SOL_INPUT_STYLE}"></textarea>`)}
     <div style="font-size:10.5px;color:var(--text3);margin:-6px 0 10px;">Una línea por producto, empezando con la cantidad.</div>
+    <div style="border:1px solid #9fd3d0;background:#f3faf8;border-radius:9px;padding:10px 12px;margin-bottom:10px;">
+      <div style="font-size:12px;font-weight:700;color:#0F766E;margin-bottom:2px;">🧾 Factura del proveedor</div>
+      <div style="font-size:11px;color:var(--text2);margin-bottom:7px;">Al proveedor siempre se le pide la factura junto con los datos de pago. Súbela aquí y el egreso en Finanzas se crea ya con su XML, sin capturarlo aparte.</div>
+      <div style="font-size:11px;color:var(--text2);margin-bottom:3px;">XML (de aquí se leen monto, folio y UUID)</div>
+      <input id="cnXml" type="file" accept=".xml,text/xml" onchange="comLeerXml()" style="font-size:12px;margin-bottom:7px;">
+      <div id="cnXmlMsg" style="font-size:11px;margin-bottom:7px;"></div>
+      <div style="font-size:11px;color:var(--text2);margin-bottom:3px;">PDF</div>
+      <input id="cnPdf" type="file" accept=".pdf,image/*" style="font-size:12px;">
+    </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;">
       ${solFld('Costo total (lo que se le paga al proveedor)',`<input id="cnMonto" type="number" step="0.01" style="${SOL_INPUT_STYLE}">`)}
-      ${solFld('Factura del proveedor',`<input id="cnFact" style="${SOL_INPUT_STYLE}">`)}
+      ${solFld('Folio de la factura',`<input id="cnFact" style="${SOL_INPUT_STYLE}">`)}
     </div>
     ${solFld('Cotización del proveedor (opcional)',`<input id="cnCotiz" style="${SOL_INPUT_STYLE}">`)}
     ${solFld('Nota (opcional)',`<textarea id="cnNota" rows="2" style="${SOL_INPUT_STYLE}"></textarea>`)}
@@ -32996,7 +33144,21 @@ async function comNuevaGuardar(solicitudId){
     return m?{cantidad:parseInt(m[1],10),descripcion:m[2]}:{cantidad:1,descripcion:l};
   });
   if(monto>Number(r.monto_total)&&!confirm(`Ojo: el costo (${fmt(monto)}) es MAYOR que la venta (${fmt(r.monto_total)}). La operación daría pérdida.\n\n¿Continuar?`)) return;
+  // Factura del proveedor: se sube al pedir la compra y de ahí sale el egreso.
+  const fx=document.getElementById('cnXml')?.files?.[0];
+  const fp=document.getElementById('cnPdf')?.files?.[0];
+  const d=window._comXml||{};
+  let xmlPath=null,pdfPath=null;
+  const tmp='com-'+Date.now();
+  try{ if(fx) xmlPath=await solSubirArchivo(fx,tmp,'factura-proveedor-xml'); }catch(e){ console.error('xml compra',e); }
+  try{ if(fp) pdfPath=await solSubirArchivo(fp,tmp,'factura-proveedor-pdf'); }catch(e){ console.error('pdf compra',e); }
+  if((fx&&!xmlPath)||(fp&&!pdfPath)){
+    if(!confirm('No se pudo subir alguno de los archivos de la factura.\n\n¿Enviar la solicitud de todos modos y subirlos después?')) return;
+  }
   const {data,error}=await sb.from('compras_solicitudes').insert({
+    factura_xml_path:xmlPath, factura_pdf_path:pdfPath,
+    factura_uuid:d.uuid||null, factura_fecha:d.fecha||null,
+    factura_subtotal:d.subtotalFinal??d.subtotal??null, factura_iva:d.ivaTras??null,
     solicitud_factura_id:r.id, pipeline_vendedor_id:r.pipeline_vendedor_id||null,
     cliente_cartera_id:r.cliente_cartera_id||null, cliente_nombre:r.cliente_nombre,
     vendedor_id:r.vendedor_id, vendedor_nombre:r.vendedor_nombre,
