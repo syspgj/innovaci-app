@@ -32796,9 +32796,48 @@ function comTarjeta(c){
     ${c.notas?`<div style="font-size:11px;color:var(--text3);margin-top:4px;font-style:italic;">${solEsc(c.notas)}</div>`:''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
       ${paso.join('')}
+      ${c.comprobante_pago_path?btn('📎 Comprobante de pago',`solVerArchivo('${solEsc(c.comprobante_pago_path)}')`):''}
+      ${esDir&&c.estado!=='solicitada'&&!c.comprobante_pago_path?btn('📎 Subir comprobante',`comSubirComprobante('${c.id}')`):''}
       ${esDir&&p.clabe?btn('🏦 Datos de depósito',`comDatosDeposito('${c.id}')`):''}
       ${btn('🕘 Historial',`bitHistorialModal('compras_solicitudes','${c.id}',${JSON.stringify(solEsc((c.folio||'')+' · '+(c.cliente_nombre||'')))})`)}
     </div></div>`;
+}
+// Jp, 2026-12-09: cada paso de la compra se escribe también como comentario en
+// la oportunidad del CRM, para que la historia de la venta esté completa ahí y
+// no solo en la app. Es el mismo camino que usa Facturación.
+function comComentarCrm(c,estado){
+  if(!c||!c.pipeline_vendedor_id||typeof pipeComentarioCrmLibre!=='function') return;
+  const p=c.proveedor||{};
+  const parts=(Array.isArray(c.partidas)?c.partidas:[]).map(x=>`${x.cantidad||1} × ${x.descripcion||''}`).join('\n');
+  const enc={solicitada:'🛒 SOLICITUD DE COMPRA A PROVEEDOR',autorizada:'✅ COMPRA AUTORIZADA',
+    pagada:'💳 PAGADA AL PROVEEDOR',recibida:'📦 PRODUCTO RECIBIDO',
+    entregada:'🚚 PRODUCTO ENTREGADO AL CLIENTE',cancelada:'🚫 COMPRA CANCELADA'}[estado];
+  if(!enc) return;
+  const L=[enc,'',c.folio||'',parts].filter(Boolean);
+  L.push(`Proveedor: ${p.nombre||'—'}`);
+  L.push(`Costo: ${fmt(c.monto)}`);
+  if(estado==='autorizada') L.push(`Autorizó: ${c.autorizada_por||'—'}`);
+  if(estado==='pagada') L.push(`Pagó: ${c.pagada_por||'—'}${c.pago_referencia?' · ref '+c.pago_referencia:''}`);
+  if(estado==='recibida') L.push('Ya llegó; falta entregarlo al cliente.');
+  if(estado==='entregada') L.push(`Entregó: ${c.entregada_por||'—'}`);
+  if(estado==='cancelada') L.push(`Canceló: ${c.cancelada_por||'—'}${c.cancelada_motivo?' · '+c.cancelada_motivo:''}`);
+  try{ pipeComentarioCrmLibre(c.pipeline_vendedor_id,L.join('\n'),c.vendedor_id); }catch(e){ console.error('comentario compra CRM',e); }
+}
+async function comSubirComprobante(id){
+  const c=_comRows.find(x=>x.id===id); if(!c) return;
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:8px;">📎 Comprobante de pago</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc((c.proveedor&&c.proveedor.nombre)||'')} · ${fmt(c.monto)}</div>
+    <input id="csComp" type="file" accept="image/*,.pdf" style="font-size:12px;margin-bottom:12px;">
+    <div style="display:flex;gap:8px;"><button onclick="comSubirComprobanteOk('${id}')" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Subir</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`,460);
+}
+async function comSubirComprobanteOk(id){
+  const f=document.getElementById('csComp')?.files?.[0];
+  if(!f) return alert('Elige el archivo.');
+  let path; try{ path=await solSubirArchivo(f,id,'comprobante-compra'); }catch(e){ return alert('No se pudo subir: '+(e.message||e)); }
+  const {error}=await sb.from('compras_solicitudes').update({comprobante_pago_path:path}).eq('id',id);
+  if(error) return alert('No se pudo guardar: '+error.message);
+  solCerrarModal(); uiToast('✓ Comprobante guardado',true);
+  if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor(); else renderFinCompras();
 }
 function comDatosDeposito(id){
   const c=_comRows.find(x=>x.id===id); if(!c) return; const p=c.proveedor||{};
@@ -32814,6 +32853,8 @@ function comPagarModal(id){
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">💳 Marcar como pagada</div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc(p.nombre||'')} · <b>${fmt(c.monto)}</b></div>
     ${solFld('Referencia del pago (opcional)',`<input id="cmPagoRef" placeholder="Ej. folio de la transferencia" style="${SOL_INPUT_STYLE}">`)}
+    ${solFld('Comprobante de la transferencia',`<input id="cmComp" type="file" accept="image/*,.pdf" style="font-size:12px;">`)}
+    <div style="font-size:11px;color:var(--text3);margin:-6px 0 10px;">Se guarda aquí y el vendedor lo puede descargar para mandárselo al proveedor.</div>
     <label style="display:flex;gap:7px;align-items:flex-start;font-size:12px;margin-bottom:10px;">
       <input type="checkbox" id="cmEgreso" checked>
       <span>Registrar el egreso en Finanzas (proveedor, monto, factura y rubro). Así el flujo de efectivo queda al día sin capturarlo aparte.</span></label>
@@ -32823,6 +32864,12 @@ async function comPagarOk(id){
   const c=_comRows.find(x=>x.id===id); if(!c) return;
   const ref=(document.getElementById('cmPagoRef')?.value||'').trim()||null;
   const conEgreso=document.getElementById('cmEgreso')?.checked;
+  let compPath=null;
+  const cf=document.getElementById('cmComp')?.files?.[0];
+  if(cf){
+    try{ compPath=await solSubirArchivo(cf,id,'comprobante-compra'); }
+    catch(e){ if(!confirm('No se pudo subir el comprobante ('+(e.message||e)+').\n\n¿Marcar el pago de todos modos y subirlo después?')) return; }
+  }
   let egresoId=null;
   if(conEgreso){
     try{
@@ -32838,7 +32885,7 @@ async function comPagarOk(id){
       egresoId=eg?.id||null;
     }catch(e){ console.error('egreso compra',e); }
   }
-  await comAvanzar(id,'pagada',{pago_referencia:ref,fact_egreso_id:egresoId});
+  await comAvanzar(id,'pagada',{pago_referencia:ref,fact_egreso_id:egresoId,...(compPath?{comprobante_pago_path:compPath}:{})});
   solCerrarModal();
   if(conEgreso&&!egresoId) alert('La compra quedó pagada, pero NO se pudo crear el egreso. Regístralo a mano en Finanzas › Administración.');
 }
@@ -32851,7 +32898,9 @@ async function comAvanzar(id,nuevo,extra){
   if(campos.length){ upd[campos[0]]=new Date().toISOString(); upd[campos[1]]=quien; }
   const {error}=await sb.from('compras_solicitudes').update(upd).eq('id',id);
   if(error) return alert('No se pudo actualizar: '+error.message);
+  Object.assign(c,upd);
   comAvisarTelegram(id,nuevo);
+  comComentarCrm(c,nuevo);
   // Jp, 2026-12-09: el mismo flujo se usa desde Finanzas (Dirección) y desde el
   // módulo del vendedor; hay que repintar donde estés, no mandar a Finanzas.
   if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor();
@@ -32960,6 +33009,7 @@ async function comNuevaGuardar(solicitudId){
   if(error) return alert('No se pudo crear: '+error.message);
   solCerrarModal();
   comAvisarTelegram(data.id,'solicitada');
+  try{ const {data:full}=await sb.from('compras_solicitudes').select('*, proveedor:proveedor_id(nombre)').eq('id',data.id).single(); if(full) comComentarCrm(full,'solicitada'); }catch(e){}
   alert(`✅ Solicitud de compra ${data.folio} enviada.\n\nDirección la autoriza y Compras hace el pago. Cuando llegue el producto te avisa para que lo entregues al cliente.`);
   if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor();
   else if(typeof solRefrescar==='function') solRefrescar();

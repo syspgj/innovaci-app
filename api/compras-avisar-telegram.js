@@ -100,7 +100,7 @@ export default async function handler(req, res) {
     // Seguimiento: responde en el hilo del primer aviso.
     const T = {
       autorizada: ['✅ COMPRA AUTORIZADA', `Autorizó: ${c.autorizada_por || '—'}. Ya se puede pagar.`],
-      pagada: ['💳 PAGADA AL PROVEEDOR', `Pagó: ${c.pagada_por || '—'}${c.pago_referencia ? ' · ref ' + c.pago_referencia : ''}.${c.fact_egreso_id ? ' El egreso quedó registrado en Finanzas.' : ' ⚠️ El egreso NO se registró: captúralo a mano.'}`],
+      pagada: ['💳 PAGADA AL PROVEEDOR', `Pagó: ${c.pagada_por || '—'}${c.pago_referencia ? ' · ref ' + c.pago_referencia : ''}.${c.fact_egreso_id ? ' El egreso quedó registrado en Finanzas.' : ' ⚠️ El egreso NO se registró: captúralo a mano.'}${c.comprobante_pago_path ? '\nEl comprobante está en la app: Compras → esta solicitud → 📎 Comprobante de pago. Descárgalo de ahí para mandárselo al proveedor.' : '\n⚠️ Falta subir el comprobante de la transferencia.'}`],
       recibida: ['📦 PRODUCTO RECIBIDO', `Ya llegó. Falta entregarlo a ${c.cliente_nombre || 'el cliente'} — ${c.vendedor_nombre || 'el vendedor'} lo confirma al entregarlo.`],
       entregada: ['🚚 ENTREGADO AL CLIENTE', `Entregó: ${c.entregada_por || '—'}. Compra cerrada.`],
       cancelada: ['🚫 COMPRA CANCELADA', `Canceló: ${c.cancelada_por || '—'}${c.cancelada_motivo ? ' · ' + c.cancelada_motivo : ''}.`],
