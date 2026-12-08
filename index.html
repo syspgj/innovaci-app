@@ -15809,9 +15809,24 @@ async function validSerieVincular(suscId,clienteId){
 }
 async function abrirSolicitudTaller(clienteId){
   window._tallerSolCliente=clienteId; window._tallerSolVal=null;
-  const {data:gens}=await sb.from('academia_generaciones').select('id,clave,fecha_inicio,curso:curso_id(nombre)').ilike('clave','NOI-ASIST%').order('fecha_inicio');
+  // Jp, 2026-12-08: antes filtraba por clave 'NOI-ASIST%'. Las generaciones 24/7
+  // se llaman NOI-TASISTBAS247-2026 / NOI-TASISTAVZ247-2026 y NO entraban en ese
+  // patrón, así que el desplegable solo ofrecía las de en vivo y las solicitudes
+  // seguían cayendo ahí. Ahora se filtra por el NOMBRE DEL CURSO y las 24/7 van
+  // primero, que son las vigentes.
+  const {data:gensAll}=await sb.from('academia_generaciones')
+    .select('id,clave,fecha_inicio,archivado_manual,curso:curso_id(nombre,modalidad)')
+    .order('fecha_inicio',{ascending:false});
+  const gens=(gensAll||[]).filter(g=>{
+    const n=String(g.curso&&g.curso.nombre||'');
+    return /asistente/i.test(n) && !/fiscal/i.test(n) && !g.archivado_manual;
+  }).sort((a,b)=>(((b.curso&&b.curso.modalidad==='24_7')?1:0)-((a.curso&&a.curso.modalidad==='24_7')?1:0))
+                 ||String(a.curso&&a.curso.nombre||'').localeCompare(String(b.curso&&b.curso.nombre||'')));
   const cl=(window._cartClientes||[]).find(c=>c.id===clienteId);
-  const opciones=(gens||[]).map(g=>`<option value="${g.id}" data-nombre="${solEsc((g.curso?.nombre||g.clave))}">${solEsc(g.curso?.nombre||g.clave)}${g.fecha_inicio?' · '+fmtFecha(g.fecha_inicio):''}</option>`).join('');
+  const opciones=(gens||[]).map(g=>{
+    const es247=g.curso&&g.curso.modalidad==='24_7';
+    return `<option value="${g.id}" data-nombre="${solEsc((g.curso?.nombre||g.clave))}">${es247?'🟢 ':''}${solEsc(g.curso?.nombre||g.clave)}${es247?' · acceso 24/7':(g.fecha_inicio?' · en vivo '+fmtFecha(g.fecha_inicio):'')}</option>`;
+  }).join('');
   solModal(`<div style="font-size:16px;font-weight:800;margin-bottom:2px;">🎓 Solicitar registro al Taller NOI Asistente</div>
     <div style="font-size:12px;color:var(--text3);margin-bottom:12px;">${solEsc(cl?cl.razon_social:'Cliente')}. Captura al asistente y la serie de NOI Asistente; se valida y la solicitud le llega a Capacitación para darle el acceso.</div>
     ${!opciones?'<div style="color:var(--red);font-size:12px;margin-bottom:10px;">No hay generaciones de taller NOI Asistente configuradas todavía.</div>':''}
@@ -41623,6 +41638,10 @@ function solAcadPendNotificar(lista,resumen,total){
   try{if('Notification' in window&&Notification.permission==='granted') new Notification('🎓 Falta asignar en Academia',{body:txt});}catch(e){}
 }
 if(!window._solAcadPendTimer){window._solAcadPendTimer=setInterval(solAcadPendTick,60000);setTimeout(solAcadPendTick,9000);}
+// Jp, 2026-12-08: una solicitud "bajo contrato" es la que genera sola el cron
+// de servidores en la nube. Se reconoce por la marca [cloud-auto …] que ese
+// cron escribe en las notas.
+function solEsContrato(r){ return /^\s*\[cloud-auto/i.test(String(r&&r.notas||'')); }
 function solTarjeta(r,modo){
   const esDir=modo==='director',esAdm=modo==='admin',esVend=modo==='vendedor';
   // Jp, 2026-11-14: una solicitud DEVUELTA (con motivo) no se puede validar ni facturar hasta que el vendedor la corrija y reenvíe
@@ -41633,7 +41652,12 @@ function solTarjeta(r,modo){
   const bloqPedido=r.pedido_alerta==='requiere_autorizacion';
   const puedeFacturar=(esDir||esAdm)&&!devuelta&&!bloqPrecio&&!bloqPedido&&(r.estado==='pago_validado'||r.estado==='pendiente_pago');
   const puedeValidar=esDir&&!devuelta&&!bloqPrecio&&!bloqPedido&&!r.pago_validado&&(r.estado==='solicitada'||r.estado==='facturada');
-  const puedeCancelar=(esDir||(esVend&&r.vendedor_id===(userProfile?.id||currentUser.id)))&&(r.estado==='solicitada'||r.estado==='pendiente_pago');
+  // Jp, 2026-12-08: las solicitudes de servidores en la nube salen de un
+  // CONTRATO: se facturan cada mes se quiera o no. El vendedor no puede
+  // cancelarlas (Dulce canceló la de BERICAP y se perdió la facturación del
+  // mes). Solo Dirección, que es quien puede dar de baja el servicio.
+  const esContrato=solEsContrato(r);
+  const puedeCancelar=(esDir||(esVend&&!esContrato&&r.vendedor_id===(userProfile?.id||currentUser.id)))&&(r.estado==='solicitada'||r.estado==='pendiente_pago');
   const faltaComprobante=esVend&&r.estado==='facturada'&&!r.pago_validado;
   const btn=(txt,fn,color)=>`<button onclick="${fn}" style="background:${color||'#fff'};color:${color?'#fff':'var(--text2)'};border:1px solid ${color||'var(--border)'};border-radius:6px;padding:5px 11px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">${txt}</button>`;
   const fact=r.factura_folio?`<div style="font-size:12px;margin-top:6px;">🧾 Factura <b>${solEsc((r.factura_serie||'')+(r.factura_folio||''))}</b>${r.facturada_at?` · ${solFecha(r.facturada_at)}`:''}${r.facturada_por?` · ${solEsc(r.facturada_por)}`:''}</div>`:'';
@@ -41669,6 +41693,7 @@ function solTarjeta(r,modo){
       ${r.cotizacion_pdf_path?btn('📄 Cotización',`solVerArchivo('${solEsc(r.cotizacion_pdf_path)}')`):''}
       ${!cancel&&r.cotizacion_sae?btn('📋 Copiar cotización',`solCopiarCotiz('${r.id}')`):''}
       ${cancel?'<span style="font-size:11px;color:var(--text3);font-weight:600;align-self:center;">🚫 Solicitud cancelada — sin acciones</span>':''}
+      ${!cancel&&esContrato&&esVend?'<span style="font-size:11px;color:var(--text3);align-self:center;">🔒 Servicio bajo contrato — solo Dirección puede cancelarla</span>':''}
       ${!cancel&&r.crm_link?`<a href="${solEsc(r.crm_link)}" target="_blank" rel="noopener" style="border:1px solid var(--border);border-radius:6px;padding:5px 11px;font-size:11px;font-weight:600;color:var(--text2);text-decoration:none;">🔗 CRM</a>`:''}
       ${!cancel&&(esDir||esAdm)?btn('📋 Copiar datos',`solCopiarDatos('${r.id}')`):''}
       ${(esDir||esAdm)?btn('🕘 Historial',`bitHistorialModal('solicitudes_factura','${r.id}',${JSON.stringify(solEsc((r.cliente_nombre||'')+' · '+(r.concepto||'')).slice(0,120))})`):''}
@@ -41680,7 +41705,7 @@ function solTarjeta(r,modo){
       ${faltaComprobante?btn('📎 Adjuntar comprobante de pago',`solComprobanteModal('${r.id}')`,'#7C3AED'):''}
       ${puedeCorregir?btn('✏️ Corregir y reenviar',`solCorregirModal('${r.id}')`,'#ea580c'):''}
       ${puedeDevolver?btn('↩ Devolver con motivo',`solDevolverModal('${r.id}')`,'#ea580c'):''}
-      ${puedeCancelar?btn('Cancelar',`solCancelar('${r.id}')`):''}
+      ${puedeCancelar?btn('Cancelar',`uiUnSoloGuardado(this,function(){return solCancelar('${r.id}');})`):''}
       ${cancel?'':solCancelFactBotones(r,esDir,esAdm,esVend,btn)}
     </div>
   </div>`;
