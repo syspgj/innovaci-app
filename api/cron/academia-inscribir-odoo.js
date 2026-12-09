@@ -54,10 +54,18 @@ const HORAS_ALERTA = 6;     // a partir de cuándo una pendiente es preocupante
 // Desde dónde cuenta. Antes de esta fecha es historia migrada que no debe
 // subirse a Nodo sola. Se mueve con ACADEMIA_ODOO_CRON_DESDE sin tocar código.
 const DESDE = process.env.ACADEMIA_ODOO_CRON_DESDE || '2026-11-01';
+// Jp, 2026-12-09: la bienvenida automática SOLO mira lo recién inscrito. Hay 106
+// inscripciones viejas sin bienvenida (cursos que ya pasaron); mandarles hoy un
+// correo de "tus siguientes pasos" sería peor que no mandarlo. Esas se siguen
+// mandando a mano con el botón de Capacitación.
+const BIENVENIDA_DIAS = Number(process.env.ACADEMIA_BIENVENIDA_DIAS || 3);
+const BIENVENIDA_MAX = 10;   // cuántas manda por corrida
 
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const baseUrl = () => String(process.env.APP_BASE_URL || DOMINIO).replace(/\/+$/, '');
 const horas = (x) => Math.floor((Date.now() - new Date(x).getTime()) / 3600000);
+const urlOk = (u) => /^https?:\/\/\S+$/i.test(String(u || '').trim());
+const hace = (dias) => new Date(Date.now() - dias * 86400000).toISOString();
 
 async function sbGet(path, skey) {
   const r = await fetch(`${SURL}/rest/v1/${path}`, { headers: { apikey: skey, Authorization: `Bearer ${skey}` } });
@@ -157,6 +165,57 @@ export default async function handler(req, res) {
       resultado = j;
     }
 
+    // ------------------------------------------------- 2b) Bienvenida automática
+    // Jp, 2026-12-09: "¿por qué no se les mandó un correo de bienvenida en
+    // automático?" Porque hasta hoy la bienvenida era SIEMPRE a mano: el botón
+    // de Capacitación. La razón original era buena —no mandarle "tus siguientes
+    // pasos" a alguien que todavía no puede entrar al curso—, pero ese problema
+    // ya lo resuelve este mismo cron: en cuanto el alumno queda en Nodo, puede
+    // entrar. Así que la bienvenida sale aquí, justo después del alta.
+    // Un curso EN VIVO sin grupo de WhatsApp cargado NO se manda: el enlace de
+    // la sesión se reparte por ahí y el correo saldría cojo (pasó con el Taller
+    // de Cierre de Año). Esos se reportan para que Capacitación cargue el grupo.
+    const bienv = { candidatas: 0, enviadas: 0, nombres: [], sin_grupo: [], errores: [] };
+    try {
+      const listos = await sbGet(
+        'academia_inscripciones?odoo_inscrito_at=not.is.null'
+        + '&acceso_revocado_at=is.null&estatus_final=is.null'
+        + `&created_at=gte.${hace(BIENVENIDA_DIAS)}`
+        + '&atencion->>bienvenida_at=is.null'
+        + '&select=id,created_at,participante:participante_id(nombre,mail),'
+        + 'generacion:generacion_id(clave,whatsapp_grupo_url,curso:curso_id(nombre,modalidad))'
+        + '&order=created_at.asc&limit=50', SKEY);
+      bienv.candidatas = listos.length;
+      for (const x of listos.slice(0, BIENVENIDA_MAX)) {
+        const g = x.generacion || {}, p = x.participante || {};
+        const mail = String(p.mail || '').trim();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) { bienv.errores.push(`${p.nombre || x.id}: sin correo válido en la app`); continue; }
+        if (g.curso && g.curso.modalidad === 'en_vivo' && !urlOk(g.whatsapp_grupo_url)) {
+          bienv.sin_grupo.push(`${p.nombre || x.id} — ${g.curso.nombre || g.clave || ''}`); continue;
+        }
+        if (dryRun) { bienv.nombres.push(p.nombre || x.id); continue; }
+        if (!secreto) { bienv.errores.push('Falta CRON_SECRET para mandar la bienvenida'); break; }
+        const rb = await fetch(`${baseUrl()}/api/academia-bienvenida-enviar`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${secreto}` },
+          body: JSON.stringify({ inscripcion_id: x.id }),
+        });
+        const jb = await rb.json().catch(() => ({}));
+        if (jb && jb.ok) { bienv.enviadas++; bienv.nombres.push(p.nombre || x.id); }
+        else bienv.errores.push(`${p.nombre || x.id}: ${detalleError(jb, rb.status)}`);
+      }
+    } catch (e) { bienv.errores.push(String((e && e.message) || e)); }
+
+    if (!dryRun && BOT && CHAT && (bienv.enviadas || bienv.errores.length)) {
+      await telegram(BOT, CHAT,
+        (bienv.enviadas ? `✉️ <b>Bienvenida enviada sola (${bienv.enviadas})</b>\n`
+          + bienv.nombres.slice(0, 10).map((n) => `• ${esc(n)}`).join('\n')
+          + (bienv.nombres.length > 10 ? `\n   …y ${bienv.nombres.length - 10} más` : '') + '\n' : '')
+        + (bienv.errores.length ? `\n⚠️ No se pudo mandar a ${bienv.errores.length}:\n`
+          + bienv.errores.slice(0, 6).map((e) => `• ${esc(e)}`).join('\n') : '')
+      ).catch(() => {});
+    }
+
     // ---------------------------------------------------------------- 3) Atoradas
     // Las que llevan rato esperando y SÍ se podían inscribir: eso sí es raro.
     const atoradas = intentables.filter((x) => horas(x.created_at) >= HORAS_ALERTA);
@@ -183,6 +242,12 @@ export default async function handler(req, res) {
     // para no repetir lo mismo veinticuatro veces.
     let avisoSinCurso = null;
     const horaMX = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Mexico_City', hour: '2-digit', hour12: false }).format(new Date()));
+    // Alumnos listos cuya bienvenida se quedó esperando el grupo de WhatsApp.
+    if (bienv.sin_grupo.length && horaMX === 9 && !dryRun && BOT && CHAT) {
+      await telegram(BOT, CHAT, `📱 <b>Bienvenidas detenidas por falta del grupo de WhatsApp (${bienv.sin_grupo.length})</b>\n`
+        + bienv.sin_grupo.slice(0, 10).map((n) => `• ${esc(n)}`).join('\n')
+        + `\n\nCarga el enlace del grupo en la generación (Academia › Generaciones) y la bienvenida sale sola en la siguiente corrida.`).catch(() => {});
+    }
     if (sinCursoLigado.length && horaMX === 9) {
       avisoSinCurso = `🔗 <b>Generaciones sin curso de Odoo ligado (${sinCursoLigado.length} alumnos)</b>\n`
         + [...new Set(sinCursoLigado.map((x) => x.generacion?.curso?.nombre || x.generacion?.clave || 'sin generación'))]
@@ -197,6 +262,7 @@ export default async function handler(req, res) {
       procesadas: resultado.procesadas, inscritos: resultado.inscritos, ya_estaban: resultado.ya_estaban,
       errores: (resultado.errores || []).length, detalle_errores: resultado.errores || [],
       atoradas: atoradas.length,
+      bienvenida: bienv,
       aviso_enviado: !!(aviso && !dryRun && BOT && CHAT),
       aviso_texto: dryRun ? aviso : undefined,
       aviso_sin_curso: dryRun ? avisoSinCurso : undefined,

@@ -27,6 +27,17 @@ const TUTORIALES = [];
 const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const H = () => ({ apikey: SKEY, Authorization: `Bearer ${SKEY}`, 'Content-Type': 'application/json' });
 
+// Jp, 2026-12-09: además de la sesión de un usuario (el botón de Capacitación),
+// este endpoint lo llaman procesos internos —el cron que inscribe en Nodo y el
+// de Shopify— con la clave de cron. Antes los rechazaba con "Sesión no válida",
+// que es la razón por la que la bienvenida NUNCA salía sola.
+function esLlamadaInterna(req) {
+  const secretos = [process.env.CRON_SECRET, process.env.SYNC_SECRET].filter(Boolean);
+  if (!secretos.length) return false;
+  const auth = req.headers.authorization || '';
+  const t = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  return !!t && secretos.includes(t);
+}
 async function usuarioDeSesion(req) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
@@ -109,8 +120,9 @@ export default async function handler(req, res) {
   try {
     if (!SKEY) return res.status(200).json({ ok: false, error: 'Falta SUPABASE_SERVICE_ROLE_KEY' });
     if (!RESEND) return res.status(200).json({ ok: false, error: 'Falta RESEND_API_KEY' });
-    const u = await usuarioDeSesion(req);
-    if (!u) return res.status(401).json({ ok: false, error: 'Sesión no válida' });
+    const interno = esLlamadaInterna(req);
+    const u = interno ? null : await usuarioDeSesion(req);
+    if (!interno && !u) return res.status(401).json({ ok: false, error: 'Sesión no válida' });
     const body = req.body && typeof req.body === 'object' ? req.body : JSON.parse(req.body || '{}');
     const id = String(body.inscripcion_id || '');
     if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(400).json({ ok: false, error: 'Falta inscripcion_id' });
@@ -133,8 +145,8 @@ export default async function handler(req, res) {
     if (!r.ok) return res.status(200).json({ ok: false, error: 'Resend: ' + (rb.message || r.status) });
 
     const ahora = new Date().toISOString();
-    const quien = String(u.email || '');
-    const quienId = u.id || null;
+    const quien = interno ? 'Automático (al quedar inscrito en Nodo)' : String(u.email || '');
+    const quienId = interno ? null : (u.id || null);
     await fetch(`${SURL}/rest/v1/academia_inscripciones?id=eq.${id}`, {
       method: 'PATCH', headers: { ...H(), Prefer: 'return=minimal' },
       body: JSON.stringify({ atencion: { ...(insc.atencion || {}), bienvenida_at: ahora, bienvenida_por: quien } }),
