@@ -37,19 +37,19 @@ const H = () => ({ apikey: SKEY, Authorization: `Bearer ${SKEY}`, 'Content-Type'
 const limpio = (v) => (v === false || v === null || v === undefined || v === '' ? null : String(v).trim());
 const uuidRe = /^[0-9a-f-]{36}$/i;
 
-// Jp, 2026-12-03: hasta hoy este endpoint sólo aceptaba sesión de un usuario
-// de la app. Eso bastaba cuando siempre lo disparaba alguien apretando un
-// botón, pero el alta automática de la tienda corre sin nadie enfrente: con
-// sólo la sesión de usuario, el alumno quedaba inscrito en Nodo y NUNCA
-// recibía su correo. Ahora también se acepta el secreto de los procesos
-// automáticos (el mismo que ya usa odoo-inscribir), y cuando entra por ahí
-// se firma como "sistema" en vez de con el correo de una persona.
+// Jp, 2026-12-09: el correo de accesos lo dispara ahora la propia bienvenida
+// (y el cron), no solo un clic de Capacitación: se acepta la clave interna.
+function esLlamadaInterna(req) {
+  const secretos = [process.env.CRON_SECRET, process.env.SYNC_SECRET].filter(Boolean);
+  if (!secretos.length) return false;
+  const auth = req.headers.authorization || '';
+  const t = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  return !!t && secretos.includes(t);
+}
 async function usuarioDeSesion(req) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   if (!token) return null;
-  const secretos = [process.env.SYNC_SECRET, process.env.CRON_SECRET].filter(Boolean);
-  if (secretos.includes(token)) return { id: null, email: '', sistema: true };
   const r = await fetch(`${SURL}/auth/v1/user`, { headers: { Authorization: `Bearer ${token}`, apikey: SKEY } });
   return r.ok ? r.json() : null;
 }
@@ -83,39 +83,42 @@ function nuevaClave() {
 }
 
 function armarAccesoHtml({ nombre, curso, email, pass, loginUrl }) {
-  const primero = esc((nombre || '').trim().split(/\s+/)[0] || '');
-  // Jp, 2026-12-02: el wrapper era un <div style="max-width:600px;margin:0 auto">
-  // y varios clientes —Outlook de escritorio entre ellos— ignoran max-width y
-  // margin:auto en un <div> suelto, así que el correo se estiraba a todo el
-  // ancho del panel de lectura. Se usa el mismo patrón de <table> que ya se
-  // adoptó el 22/10 en circulo-bienvenida-correo.js: tabla exterior al 100%
-  // con align="center", tabla interior de ancho fijo. 700px en vez de 800:
-  // arriba de ~700 la línea se vuelve larga para leer, y en una pantalla
-  // chica la tabla se encoge igual.
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f8;">
-  <tr><td align="center" style="padding:24px 12px;">
-  <table role="presentation" width="700" cellpadding="0" cellspacing="0" style="width:700px;max-width:700px;font-family:Arial,Helvetica,sans-serif;">
-  <tr><td style="font-family:Arial,Helvetica,sans-serif;color:#111827;text-align:left;">
-  <div>
-    <div style="background:#0d2b45;color:#fff;padding:20px 24px;border-radius:10px 10px 0 0;">
-      <div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;opacity:.8;">Academia Innovaci</div>
-      <div style="font-size:21px;font-weight:700;margin-top:4px;">🔑 Tus datos de acceso</div>
-    </div>
-    <div style="border:1px solid #e5e7eb;border-top:none;padding:22px 24px;border-radius:0 0 10px 10px;">
-      <p style="font-size:14px;line-height:1.55;margin:0 0 12px;">Hola${primero ? ' ' + primero : ''}, tu lugar en nuestra Academia en línea ya está listo${curso ? ' — <b>' + esc(curso) + '</b>' : ''}.</p>
-      <p style="font-size:14px;line-height:1.55;margin:0 0 14px;">Entra con estos datos:</p>
-      <table style="width:100%;border-collapse:collapse;margin:0 0 16px;font-size:14px;">
-        <tr><td style="padding:8px 10px;background:#f3f4f6;border:1px solid #e5e7eb;width:160px;">Usuario (correo)</td><td style="padding:8px 10px;border:1px solid #e5e7eb;"><b>${esc(email)}</b></td></tr>
-        <tr><td style="padding:8px 10px;background:#f3f4f6;border:1px solid #e5e7eb;">Contraseña temporal</td><td style="padding:8px 10px;border:1px solid #e5e7eb;"><b style="font-family:Consolas,monospace;font-size:15px;letter-spacing:.5px;">${esc(pass)}</b></td></tr>
-      </table>
-      <div style="text-align:center;margin:4px 0 18px;"><a href="${esc(loginUrl)}" style="display:inline-block;background:#0f8b8d;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;font-size:14px;">Iniciar sesión</a></div>
-      <p style="font-size:12px;color:#6b7280;margin:0 0 4px;">Si el botón no abre, entra aquí:</p>
-      <p style="font-size:12px;color:#0f8b8d;word-break:break-all;margin:0 0 14px;">${esc(loginUrl)}</p>
-      <p style="font-size:13px;color:#374151;margin:8px 0 0;">Por tu seguridad, cambia la contraseña al entrar: ícono de tu perfil (arriba a la derecha) → <b>Mi cuenta / Preferencias</b> → pestaña <b>Seguridad</b>.</p>
-      <p style="font-size:13px;color:#374151;margin:14px 0 0;">¿Alguna duda? Responde a este correo y con gusto te ayudamos.</p>
-      <p style="font-size:13px;color:#374151;margin:14px 0 0;">Un abrazo,<br><b>Academia Innovaci</b></p>
-    </div></div>
-  </td></tr></table>
+  // Nombre completo (igual que la bienvenida): cortarlo al primer token dejaba
+  // saludos como "Hola C." cuando el nombre trae tratamiento.
+  const quien = esc((nombre || '').replace(/\s+/g, ' ').trim());
+  const celda = (l, v) => `<tr>`
+    + `<td style="padding:10px 12px;background:#f3f4f6;border:1px solid #e5e7eb;width:180px;font-size:14px;color:#374151;">${l}</td>`
+    + `<td style="padding:10px 12px;border:1px solid #e5e7eb;font-size:14px;">${v}</td></tr>`;
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef1f4;margin:0;padding:0;">
+  <tr><td align="center" style="padding:20px 12px;">
+    <table role="presentation" width="800" cellpadding="0" cellspacing="0" border="0" style="width:800px;max-width:800px;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;font-family:Arial,Helvetica,sans-serif;color:#111827;">
+      <tr><td align="center" style="background:#0d2b45;color:#ffffff;padding:26px 28px;border-radius:12px 12px 0 0;">
+        <div style="font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#9fc4d8;">Academia Innovaci</div>
+        <div style="font-size:24px;font-weight:700;margin-top:7px;">Tus datos de acceso</div>
+      </td></tr>
+      <tr><td style="padding:26px 34px 30px;">
+        <p style="font-size:14.5px;line-height:1.6;margin:0 0 18px;">Hola${quien ? ' ' + quien : ''}, tu lugar en la Academia ya está listo.</p>
+        ${curso ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 20px;">
+          <tr><td style="background:#f1f7f8;border-left:4px solid #0f8b8d;padding:14px 18px;border-radius:0 8px 8px 0;">
+            <div style="font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#0f8b8d;margin-bottom:4px;">Tu curso</div>
+            <div style="font-size:20px;font-weight:700;color:#0d2b45;line-height:1.3;">${esc(curso)}</div>
+          </td></tr></table>` : ''}
+        <p style="font-size:14px;line-height:1.55;margin:0 0 12px;">Entra con estos datos:</p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 18px;">
+          ${celda('Usuario (correo)', `<b>${esc(email)}</b>`)}
+          ${celda('Contraseña temporal', `<b style="font-family:Consolas,monospace;font-size:16px;letter-spacing:.5px;">${esc(pass)}</b>`)}
+        </table>
+        <div style="text-align:center;margin:4px 0 18px;"><a href="${esc(loginUrl)}" style="display:inline-block;background:#0f8b8d;color:#ffffff;padding:13px 30px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px;">Iniciar sesión</a></div>
+        <p style="font-size:12px;color:#6b7280;margin:0 0 3px;">Si el botón no abre, entra aquí:</p>
+        <p style="font-size:12px;color:#0f8b8d;word-break:break-all;margin:0 0 16px;">${esc(loginUrl)}</p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top:1px solid #e5e7eb;">
+          <tr><td style="padding-top:16px;">
+            <p style="font-size:14px;color:#374151;margin:0;">Por tu seguridad, cambia la contraseña al entrar: ícono de tu perfil (arriba a la derecha) → <b>Mi cuenta / Preferencias</b> → pestaña <b>Seguridad</b>.</p>
+            <p style="font-size:14px;color:#374151;margin:14px 0 0;">¿Alguna duda? Responde a este correo y con gusto te ayudamos.</p>
+            <p style="font-size:14px;color:#374151;margin:14px 0 0;">Un abrazo,<br><b style="color:#0d2b45;">Academia Innovaci</b></p>
+          </td></tr></table>
+      </td></tr>
+    </table>
   </td></tr></table>`;
 }
 
@@ -124,7 +127,7 @@ export default async function handler(req, res) {
   try {
     if (!SKEY) return res.status(200).json({ ok: false, error: 'Falta SUPABASE_SERVICE_ROLE_KEY' });
     if (!RESEND) return res.status(200).json({ ok: false, error: 'Falta RESEND_API_KEY' });
-    const u = await usuarioDeSesion(req);
+    const u = esLlamadaInterna(req) ? { email: 'automatico@innovaci', id: null } : await usuarioDeSesion(req);
     if (!u) return res.status(401).json({ ok: false, error: 'Sesión no válida' });
 
     const URL_ = String(process.env.ODOO_URL || '').trim().replace(/\/+$/, '');
@@ -180,11 +183,8 @@ export default async function handler(req, res) {
 
     // Si YA se conectó y no se fuerza, no le pisamos su contraseña: avisamos.
     if (usr && yaSeConecto && !forzar) {
-      // Jp, 2026-12-02: 'caso' lo consume el correo de bienvenida para imprimir
-      // el párrafo correcto en vez de un "si es tu primera vez… si ya tienes…".
-      // Son TRES casos, no dos: hay quien tiene cuenta y nunca la ha estrenado.
       return res.status(200).json({
-        ok: false, ya_activo: true, caso: 'activa', sin_envio: true, enviado_a: email, partner_id: pid,
+        ok: false, ya_activo: true, enviado_a: email, partner_id: pid,
         error: 'Este alumno ya tiene cuenta activa en la Academia (ya inició sesión antes), así que no le cambié su contraseña. Si la perdió, puedo regenerársela y reenviarla.',
       });
     }
@@ -225,7 +225,7 @@ export default async function handler(req, res) {
     // lo envía (sin duplicar al alumno), para que quede constancia del acceso.
     const loginUrl = `${ACADEMIA_URL}/web/login`;
     const lower = (s) => String(s || '').trim().toLowerCase();
-    const cc = [...new Set([CAPA, u.sistema ? '' : u.email].map(lower).filter((x) => x && x !== lower(email)))];
+    const cc = [...new Set([CAPA, u.email].map(lower).filter((x) => x && x !== lower(email)))];
     const html = armarAccesoHtml({ nombre, curso, email, pass, loginUrl });
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -239,15 +239,10 @@ export default async function handler(req, res) {
     const ahora = new Date().toISOString();
     await sbPatch(`academia_inscripciones?id=eq.${id}`, {
       odoo_partner_id: pid,
-      atencion: { ...(insc.atencion || {}), acceso_enviado_at: ahora, acceso_enviado_por: u.sistema ? 'sistema (compra en la tienda)' : String(u.email || '') },
+      atencion: { ...(insc.atencion || {}), acceso_enviado_at: ahora, acceso_enviado_por: String(u.email || '') },
     });
 
-    return res.status(200).json({
-      ok: true,
-      caso: yaTeniaUsuario ? 'nunca_entro' : 'sin_cuenta',
-      enviado_a: email, copia_a: cc, ya_tenia_usuario: yaTeniaUsuario,
-      regenerada: yaSeConecto, partner_id: pid, user_id: usr.id,
-    });
+    return res.status(200).json({ ok: true, enviado_a: email, copia_a: cc, ya_tenia_usuario: yaTeniaUsuario, regenerada: yaSeConecto, partner_id: pid, user_id: usr.id });
   } catch (e) {
     return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
   }

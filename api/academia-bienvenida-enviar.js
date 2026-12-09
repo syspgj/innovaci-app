@@ -20,6 +20,8 @@ const CAPA = process.env.CAPACITACION_EMAIL || 'capacitacion@innovaci.com.mx';
 // Dirección pública de la Academia que ve el asistente. Hoy: academia-innovaci.com;
 // cuando se migre al subdominio, basta cambiar ACADEMIA_PUBLICA_URL en Vercel (sin tocar código).
 const ACADEMIA_URL = String(process.env.ACADEMIA_PUBLICA_URL || 'https://academia-innovaci.com').replace(/\/+$/, '');
+// Dominio propio de la app: el de Vercel está detrás del SSO y no responde.
+const baseUrl = () => String(process.env.APP_BASE_URL || 'https://os.innovaci.com.mx').replace(/\/+$/, '');
 
 // Enlaces de tutoriales/manuales: Jp los pasará después. Formato: { titulo, url }.
 const TUTORIALES = [];
@@ -61,58 +63,101 @@ const urlOk = (u) => /^https?:\/\/\S+$/i.test(String(u || '').trim());
 //  · Grupo de WhatsApp: solo en_vivo (los 24/7 no tienen grupo); con el enlace si la generación lo tiene.
 //  · Empresariales: mismo esquema con introducción propia (menciona a la empresa).
 function armarHtml({ nombre, curso, nivel, modalidad, tipo, empresa, waUrl, zoomUrl }) {
-  const primero = esc((nombre || '').trim().split(/\s+/)[0] || '');
+  // Jp, 2026-12-09: el nombre va COMPLETO. Antes se cortaba al primer token y a
+  // "C. MARIA CIRILA PEREZ PEREZ" le decía "¡Bienvenido, C.!" — el tratamiento
+  // (C., Lic., Ing.) se comía el saludo entero.
+  const quien = esc((nombre || '').replace(/\s+/g, ' ').trim());
   const enVivo = modalidad === 'en_vivo';
   const conLab = nivel && nivel !== 'esencial';
   const empresarial = tipo === 'empresarial';
-  const boton = (href, txt) => `<a href="${esc(href)}" style="display:inline-block;margin-top:6px;background:#0f8b8d;color:#fff;padding:7px 14px;border-radius:6px;text-decoration:none;font-weight:700;font-size:12px;">${txt}</a>`;
+  const boton = (href, txt, color) => `<a href="${esc(href)}" style="display:inline-block;margin-top:8px;background:${color || '#0f8b8d'};color:#ffffff;padding:9px 18px;border-radius:6px;text-decoration:none;font-weight:700;font-size:13px;">${txt}</a>`;
+
+  // ── Pasos ────────────────────────────────────────────────────────────────
+  // Jp, 2026-12-09: ya NO se le pide al alumno que cree su usuario. Nosotros se
+  // lo creamos y le llega su contraseña temporal en el correo siguiente.
   const pasos = [];
-  pasos.push(['Crea tu usuario en la Academia', `Ingresa a <a href="${esc(ACADEMIA_URL)}/web/signup" style="color:#0f8b8d;">${esc(ACADEMIA_URL.replace('https://', ''))}</a> y crea tu usuario con el correo con el que te registramos. Si ya tienes uno, omite este paso. Guarda muy bien tu correo y tu contraseña.<br>En cuanto termines, respóndenos este correo para asignarte tu curso. Si prefieres esperar, en cuanto detectemos tu alta te lo asignaremos en unos minutos.`]);
-  if (enVivo) pasos.push(['Tus clases en vivo por Zoom', `Tus sesiones se imparten en vivo por Zoom. Te enviaremos el enlace de cada sesión por correo o WhatsApp. Antes de tu primera clase, revisa esta guía para conectarte sin problemas (recuerda entrar con tu nombre completo para registrar tu asistencia).<br>${boton(GUIA_ZOOM, 'Guía de acceso a Zoom')}${urlOk(zoomUrl) ? ' ' + boton(zoomUrl, 'Enlace de la sesión') : ''}`]);
-  if (conLab) pasos.push(['Acceso al laboratorio virtual', `Tu curso incluye laboratorio virtual para practicar. En breve te haremos llegar tus datos de acceso por este medio y por WhatsApp. Mientras tanto, conoce cómo conectarte al escritorio remoto:<br>${boton(GUIA_LAB, 'Guía del escritorio remoto')}`]);
-  // Jp, 2026-12-09: el grupo de WhatsApp YA NO va como un paso más de la lista.
-  // En el Taller de Cierre de Año (75 alumnos) mucha gente ignoró el correo y
-  // llegó el día del curso sin estar en el grupo, que es justo por donde se
-  // manda el enlace de la sesión. Ahora va ARRIBA de todo, destacado, y se
-  // explica POR QUÉ importa en vez de sonar a un trámite opcional.
-  const fila = (n, t, c) => `<tr><td style="vertical-align:top;padding:0 12px 16px 0;"><div style="width:28px;height:28px;border-radius:50%;background:#0f8b8d;color:#fff;font-weight:700;font-size:14px;line-height:28px;text-align:center;">${n}</div></td><td style="padding:0 0 16px;"><div style="font-weight:700;font-size:14px;color:#0d2b45;margin-bottom:3px;">${t}</div><div style="font-size:13px;color:#374151;line-height:1.5;">${c}</div></td></tr>`;
+  pasos.push(['Tu acceso a la Academia',
+    `En breve vas a recibir <b>otro correo con tu usuario y tu contraseña temporal</b> para entrar a Academia Innovaci. `
+    + `Ahí consultas la grabación y el material del curso que adquiriste.`
+    + `<br><span style="color:#6b7280;">No tienes que registrarte: nosotros te damos de alta.</span>`]);
+  if (enVivo) pasos.push(['Tus clases en vivo por Zoom',
+    `Tus sesiones se imparten en vivo por Zoom. El enlace de cada sesión se manda por el grupo de WhatsApp. `
+    + `Antes de tu primera clase revisa esta guía para conectarte sin problemas — entra con tu nombre completo para que quede tu asistencia.`
+    + `<br>${boton(GUIA_ZOOM, 'Guía de acceso a Zoom')}${urlOk(zoomUrl) ? ' ' + boton(zoomUrl, 'Enlace de la sesión') : ''}`]);
+  if (conLab) pasos.push(['Acceso al laboratorio virtual',
+    `Tu curso incluye laboratorio virtual para practicar. En breve te hacemos llegar tus datos de acceso por este medio y por WhatsApp. `
+    + `Mientras tanto, conoce cómo conectarte al escritorio remoto:`
+    + `<br>${boton(GUIA_LAB, 'Guía del escritorio remoto')}`]);
+
+  const fila = (n, t, c) => `<tr>`
+    + `<td width="38" style="vertical-align:top;padding:0 12px 18px 0;"><div style="width:26px;height:26px;border-radius:50%;background:#0f8b8d;color:#ffffff;font-weight:700;font-size:13px;line-height:26px;text-align:center;font-family:Arial,Helvetica,sans-serif;">${n}</div></td>`
+    + `<td style="padding:0 0 18px;"><div style="font-weight:700;font-size:15px;color:#0d2b45;margin-bottom:4px;">${t}</div>`
+    + `<div style="font-size:14px;color:#374151;line-height:1.55;">${c}</div></td></tr>`;
+
   const intro = empresarial
     ? `Nos da mucho gusto darte la bienvenida${empresa ? `: <b>${esc(empresa)}</b> ha contratado este curso de capacitación para ti y tu equipo` : ': tu empresa ha contratado este curso de capacitación para ti'}. Gracias por confiar en Grupo Innovaci.`
     : 'Nos da mucho gusto que hayas dado este paso. Gracias por confiar en nosotros para tu capacitación; te felicitamos por la decisión.';
+
   const tut = TUTORIALES.length
-    ? `<p style="font-size:13px;color:#374151;margin:6px 0 4px;">Mientras tanto, estos recursos te ayudarán a ir avanzando:</p><ul style="font-size:13px;color:#374151;margin:0 0 14px;padding-left:18px;">${TUTORIALES.map((t) => `<li><a href="${esc(t.url)}" style="color:#0f8b8d;">${esc(t.titulo)}</a></li>`).join('')}</ul>`
+    ? `<p style="font-size:14px;color:#374151;margin:6px 0 4px;">Mientras tanto, estos recursos te ayudarán a ir avanzando:</p><ul style="font-size:14px;color:#374151;margin:0 0 14px;padding-left:18px;">${TUTORIALES.map((t) => `<li><a href="${esc(t.url)}" style="color:#0f8b8d;">${esc(t.titulo)}</a></li>`).join('')}</ul>`
     : '';
-  return `<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#111827;">
-    <div style="background:#0d2b45;color:#fff;padding:20px 24px;border-radius:10px 10px 0 0;">
-      <div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;opacity:.8;">Academia Innovaci</div>
-      <div style="font-size:21px;font-weight:700;margin-top:4px;">¡Bienvenido${primero ? ', ' + primero : ''}!</div>
-    </div>
-    <div style="border:1px solid #e5e7eb;border-top:none;padding:22px 24px;border-radius:0 0 10px 10px;">
-      <p style="font-size:14px;line-height:1.55;margin:0 0 12px;">${intro}</p>
-      ${curso ? `<p style="font-size:14px;margin:0 0 16px;"><b>Tu curso:</b> ${esc(curso)}</p>` : ''}
-      ${enVivo ? (urlOk(waUrl)
-        ? `<div style="background:#e7f7ec;border:2px solid #25D366;border-radius:10px;padding:16px 18px;margin:4px 0 18px;text-align:center;">
-            <div style="font-size:16px;font-weight:800;color:#0b5c2b;margin-bottom:4px;">📲 Primero: únete al grupo de WhatsApp</div>
-            <div style="font-size:13.5px;color:#14532d;line-height:1.5;margin-bottom:12px;">
-              <b>Por ahí te mandamos el enlace para entrar a la clase</b>, los avisos y el material.
-              Si no estás en el grupo, el día del curso no vas a recibir el enlace.
-            </div>
-            <a href="${esc(waUrl)}" style="display:inline-block;background:#25D366;color:#fff;padding:13px 30px;border-radius:8px;text-decoration:none;font-weight:800;font-size:15px;">Unirme al grupo ahora</a>
-            <div style="font-size:11.5px;color:#15803d;margin-top:9px;">Te toma 10 segundos. Hazlo antes de seguir leyendo.</div>
-          </div>`
-        : `<div style="background:#fff7ed;border:2px solid #f59e0b;border-radius:10px;padding:15px 18px;margin:4px 0 18px;">
-            <div style="font-size:15px;font-weight:800;color:#92400e;margin-bottom:4px;">📲 Grupo de WhatsApp de tu curso</div>
-            <div style="font-size:13.5px;color:#78350f;line-height:1.5;">
-              Te agregaremos al grupo de tu curso: <b>por ahí te mandamos el enlace para entrar a la clase</b> y los avisos.
-              Si en los próximos días no te llega la invitación, respóndenos este correo con tu número de WhatsApp.
-            </div>
-          </div>`) : ''}
-      <p style="font-size:14px;font-weight:700;color:#0d2b45;margin:0 0 12px;">Estos son los siguientes pasos para disfrutar tu curso:</p>
-      <table style="border-collapse:collapse;width:100%;">${pasos.map((x, k) => fila(k + 1, x[0], x[1])).join('')}</table>
-      ${tut}
-      <p style="font-size:13px;color:#374151;margin:8px 0 0;">Cualquier duda, responde a este correo y con gusto te ayudamos.</p>
-      <p style="font-size:13px;color:#374151;margin:14px 0 0;">Un abrazo,<br><b>Academia Innovaci</b></p>
-    </div></div>`;
+
+  // ── Bloque del curso: es lo primero que debe saltar a la vista ───────────
+  const bloqueCurso = curso
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 20px;">
+         <tr><td style="background:#f1f7f8;border-left:4px solid #0f8b8d;padding:14px 18px;border-radius:0 8px 8px 0;">
+           <div style="font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#0f8b8d;margin-bottom:4px;">Tu curso</div>
+           <div style="font-size:20px;font-weight:700;color:#0d2b45;line-height:1.3;">${esc(curso)}</div>
+         </td></tr></table>`
+    : '';
+
+  // ── WhatsApp: sigue siendo lo más importante, pero sin tanto verde ───────
+  // Jp, 2026-12-09: "está bien, pero siento que es demasiado verde". El color
+  // se queda solo donde hace falta: el borde y el botón.
+  const bloqueWa = !enVivo ? '' : (urlOk(waUrl)
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 22px;">
+         <tr><td style="background:#ffffff;border:1px solid #d9dde2;border-left:4px solid #25D366;border-radius:0 8px 8px 0;padding:16px 20px;">
+           <div style="font-size:16px;font-weight:700;color:#0d2b45;margin-bottom:5px;">Primero: únete al grupo de WhatsApp</div>
+           <div style="font-size:14px;color:#374151;line-height:1.55;margin-bottom:13px;">
+             Por ahí se manda <b>el enlace para entrar a la clase</b>, los avisos y el material.
+             Si no estás en el grupo, el día del curso no vas a recibir el enlace.
+           </div>
+           <a href="${esc(waUrl)}" style="display:inline-block;background:#25D366;color:#ffffff;padding:12px 28px;border-radius:7px;text-decoration:none;font-weight:700;font-size:15px;">Unirme al grupo</a>
+           <div style="font-size:12px;color:#6b7280;margin-top:9px;">Te toma 10 segundos. Hazlo antes de seguir leyendo.</div>
+         </td></tr></table>`
+    : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 22px;">
+         <tr><td style="background:#ffffff;border:1px solid #d9dde2;border-left:4px solid #f59e0b;border-radius:0 8px 8px 0;padding:16px 20px;">
+           <div style="font-size:16px;font-weight:700;color:#0d2b45;margin-bottom:5px;">Grupo de WhatsApp de tu curso</div>
+           <div style="font-size:14px;color:#374151;line-height:1.55;">
+             Te agregaremos al grupo de tu curso: por ahí se manda <b>el enlace para entrar a la clase</b> y los avisos.
+             Si en los próximos días no te llega la invitación, respóndenos este correo con tu número de WhatsApp.
+           </div>
+         </td></tr></table>`);
+
+  // Outlook de escritorio ignora max-width en un div: por eso el correo se veía
+  // de lado a lado. Con una tabla de ancho fijo (800) centrada sí lo respeta.
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef1f4;margin:0;padding:0;">
+  <tr><td align="center" style="padding:20px 12px;">
+    <table role="presentation" width="800" cellpadding="0" cellspacing="0" border="0" style="width:800px;max-width:800px;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;font-family:Arial,Helvetica,sans-serif;color:#111827;">
+      <tr><td align="center" style="background:#0d2b45;color:#ffffff;padding:26px 28px;border-radius:12px 12px 0 0;">
+        <div style="font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#9fc4d8;">Academia Innovaci</div>
+        <div style="font-size:24px;font-weight:700;margin-top:7px;line-height:1.25;">¡Bienvenido${quien ? ', ' + quien : ''}!</div>
+      </td></tr>
+      <tr><td style="padding:26px 34px 30px;">
+        <p style="font-size:14.5px;line-height:1.6;margin:0 0 18px;">${intro}</p>
+        ${bloqueCurso}
+        ${bloqueWa}
+        <div style="font-size:15px;font-weight:700;color:#0d2b45;margin:0 0 14px;">Tus siguientes pasos</div>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${pasos.map((x, k) => fila(k + 1, x[0], x[1])).join('')}</table>
+        ${tut}
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:6px;border-top:1px solid #e5e7eb;">
+          <tr><td style="padding-top:16px;">
+            <p style="font-size:14px;color:#374151;margin:0;">Cualquier duda, responde a este correo y con gusto te ayudamos.</p>
+            <p style="font-size:14px;color:#374151;margin:14px 0 0;">Un abrazo,<br><b style="color:#0d2b45;">Academia Innovaci</b></p>
+          </td></tr></table>
+      </td></tr>
+    </table>
+  </td></tr></table>`;
 }
 
 export default async function handler(req, res) {
@@ -155,7 +200,26 @@ export default async function handler(req, res) {
       method: 'POST', headers: { ...H(), Prefer: 'return=minimal' },
       body: JSON.stringify({ inscripcion_id: id, tipo: 'bienvenida', enviada_en: ahora, enviada_por: quienId }),
     }).catch(() => {});
-    return res.status(200).json({ ok: true, enviado_a: mail, bienvenida_at: ahora });
+    // Jp, 2026-12-09: "en cuanto se manda el correo de bienvenida, el siguiente
+    // correo que se tiene que disparar es el de los accesos". Se encadena aquí
+    // —no en la app— para que el orden sea el mismo venga del botón o del cron.
+    // odoo-acceso-alumno es idempotente: si el alumno ya tiene cuenta activa no
+    // manda nada ni le cambia la contraseña.
+    let acceso = null;
+    try {
+      const secreto = process.env.CRON_SECRET || process.env.SYNC_SECRET;
+      if (!secreto) acceso = { ok: false, error: 'Falta CRON_SECRET para encadenar el correo de accesos' };
+      else {
+        const ra = await fetch(`${baseUrl()}/api/odoo-acceso-alumno`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${secreto}` },
+          body: JSON.stringify({ inscripcion_id: id }),
+        });
+        acceso = await ra.json().catch(() => ({ ok: false, error: 'HTTP ' + ra.status }));
+      }
+    } catch (e) { acceso = { ok: false, error: String((e && e.message) || e) }; }
+
+    return res.status(200).json({ ok: true, enviado_a: mail, bienvenida_at: ahora, acceso });
   } catch (e) {
     return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
   }
