@@ -5132,6 +5132,15 @@ async function academiaVerFicha(inscripcionId){
           ${insc.participante?.cliente_cartera_id?` · <a href="#" onclick="event.preventDefault();abrirFichaClienteModal('${insc.participante.cliente_cartera_id}')">Ver en Cartera de Cuentas →</a>`:''}
         </div>
         <div style="font-family:'JetBrains Mono',monospace;font-size:14px;font-weight:700;color:${ac.c};margin-top:6px;">Folio: ${insc.folio}</div>
+        <div style="margin-top:7px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+          <a href="#" onclick="event.preventDefault();academiaVerGeneracion('${insc.generacion_id}')" title="Abrir esta generación" style="display:inline-flex;align-items:center;gap:6px;background:#f1f7f8;border:1px solid #bfdcdc;border-radius:8px;padding:5px 11px;text-decoration:none;color:var(--navy);">
+            <span style="font-size:13px;font-weight:700;">🎓 ${solEsc(insc.generacion?.curso?.nombre||'Sin curso')}</span>
+            <span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--teal);font-weight:700;">${solEsc(insc.generacion?.clave||'')}</span>
+            <span style="font-size:11px;color:var(--text3);">→</span>
+          </a>
+          ${insc.generacion?.archivado_manual?`<span title="La generación está archivada" style="background:#eef1f4;color:#5b6b7a;border-radius:10px;padding:3px 9px;font-size:10.5px;font-weight:700;">📦 Generación archivada</span>`:''}
+          ${insc.estatus_final?`<span title="${solEsc(insc.estatus_final_motivo||'')}" style="background:${insc.estatus_final==='acreditado'?'#e6f6ee':'#fde8e6'};color:${insc.estatus_final==='acreditado'?'#1e8449':'#c0392b'};border-radius:10px;padding:3px 9px;font-size:10.5px;font-weight:700;text-transform:capitalize;">${solEsc(String(insc.estatus_final).replace(/_/g,' '))}</span>`:''}
+        </div>
       </div>
       <div style="text-align:right;">
         <div style="font-size:12px;color:var(--text3);">${insc.generacion?.curso?.sistema?.clave} · ${insc.generacion?.clave}</div>
@@ -24598,8 +24607,19 @@ async function renderProspectos(modo){
       </div>`;
       return;
     }
-    const {data:relCampana}=await sb.from('campana_prospectos').select('prospecto_id').eq('campana_id',campanaActiva.id);
-    const idsCampana=(relCampana||[]).map(r=>r.prospecto_id);
+    // Jp, 2026-12-09: paginado obligatorio. Supabase corta cada request en 1000
+    // filas (Max Rows del proyecto) aunque no se pida .limit(); una campaña de
+    // 2,079 prospectos perdía en silencio a más de la mitad y cada vendedor veía
+    // solo una parte de los suyos. Se lee por páginas hasta agotar.
+    let idsCampana=[];
+    { const PAG=1000;
+      for(let desde=0;;desde+=PAG){
+        const {data:lote,error:errLote}=await sb.from('campana_prospectos').select('prospecto_id').eq('campana_id',campanaActiva.id).order('prospecto_id').range(desde,desde+PAG-1);
+        if(errLote){ console.error('campana_prospectos',errLote); break; }
+        idsCampana=idsCampana.concat((lote||[]).map(r=>r.prospecto_id));
+        if(!lote||lote.length<PAG) break;
+      }
+    }
     if(!idsCampana.length){
       mc.innerHTML=`${pendHoyHtml}${llamadasBarraHtml()}${respondBarraProspectosHtml()}${toggleHtml}
       <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:60px 20px;text-align:center;">
@@ -24665,14 +24685,22 @@ async function renderProspectos(modo){
     });
     window._diasActPros[p.id]=best!==null?Math.floor((Date.now()-best)/86400000):999999;
   });
-  let contProsId=null;
-  try{ const raw=localStorage.getItem('prosUltima_'+currentUser.id); if(raw){ const o=JSON.parse(raw); if(o&&ps.some(p=>p.id===o.prospectoId)) contProsId=o.prospectoId; } }catch(_){}
-  if(!contProsId){ const ul=(llamadasProsExist||[]).find(l=>ps.some(p=>p.id===l.prospecto_id)); if(ul) contProsId=ul.prospecto_id; }
+  // Jp, 2026-12-09: al activar una campaña nueva, "Continuar donde me quedé"
+  // seguía apuntando al último prospecto tocado —de hace semanas y de la
+  // campaña anterior— porque solo miraba la llamada más reciente. Ahora solo
+  // cuenta lo hecho DESDE que se activó la campaña; si no hay nada, manda al
+  // primero que falta por llamar, que es lo que de verdad sigue.
+  let contProsId=null, contEtiqueta='último';
+  const desdeCamp=(modo==='campana'&&campanaActiva)?new Date(campanaActiva.updated_at||campanaActiva.created_at).getTime():0;
+  const _enCamp=l=>!desdeCamp||new Date(l.created_at).getTime()>=desdeCamp;
+  try{ const raw=localStorage.getItem('prosUltima_'+currentUser.id); if(raw){ const o=JSON.parse(raw); if(o&&ps.some(p=>p.id===o.prospectoId)&&(!desdeCamp||!o.at||new Date(o.at).getTime()>=desdeCamp)) contProsId=o.prospectoId; } }catch(_){}
+  if(!contProsId){ const ul=(llamadasProsExist||[]).find(l=>_enCamp(l)&&ps.some(p=>p.id===l.prospecto_id)); if(ul) contProsId=ul.prospecto_id; }
+  if(!contProsId){ const sig=ps.find(p=>!contactadosIds.has(p.id)&&p.estatus!=='Canalizado a ventas'); if(sig){ contProsId=sig.id; contEtiqueta='empezar por'; } }
   const contP=contProsId?ps.find(p=>p.id===contProsId):null;
   const continuarProsHtml=contP?`
     <button onclick="abrirDetalle('${contP.id}')" style="width:100%;margin-bottom:14px;display:flex;align-items:center;gap:10px;justify-content:center;padding:11px 14px;background:var(--teal);color:#fff;border:none;border-radius:var(--radsm);font-size:13px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">
-      ▶️ Continuar donde me quedé
-      <span style="font-weight:500;opacity:.9;font-size:12px;">· último: ${(contP.nombre||'Sin nombre').replace(/</g,'&lt;')}${contP.apellidos?' '+contP.apellidos.replace(/</g,'&lt;'):''}</span>
+      ${contEtiqueta==='empezar por'?'▶️ Empezar la campaña':'▶️ Continuar donde me quedé'}
+      <span style="font-weight:500;opacity:.9;font-size:12px;">· ${contEtiqueta}: ${(contP.nombre||'Sin nombre').replace(/</g,'&lt;')}${contP.apellidos?' '+contP.apellidos.replace(/</g,'&lt;'):''}</span>
     </button>`:'';
   const totalPros=ps.length, contactadosPros=contactadosIds.size, pctPros=totalPros>0?Math.round(contactadosPros/totalPros*100):0;
   const restantesPros=totalPros-contactadosPros;

@@ -39,8 +39,27 @@ async function mandarTelegram(token, chatId, texto) {
 }
 
 const SEL = 'id,nivel_acceso,folio,created_at,atendido_at,odoo_inscrito_at,odoo_error,origen,vendedor_nombre_original,contactado_at,espera_motivo'
+  + ',estatus_final,acceso_revocado_at'
   + ',participante:participante_id(nombre,mail)'
-  + ',generacion:generacion_id(clave,curso:curso_id(nombre))';
+  + ',generacion:generacion_id(clave,archivado_manual,curso:curso_id(nombre))'
+  + ',constancias:academia_constancias(id)';
+
+// Jp, 2026-12-09: el aviso listaba como pendientes a alumnos que ya cerraron su
+// historia. Hugo Mejía (no acreditado, curso de agosto) salía como "nuevo por
+// atender", e Isabel Marroquín —generación archivada y constancia ya emitida—
+// como "por inscribir en Odoo". Un pendiente de Capacitación es alguien a quien
+// todavía le falta algo; estos cuatro casos ya no:
+//   · tiene estatus final (acreditado / no acreditado / lo que sea),
+//   · se le revocó el acceso,
+//   · su generación está archivada,
+//   · ya se le emitió constancia.
+function sigueVivo(x) {
+  if (x.estatus_final) return false;
+  if (x.acceso_revocado_at) return false;
+  if (x.generacion && x.generacion.archivado_manual) return false;
+  if ((x.constancias || []).length) return false;
+  return true;
+}
 
 function dias(x) { return Math.floor((Date.now() - new Date(x).getTime()) / 86400000); }
 
@@ -88,10 +107,12 @@ export default async function handler(req, res) {
 
     // Pendiente "sin tocar" vs "esperando al cliente": no es lo mismo que nadie lo
     // haya atendido a que ya le escribimos y falte que el cliente conteste.
-    const sinAtender = rows.filter((x) => !x.atendido_at && !x.contactado_at);
-    const esperando = rows.filter((x) => !x.atendido_at && x.contactado_at);
-    const sinNodo = rows.filter((x) => !x.odoo_inscrito_at && !x.odoo_error);
-    const conError = rows.filter((x) => !x.odoo_inscrito_at && x.odoo_error);
+    const vivos = rows.filter(sigueVivo);
+    const cerrados = rows.length - vivos.length;
+    const sinAtender = vivos.filter((x) => !x.atendido_at && !x.contactado_at);
+    const esperando = vivos.filter((x) => !x.atendido_at && x.contactado_at);
+    const sinNodo = vivos.filter((x) => !x.odoo_inscrito_at && !x.odoo_error);
+    const conError = vivos.filter((x) => !x.odoo_inscrito_at && x.odoo_error);
 
     if (!sinAtender.length && !esperando.length && !sinNodo.length && !conError.length) {
       return res.status(200).json({ ok: true, pendientes: 0, enviado: false });
@@ -117,7 +138,7 @@ export default async function handler(req, res) {
     }
     texto += '\n\nSe marcan como atendidos en Academia → Resumen.\nhttps://os.innovaci.com.mx';
 
-    const resumen = { sin_atender: sinAtender.length, esperando: esperando.length, sin_nodo: sinNodo.length, con_error: conError.length };
+    const resumen = { sin_atender: sinAtender.length, esperando: esperando.length, sin_nodo: sinNodo.length, con_error: conError.length, cerrados_excluidos: cerrados };
     if (dryRun) return res.status(200).json({ ok: true, dryRun: true, ...resumen, texto });
 
     await mandarTelegram(token, chatId, texto);
