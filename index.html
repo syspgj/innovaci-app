@@ -32933,6 +32933,7 @@ function comTarjeta(c){
       ${c.factura_pdf_path?btn('📕 PDF del proveedor',`solVerArchivo('${solEsc(c.factura_pdf_path)}')`):''}
       ${c.comprobante_pago_path?btn('📎 Comprobante de pago',`solVerArchivo('${solEsc(c.comprobante_pago_path)}')`):''}
       ${esDir&&c.estado!=='solicitada'&&!c.comprobante_pago_path?btn('📎 Subir comprobante',`comSubirComprobante('${c.id}')`):''}
+      ${(!c.factura_xml_path||!c.factura_pdf_path)&&c.estado!=='cancelada'?btn('🧾 Subir factura del proveedor',`comFacturaModal('${c.id}')`,'#B45309'):''}
       ${esDir&&p.clabe?btn('🏦 Datos de depósito',`comDatosDeposito('${c.id}')`):''}
       ${btn('🕘 Historial',`bitHistorialModal('compras_solicitudes','${c.id}',${JSON.stringify(solEsc((c.folio||'')+' · '+(c.cliente_nombre||'')))})`)}
     </div></div>`;
@@ -32983,11 +32984,93 @@ function comDatosDeposito(id){
     <div style="font-size:11px;color:var(--text3);margin-top:8px;">Captúralos una sola vez en Proveedores: así nadie vuelve a teclear una CLABE a mano.</div>
     <div style="margin-top:12px;"><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 16px;font-size:12px;cursor:pointer;">Cerrar</button></div>`,460);
 }
+// Jp, 2026-12-09: la factura del proveedor (XML + PDF) normalmente la sube el
+// vendedor al pedir la compra, pero cuando la solicitud se cargó a mano o el
+// proveedor la mandó después hay que poder subirla aquí: al marcar el pago (para
+// que el egreso nazca con ella) o desde la tarjeta en cualquier momento.
+function comFacturaCampos(c){
+  const falta=[!c.factura_xml_path?'el XML':'',!c.factura_pdf_path?'el PDF':''].filter(Boolean).join(' y ');
+  return `<div style="background:#fff8ef;border:1px solid #f5a35a;border-radius:8px;padding:9px 11px;margin-bottom:10px;">
+    <div style="font-size:11.5px;color:#9a3412;font-weight:600;margin-bottom:6px;">⚠️ Esta compra no trae ${falta} de la factura del proveedor. Súbelo aquí y el egreso se crea con todo.</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <div><div style="font-size:10px;color:var(--text3);font-weight:600;margin-bottom:2px;">XML (CFDI)</div><input id="cmXml" type="file" accept=".xml,text/xml,application/xml" onchange="comLeerXmlPago()" style="font-size:11px;width:100%;"></div>
+      <div><div style="font-size:10px;color:var(--text3);font-weight:600;margin-bottom:2px;">PDF</div><input id="cmPdf" type="file" accept=".pdf,application/pdf" style="font-size:11px;width:100%;"></div>
+    </div>
+    <div id="cmXmlMsg" style="font-size:11px;margin-top:5px;color:var(--text3);">Del XML se leen el folio, el UUID, la fecha, el subtotal y el IVA.</div>
+  </div>`;
+}
+async function comLeerXmlPago(){
+  const f=document.getElementById('cmXml')?.files?.[0];
+  const msg=document.getElementById('cmXmlMsg'); if(!f||!msg) return;
+  msg.style.color='var(--text3)'; msg.textContent='Leyendo el XML…';
+  try{
+    const d=parsearCFDI(await f.text());
+    window._comXmlPago=d;
+    msg.style.color='#0F766E';
+    msg.innerHTML=`✅ ${solEsc(d.proveedor||'')} · folio <b>${solEsc(d.folio||'—')}</b> · total <b>${fmt(d.total)}</b>${d.uuid?' · UUID leído':''}.`;
+  }catch(e){
+    window._comXmlPago=null;
+    msg.style.color='#B45309';
+    msg.textContent='No pude leer el XML; el archivo se guarda igual, pero captura el folio a mano si hace falta.';
+  }
+}
+// Sube lo que haya en los campos de factura y devuelve los campos a guardar.
+async function comFacturaArchivos(id){
+  const fx=document.getElementById('cmXml')?.files?.[0];
+  const fp=document.getElementById('cmPdf')?.files?.[0];
+  const upd={};
+  if(!fx&&!fp) return upd;
+  try{ if(fx) upd.factura_xml_path=await solSubirArchivo(fx,id,'factura-proveedor-xml'); }catch(e){ console.error('xml proveedor',e); }
+  try{ if(fp) upd.factura_pdf_path=await solSubirArchivo(fp,id,'factura-proveedor-pdf'); }catch(e){ console.error('pdf proveedor',e); }
+  if((fx&&!upd.factura_xml_path)||(fp&&!upd.factura_pdf_path)) upd._err=true;
+  const d=(fx&&window._comXmlPago)||null;
+  if(d){
+    if(d.uuid) upd.factura_uuid=d.uuid;
+    if(d.fecha) upd.factura_fecha=d.fecha;
+    const st=(d.subtotalFinal??d.subtotal); if(st!=null) upd.factura_subtotal=st;
+    if(d.ivaTras!=null) upd.factura_iva=d.ivaTras;
+    if(d.folio) upd.factura_proveedor=d.folio;
+  }
+  return upd;
+}
+function comFacturaModal(id){
+  const c=_comRows.find(x=>x.id===id); if(!c) return; const p=c.proveedor||{};
+  window._comXmlPago=null;
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">🧾 Factura del proveedor</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc(p.nombre||'')} · <b>${fmt(c.monto)}</b> · ${solEsc(c.folio||'')}</div>
+    ${comFacturaCampos(c)}
+    ${c.fact_egreso_id?'<div style="font-size:11px;color:var(--text3);margin-bottom:8px;">El egreso de esta compra ya existe en Finanzas: al guardar se le adjunta el XML y se completan subtotal, IVA y fecha de la factura.</div>':''}
+    <div style="display:flex;gap:8px;"><button onclick="comFacturaOk('${id}')" style="background:#7C3AED;color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Guardar factura</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`,520);
+}
+async function comFacturaOk(id){
+  const c=_comRows.find(x=>x.id===id); if(!c) return;
+  const upd=await comFacturaArchivos(id);
+  if(upd._err){ delete upd._err; if(!confirm('No se pudo subir alguno de los archivos.\n\n¿Guardar lo que sí subió?')) return; }
+  if(!Object.keys(upd).length) return alert('Elige al menos un archivo.');
+  const {error}=await sb.from('compras_solicitudes').update({...upd,updated_at:new Date().toISOString()}).eq('id',id);
+  if(error) return alert('No se pudo guardar: '+error.message);
+  Object.assign(c,upd);
+  // Si el egreso ya existe, se completa con los datos de la factura.
+  if(c.fact_egreso_id){
+    try{
+      const eg={};
+      if(upd.factura_xml_path) eg.xml_path=upd.factura_xml_path;
+      if(upd.factura_subtotal!=null) eg.subtotal=upd.factura_subtotal;
+      if(upd.factura_iva!=null) eg.iva_trasladado=upd.factura_iva;
+      if(upd.factura_fecha) eg.fecha_factura=upd.factura_fecha;
+      if(upd.factura_proveedor){ eg.folio=upd.factura_proveedor; eg.tiene_factura=true; }
+      if(Object.keys(eg).length) await sb.from('fact_egresos').update(eg).eq('id',c.fact_egreso_id);
+    }catch(e){ console.error('completar egreso',e); }
+  }
+  solCerrarModal(); uiToast('✓ Factura del proveedor guardada',true);
+  if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor(); else renderFinCompras();
+}
 function comPagarModal(id){
   const c=_comRows.find(x=>x.id===id); if(!c) return; const p=c.proveedor||{};
+  window._comXmlPago=null;
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">💳 Marcar como pagada</div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc(p.nombre||'')} · <b>${fmt(c.monto)}</b></div>
-    ${!c.factura_xml_path?`<div style="background:#fff8ef;border:1px solid #f5a35a;border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11.5px;color:#9a3412;">⚠️ Esta compra no trae el XML de la factura del proveedor. El egreso se va a crear sin él; pídeselo al vendedor y súbelo desde la tarjeta.</div>`:''}
+    ${(!c.factura_xml_path||!c.factura_pdf_path)?comFacturaCampos(c):`<div style="font-size:11.5px;color:#0F766E;margin-bottom:10px;">🧾 Factura del proveedor ya cargada${c.factura_proveedor?' · folio '+solEsc(c.factura_proveedor):''} — el egreso se crea con el XML.</div>`}
     ${solFld('Referencia del pago (opcional)',`<input id="cmPagoRef" placeholder="Ej. folio de la transferencia" style="${SOL_INPUT_STYLE}">`)}
     ${solFld('Comprobante de la transferencia',`<input id="cmComp" type="file" accept="image/*,.pdf" style="font-size:12px;">`)}
     <div style="font-size:11px;color:var(--text3);margin:-6px 0 10px;">Se guarda aquí y el vendedor lo puede descargar para mandárselo al proveedor.</div>
@@ -33006,6 +33089,11 @@ async function comPagarOk(id){
     try{ compPath=await solSubirArchivo(cf,id,'comprobante-compra'); }
     catch(e){ if(!confirm('No se pudo subir el comprobante ('+(e.message||e)+').\n\n¿Marcar el pago de todos modos y subirlo después?')) return; }
   }
+  // Jp, 2026-12-09: si la compra no traía la factura del proveedor, se puede
+  // subir aquí mismo — así el egreso nace con su XML y no hay que recapturarlo.
+  const fupd=await comFacturaArchivos(id);
+  if(fupd._err){ delete fupd._err; if(!confirm('No se pudo subir alguno de los archivos de la factura.\n\n¿Marcar el pago de todos modos y subirlos después?')) return; }
+  Object.assign(c,fupd);
   let egresoId=null;
   if(conEgreso){
     try{
@@ -33023,7 +33111,7 @@ async function comPagarOk(id){
       egresoId=eg?.id||null;
     }catch(e){ console.error('egreso compra',e); }
   }
-  await comAvanzar(id,'pagada',{pago_referencia:ref,fact_egreso_id:egresoId,...(compPath?{comprobante_pago_path:compPath}:{})});
+  await comAvanzar(id,'pagada',{pago_referencia:ref,fact_egreso_id:egresoId,...fupd,...(compPath?{comprobante_pago_path:compPath}:{})});
   solCerrarModal();
   if(conEgreso&&!egresoId) alert('La compra quedó pagada, pero NO se pudo crear el egreso. Regístralo a mano en Finanzas › Administración.');
 }
@@ -43492,6 +43580,14 @@ function solMismoMov(a,b){
 }
 function solConsumidos(){
   const usados=_solRows.filter(r=>r.pago_validado&&r.pago_movimiento&&r.pago_movimiento.fuente!=='shopify');
+  // Pagos adicionales ya validados contra un movimiento del banco: tampoco se reusan.
+  Object.entries(window._solPagosExtra||{}).forEach(([sid,ps])=>{
+    const r=(_solRows||[]).find(z=>z.id===sid);
+    (ps||[]).forEach(pp=>{ if(!pp.validado||!pp.movimiento) return;
+      let mv=null; try{ mv=JSON.parse(pp.movimiento); }catch(e){}
+      if(mv&&mv.fecha) usados.push({...(r||{}),cliente_nombre:(r&&r.cliente_nombre)||'pago adicional',pago_movimiento:mv});
+    });
+  });
   const cons=new Map(); // movimiento (objeto) -> solicitud que lo usó
   usados.forEach(r=>{
     const u=r.pago_movimiento;
@@ -43516,24 +43612,52 @@ function solBancoNorm(s){
   return '';
 }
 function solBancoDeMov(m){ return solBancoNorm(m&&m.banco_origen)||solBancoNorm(m&&m.descripcion); }
+// Jp, 2026-12-09: el casado solo miraba el pago PRINCIPAL y solo si el vendedor
+// ya había capturado monto/comprobante. Por eso el servidor de ARES CONTROL
+// ($4,199, facturado y sin comprobante del vendedor) decía "no hay solicitudes
+// con pago por validar" aunque el movimiento estaba en la captura, y el segundo
+// pago de SANTOS HERNANDEZ ($934.96, que vive en solicitud_pagos) nunca aparecía.
+// Ahora se arman TRES clases de cobro pendiente:
+//   1. pago principal capturado por el vendedor (como siempre),
+//   2. solicitudes abiertas SIN comprobante — se casan contra el total a facturar,
+//   3. pagos adicionales de solicitud_pagos todavía sin validar.
+function solObjetivosPorValidar(){
+  const out=[], abierta=e=>['solicitada','facturada','pendiente_pago'].includes(e);
+  (_solRows||[]).forEach(r=>{
+    if(r.pago_validado||!abierta(r.estado)) return;
+    if(Number(r.pago_monto)>0) out.push({r,monto:Number(r.pago_monto),fecha:r.pago_fecha,hora:r.pago_hora,banco:r.pago_banco});
+    else out.push({r,monto:Number(r.monto_total||0),fecha:null,hora:null,banco:null,sinComp:true});
+  });
+  Object.entries(window._solPagosExtra||{}).forEach(([sid,ps])=>{
+    const r=(_solRows||[]).find(z=>z.id===sid);
+    if(!r||r.estado==='cancelada') return;
+    (ps||[]).forEach(pp=>{ if(pp.validado||!(Number(pp.monto)>0)) return;
+      out.push({r,monto:Number(pp.monto),fecha:pp.fecha_pago,hora:pp.hora_pago,banco:pp.banco,pagoId:pp.id,extra:true}); });
+  });
+  return out.filter(t=>t.monto>0);
+}
 function solCasar(){
   const consumidos=solConsumidos();
   const disponible=m=>!consumidos.has(m);
-  const pend=_solRows.filter(r=>!r.pago_validado&&r.pago_monto>0&&(r.estado==='solicitada'||r.estado==='facturada'));
-  const res=pend.map(r=>{
-    const monto=Number(r.pago_monto);
-    const conFecha=m=>Math.abs(solDiasEntre(m.fecha,r.pago_fecha))<=1;
+  const res=solObjetivosPorValidar().map(t=>{
+    const r=t.r, monto=t.monto;
+    // Con comprobante se exige la misma fecha (±1 día). Sin comprobante no hay
+    // fecha que comparar: vale cualquier movimiento desde que se generó la
+    // solicitud y hasta 120 días después (un pago nunca es anterior a la venta).
+    const conFecha=t.fecha
+      ? (m=>Math.abs(solDiasEntre(m.fecha,t.fecha))<=1)
+      : (m=>{const base=String(r.facturada_at||r.created_at||'').slice(0,10); if(!base) return true; const d=solDiasEntre(m.fecha,base); return d!==999&&d>=-1&&d<=120;});
     let exactos=_solMovs.filter(m=>Math.abs(m.monto-monto)<0.01&&conFecha(m)&&disponible(m));
     // Con hora en ambos lados se descartan los que están a más de 3 h
-    if(exactos.length>1&&r.pago_hora){
-      const h=solMinutos(r.pago_hora);
+    if(exactos.length>1&&t.hora){
+      const h=solMinutos(t.hora);
       const cerca=exactos.filter(m=>{const hm=solMinutos(m.hora);return hm!=null&&h!=null&&Math.abs(hm-h)<=180;});
       if(cerca.length) exactos=cerca;
     }
     // Jp, 2026-12-04: si la solicitud trae banco (capturado o leído del comprobante)
     // y los movimientos también, el banco desempata antes de mandarla a "varios".
     if(exactos.length>1){
-      const b=solBancoNorm(r.pago_banco);
+      const b=solBancoNorm(t.banco);
       // Jp, 2026-12-07 (CLARA TELMA LUNA GARCIA): el movimiento de BBVA decía
       // "PAGO CUENTA DE TERCERO" y NO nombraba al banco — una transferencia
       // dentro del mismo banco casi nunca lo nombra. Antes se exigía que el
@@ -43543,8 +43667,9 @@ function solCasar(){
       if(b){ const compatibles=exactos.filter(m=>{const mb=solBancoDeMov(m);return !mb||mb===b;}); if(compatibles.length) exactos=compatibles; }
     }
     let tipo,cands=exactos;
-    if(exactos.length===1) tipo='coincide';
+    if(exactos.length===1) tipo=t.sinComp?'coincide_total':'coincide';
     else if(exactos.length>1) tipo='varios';
+    else if(t.sinComp){ tipo='ninguno'; cands=[]; }   // sin comprobante, solo monto exacto
     else{
       const dif=_solMovs.filter(m=>conFecha(m)&&Math.abs(m.monto-monto)<=50&&Math.abs(m.monto-monto)>=0.01&&disponible(m));
       const fechaDist=_solMovs.filter(m=>Math.abs(m.monto-monto)<0.01&&!conFecha(m)&&disponible(m));
@@ -43552,11 +43677,13 @@ function solCasar(){
       else if(fechaDist.length){tipo='fecha';cands=fechaDist;}
       else{tipo='ninguno';cands=[];}
     }
-    return {r,tipo,cands};
-  });
+    return {...t,r,tipo,cands};
+  // Las que no traen comprobante solo se listan cuando hay un movimiento que
+  // cuadra; si no, ensuciarían la lista con "no encontrado" todos los días.
+  }).filter(x=>!(x.sinComp&&!x.cands.length));
   // Un mismo movimiento no puede ser "coincide" de dos solicitudes a la vez
   const reclam={};
-  res.filter(x=>x.tipo==='coincide').forEach(x=>{const k=solClaveMov(x.cands[0]);(reclam[k]=reclam[k]||[]).push(x);});
+  res.filter(x=>x.tipo==='coincide'||x.tipo==='coincide_total').forEach(x=>{const k=solClaveMov(x.cands[0]);(reclam[k]=reclam[k]||[]).push(x);});
   Object.values(reclam).forEach(g=>{
     const k=solClaveMov(g[0].cands[0]);
     const libres=_solMovs.filter(m=>solClaveMov(m)===k&&!consumidos.has(m)).length;
@@ -43698,7 +43825,7 @@ function solMostrarCasado(){
   window._solCasado=res;
   const grupoRes=solCasarGrupos();
   window._solCasadoGrupos=grupoRes;
-  const etiqueta={coincide:['✅ Coincide','#2E7D32'],varios:['⚠️ Hay varios parecidos','#B45309'],diferencia:['⚠️ Diferencia de pesos','#B45309'],fecha:['⚠️ Monto igual, fecha distinta','#B45309'],ninguno:['❌ No encontrado','#c0392b']};
+  const etiqueta={coincide:['✅ Coincide','#2E7D32'],coincide_total:['✅ Coincide con el total a facturar','#2E7D32'],varios:['⚠️ Hay varios parecidos','#B45309'],diferencia:['⚠️ Diferencia de pesos','#B45309'],fecha:['⚠️ Monto igual, fecha distinta','#B45309'],ninguno:['❌ No encontrado','#c0392b']};
   const movTxt=m=>`${solFecha(m.fecha)}${m.hora?' '+m.hora:''} · <b>${fmt(m.monto)}</b> · ${solEsc(m.descripcion||'')}${m.banco_origen?' ('+solEsc(m.banco_origen)+')':''}`;
   const grupoHtml=grupoRes.length?`<div style="margin-bottom:14px;">
     <div style="font-size:12px;font-weight:700;color:#7C3AED;margin-bottom:6px;">🔗 Un depósito cubre varias facturas</div>
@@ -43713,15 +43840,18 @@ function solMostrarCasado(){
   </div>`:'';
   const filas=res.length?res.map((x,i)=>{
     const [l,c]=etiqueta[x.tipo];
-    const botones=x.cands.map((m,j)=>`<button onclick="solConfirmarCasado(${i},${j})" style="margin:4px 6px 0 0;background:${x.tipo==='coincide'?'var(--teal)':'#fff'};color:${x.tipo==='coincide'?'#fff':'var(--text2)'};border:1px solid ${x.tipo==='coincide'?'var(--teal)':'var(--border)'};border-radius:6px;padding:5px 11px;font-size:11px;font-weight:600;cursor:pointer;">${x.tipo==='coincide'?'Confirmar pago':'Es este'}</button><span style="font-size:11px;color:var(--text2);">${movTxt(m)}</span><br>`).join('');
+    const _ok=/^coincide/.test(x.tipo);
+    const botones=x.cands.map((m,j)=>`<button onclick="solConfirmarCasado(${i},${j})" style="margin:4px 6px 0 0;background:${_ok?'var(--teal)':'#fff'};color:${_ok?'#fff':'var(--text2)'};border:1px solid ${_ok?'var(--teal)':'var(--border)'};border-radius:6px;padding:5px 11px;font-size:11px;font-weight:600;cursor:pointer;">${_ok?'Confirmar pago':'Es este'}</button><span style="font-size:11px;color:var(--text2);">${movTxt(m)}</span><br>`).join('');
     const nota=x.tipo==='diferencia'||x.tipo==='fecha'||x.tipo==='ninguno'?'<div style="font-size:11px;color:var(--text3);margin-top:3px;">Queda para revisión manual (puedes validarla desde su tarjeta, por ejemplo con el estado de cuenta).</div>':'';
     // Jp, 2026-12-04: cuando quedan varios parecidos, decir POR QUÉ no se pudo
     // desempatar — casi siempre es que la solicitud no trae banco.
-    const notaBanco=x.tipo==='varios'&&!solBancoNorm(x.r.pago_banco)?'<div style="font-size:11px;color:#B45309;margin-top:3px;">No se pudo desempatar porque esta solicitud no trae banco. Si el vendedor captura el banco (o sube el comprobante), el sistema elige solo.</div>':'';
+    const notaSin=x.sinComp?`<div style="font-size:11px;color:#B45309;margin-top:3px;">El vendedor no subió comprobante: se está casando contra el <b>total a facturar</b>. Al confirmar, el movimiento del banco queda como el pago de esta solicitud.</div>`:'';
+    const notaExtra=x.extra?`<div style="font-size:11px;color:#7C3AED;margin-top:3px;">Es un <b>pago adicional</b> de esta solicitud (la venta se cubrió en varios pagos).</div>`:'';
+    const notaBanco=x.tipo==='varios'&&!solBancoNorm(x.banco)?'<div style="font-size:11px;color:#B45309;margin-top:3px;">No se pudo desempatar porque esta solicitud no trae banco. Si el vendedor captura el banco (o sube el comprobante), el sistema elige solo.</div>':'';
     return `<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;">
-      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><div style="font-size:12px;font-weight:700;color:var(--navy);">${solEsc(x.r.cliente_nombre)} · ${fmt(x.r.pago_monto)} · ${solFecha(x.r.pago_fecha)}${x.r.pago_hora?' '+solEsc(x.r.pago_hora):''}</div><span style="font-size:11px;font-weight:700;color:${c};">${l}</span></div>
-      <div style="font-size:11px;color:var(--text3);">${solEsc(x.r.vendedor_nombre)} · ${solEsc(x.r.cotizacion_sae)}</div>
-      ${botones}${nota}${notaBanco}</div>`;}).join(''):'<div style="font-size:12px;color:var(--text3);">No hay solicitudes con pago por validar.</div>';
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><div style="font-size:12px;font-weight:700;color:var(--navy);">${solEsc(x.r.cliente_nombre)} · ${fmt(x.monto)}${x.fecha?' · '+solFecha(x.fecha):''}${x.hora?' '+solEsc(x.hora):''}${x.extra?' <span style="color:#7C3AED;">· pago adicional</span>':''}${x.sinComp?' <span style="color:#B45309;">· sin comprobante</span>':''}</div><span style="font-size:11px;font-weight:700;color:${c};">${l}</span></div>
+      <div style="font-size:11px;color:var(--text3);">${solEsc(x.r.vendedor_nombre)} · ${solEsc(x.r.cotizacion_sae)}${x.r.factura_folio?' · factura '+solEsc((x.r.factura_serie||'')+x.r.factura_folio):''}</div>
+      ${botones}${nota}${notaSin}${notaExtra}${notaBanco}</div>`;}).join(''):'<div style="font-size:12px;color:var(--text3);">No hay solicitudes con pago por validar.</div>';
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:4px;">📷 Casado con la captura del banco</div>
     <div style="font-size:11px;color:var(--text3);margin-bottom:12px;">${_solMovs.length} movimientos leídos de la imagen. Revisa que la lectura sea correcta; nada se valida hasta que confirmes.</div>
     <details style="margin-bottom:12px;"><summary style="cursor:pointer;font-size:12px;color:var(--teal);font-weight:600;">Ver movimientos leídos</summary><div style="font-size:11px;margin-top:6px;">${(()=>{const cons=solConsumidos();return _solMovs.map(m=>cons.has(m)?`<div style="color:var(--text3);">✅ <s>${movTxt(m)}</s> · ya validado con ${solEsc(cons.get(m).cliente_nombre||'otra solicitud')}</div>`:`<div>${movTxt(m)}</div>`).join('')||'Ninguno';})()}</div></details>
@@ -43732,6 +43862,26 @@ function solMostrarCasado(){
 async function solConfirmarCasado(i,j){
   const x=(window._solCasado||[])[i];if(!x) return;
   const m=x.cands[j];if(!m) return;
+  // Pago adicional (solicitud_pagos): se valida ese renglón, no la solicitud.
+  if(x.pagoId){
+    if(!confirm(`¿Validar el pago adicional de ${fmt(x.monto)} de ${x.r.cliente_nombre} con este movimiento?\n\n${solFecha(m.fecha)} · ${fmt(m.monto)} · ${m.descripcion||''}`)) return;
+    const {error}=await sb.from('solicitud_pagos').update({validado:true,validado_por:userProfile?.nombre||'Dirección',validado_at:new Date().toISOString(),movimiento:JSON.stringify(m),banco:x.banco||m.banco_origen||null}).eq('id',x.pagoId);
+    if(error) return alert('No se pudo validar: '+error.message);
+    const lista=(window._solPagosExtra||{})[x.r.id]||[];
+    const pp=lista.find(z=>z.id===x.pagoId); if(pp){pp.validado=true;pp.validado_por=userProfile?.nombre||'Dirección';pp.movimiento=JSON.stringify(m);}
+    uiToast('✓ Pago adicional validado',true);
+    solMostrarCasadoTrasValidar();
+    return;
+  }
+  // Solicitud sin comprobante del vendedor: el movimiento del banco se asienta
+  // como el pago antes de validar (si no, la solicitud quedaría sin monto ni fecha).
+  if(x.sinComp){
+    if(!confirm(`Esta solicitud no trae comprobante del vendedor.\n\n¿Dar por pagada ${solEsc(x.r.cliente_nombre)} por ${fmt(x.monto)} con este movimiento?\n\n${solFecha(m.fecha)} · ${fmt(m.monto)} · ${m.descripcion||''}`)) return;
+    const upd={pago_monto:m.monto,pago_fecha:m.fecha||todayLocal(),pago_hora:m.hora||null,pago_banco:x.r.pago_banco||m.banco_origen||null};
+    const {error}=await sb.from('solicitudes_factura').update(upd).eq('id',x.r.id);
+    if(error) return alert('No se pudo guardar el pago: '+error.message);
+    Object.assign(x.r,upd);
+  }
   await solValidarPago(x.r.id,m,`Casado con captura del banco: ${m.descripcion||''}`.trim(),true);
 }
 // ── Cheques: 24 horas de espera y segunda validación (Jp, 2026-11-19) ──────
