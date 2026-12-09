@@ -199,16 +199,41 @@ export default async function handler(req, res) {
         // da acceso de más): se avisa para alta manual.
         const base = { name: nombre || email, login: email, email, partner_id: pid, password: pass };
         const ctx = { context: { no_reset_password: true, tracking_disable: true, mail_create_nosubscribe: true } };
-        const intentos = portalGid
-          ? [{ ...base, group_ids: [[6, 0, [portalGid]]] }, { ...base, groups_id: [[6, 0, [portalGid]]] }]
-          : [base];
-        let nid = null, errCreate = null;
+        // Jp, 2026-12-09 (JOSE ANTONIO SANCHEZ ORTIZ): el mensaje que salía
+        // —"campo de grupos no aceptado: Invalid field 'groups_id'"— era el error
+        // del SEGUNDO intento, no la causa. Se probaba group_ids y luego groups_id
+        // a ciegas y solo se reportaba el último, así que el error real del primer
+        // intento se perdía. Ahora se le pregunta a Odoo qué campo existe
+        // (fields_get) en vez de adivinar, y si aun así falla se devuelven TODOS
+        // los errores para saber qué pasó de verdad.
+        let campoGrupos = null;
+        try {
+          const fg = await call('res.users', 'fields_get', [['group_ids', 'groups_id'], ['type']]);
+          campoGrupos = (fg && fg.group_ids) ? 'group_ids' : ((fg && fg.groups_id) ? 'groups_id' : null);
+        } catch (e) {}
+
+        // Sin grupo de portal no se crea nada: un usuario sin grupo queda INTERNO,
+        // que cobra licencia y da acceso de más.
+        if (!portalGid || !campoGrupos) {
+          return res.status(200).json({ ok: false, error: 'No pude preparar el usuario de portal en Odoo'
+            + (!portalGid ? ': no encontré el grupo de portal (base.group_portal)' : ': no encontré el campo de grupos en res.users (ni group_ids ni groups_id)')
+            + '. Hay que crearle el usuario de portal a mano en Odoo.' });
+        }
+
+        const intentos = [
+          { ...base, [campoGrupos]: [[6, 0, [portalGid]]] },
+          { ...base, [campoGrupos === 'group_ids' ? 'groups_id' : 'group_ids']: [[6, 0, [portalGid]]] },
+        ];
+        let nid = null; const errores = [];
         for (const v of intentos) {
           try { nid = await call('res.users', 'create', [v], ctx); break; }
-          catch (e) { errCreate = e; }
+          catch (e) { errores.push(String((e && e.message) || e).replace(/\s+/g, ' ').slice(0, 220)); }
         }
         if (!nid) {
-          return res.status(200).json({ ok: false, error: 'No se pudo crear el usuario de portal en Odoo (campo de grupos no aceptado: ' + ((errCreate && (errCreate.message || errCreate)) || '') + '). Créalo a mano en Odoo o avísame.' });
+          const yaExiste = errores.some((x) => /login|already exists|duplicat|unique/i.test(x));
+          return res.status(200).json({ ok: false, error: 'No se pudo crear el usuario de portal en Odoo.'
+            + (yaExiste ? ' Parece que YA existe un usuario con ese correo en Odoo (quizá ligado a otro contacto): búscalo en Odoo → Ajustes → Usuarios y ligalo a este contacto.' : '')
+            + ' Detalle: ' + errores.join(' | ') });
         }
         usr = { id: nid };
       } else {
