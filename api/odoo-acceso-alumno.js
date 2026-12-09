@@ -289,7 +289,7 @@ export default async function handler(req, res) {
         if (!nid) {
           const yaExiste = errores.some((x) => /login|already exists|duplicat|unique|ya existe|registrada/i.test(x));
           return res.status(200).json({ ok: false, error: 'No se pudo crear el usuario de portal en Odoo.'
-            + (yaExiste ? ' Odoo dice que YA existe una cuenta con ese correo, pero no la encuentro para reutilizarla: lo más probable es que esté en otra compañía de Odoo o con el login escrito distinto. Búscala en Odoo → Ajustes → Usuarios (quitando el filtro de compañía y mostrando archivados) y lígala a este contacto.' : '')
+            + (yaExiste ? ' Odoo dice que YA existe una cuenta con ese correo, pero no la encuentro para reutilizarla: lo más probable es que esté en otra compañía de Odoo o con el login escrito distinto. Búscala en Odoo → Ajustes → Usuarios QUITANDO el filtro "Usuarios internos" que viene puesto (los alumnos son usuarios de PORTAL y por eso no salen en esa lista), mostrando también los archivados y sin filtro de compañía.' : '')
             + ' Detalle: ' + errores.join(' | ') });
         }
         usr = { id: nid };
