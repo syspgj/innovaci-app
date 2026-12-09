@@ -202,6 +202,24 @@ export default async function handler(req, res) {
       return null;
     }
     let usr = await buscarUsuario();
+
+    // Jp, 2026-12-09: modo diagnóstico. Odoo responde "ya existe una cuenta con
+    // este correo" pero la búsqueda no la encuentra, así que hay que ver con qué
+    // se está topando en vez de seguir adivinando. No cambia NADA en Odoo.
+    if (body.diagnostico === true || body.diagnostico === 'true') {
+      const out = { email, partner_usado: pid, grupo_portal: portalGid };
+      try { out.partners = await call('res.partner', 'search_read', [[['email', 'ilike', email]]], { fields: ['id', 'name', 'email', 'active', 'company_id', 'user_ids', 'type'], limit: 30, context: CTX_BUSCA }); }
+      catch (e) { out.partners_error = String((e && e.message) || e).slice(0, 200); }
+      try { out.usuarios_login = await call('res.users', 'search_read', [[['login', 'ilike', email]]], { fields: ['id', 'login', 'active', 'partner_id', 'company_id'], limit: 30, context: CTX_BUSCA }); }
+      catch (e) { out.usuarios_login_error = String((e && e.message) || e).slice(0, 200); }
+      try {
+        const ids = (out.partners || []).map((x) => x.id);
+        out.usuarios_por_partner = ids.length ? await call('res.users', 'search_read', [[['partner_id', 'in', ids]]], { fields: ['id', 'login', 'active', 'partner_id', 'company_id'], limit: 30, context: CTX_BUSCA }) : [];
+      } catch (e) { out.usuarios_por_partner_error = String((e && e.message) || e).slice(0, 200); }
+      try { out.campos_grupos = Object.keys(await call('res.users', 'fields_get', [['group_ids', 'groups_id'], ['type']]) || {}); } catch (e) {}
+      try { out.companias = await call('res.company', 'search_read', [[]], { fields: ['id', 'name'], limit: 10 }); } catch (e) {}
+      return res.status(200).json({ ok: true, diagnostico: out, usuario_encontrado: usr || null });
+    }
     const yaTeniaUsuario = !!usr;
     const yaSeConecto = !!(usr && usr.login_date);
     const forzar = body.forzar === true || body.forzar === 'true';
