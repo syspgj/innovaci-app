@@ -154,10 +154,10 @@ export default async function handler(req, res) {
         // está inscribiendo y el silencio sería engañoso.
         const detalle = detalleError(j, r.status);
         if (BOT && CHAT) {
-          await telegram(BOT, CHAT, `🔴 <b>Alta en Nodo detenida</b>\n`
+          await telegram(BOT, CHAT, `🔴 <b>Alta en Odoo detenida</b>\n`
             + `El proceso automático no pudo correr: ${esc(detalle)}\n`
             + `Destino: ${esc(baseUrl())}\n`
-            + `Mientras tanto nadie se está inscribiendo en Nodo solo.\n\n`
+            + `Mientras tanto nadie se está inscribiendo en Odoo solo.\n\n`
             + `Pásenle este mensaje a Dirección.`).catch(() => {});
         }
         return res.status(200).json({ ok: false, error: detalle, destino: baseUrl() });
@@ -230,7 +230,7 @@ export default async function handler(req, res) {
 
     let aviso = null;
     if (atoradas.length) {
-      aviso = `🎓 <b>Altas en Nodo pendientes (${atoradas.length})</b>\n`
+      aviso = `🎓 <b>Altas en Odoo pendientes (${atoradas.length})</b>\n`
         + atoradas.slice(0, 12).map(linea).join('\n')
         + (atoradas.length > 12 ? `\n   …y ${atoradas.length - 12} más` : '')
         + `\n\nEstos alumnos NO pueden entrar a su curso aunque figuren inscritos en la app.`;
@@ -252,7 +252,7 @@ export default async function handler(req, res) {
       avisoSinCurso = `🔗 <b>Generaciones sin curso de Odoo ligado (${sinCursoLigado.length} alumnos)</b>\n`
         + [...new Set(sinCursoLigado.map((x) => x.generacion?.curso?.nombre || x.generacion?.clave || 'sin generación'))]
             .slice(0, 10).map((g) => `• ${esc(g)}`).join('\n')
-        + `\n\nMientras no se ligue la generación con su curso en Nodo, estos alumnos no se pueden inscribir solos.`;
+        + `\n\nMientras no se ligue la generación con su curso en Odoo, estos alumnos no se pueden inscribir solos.`;
       if (!dryRun && BOT && CHAT) await telegram(BOT, CHAT, avisoSinCurso);
     }
 
