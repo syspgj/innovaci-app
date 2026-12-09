@@ -24666,7 +24666,16 @@ async function renderProspectos(modo){
     _res.forEach(r=>{ if(r&&r.data&&r.data.length) llamadasProsExist=llamadasProsExist.concat(r.data); });
     llamadasProsExist.sort((a,b)=>(b.created_at||'').localeCompare(a.created_at||''));
   }
-  const contactadosIds=new Set((llamadasProsExist||[]).map(l=>l.prospecto_id));
+  // Jp, 2026-12-09: "necesito que empiece desde cero". El avance contaba TODAS
+  // las llamadas que esa persona le hubiera hecho al prospecto alguna vez, así
+  // que una campaña nueva nacía con 369 de 767 ya "contactados" y esa gente
+  // nunca se volvía a marcar — justo a quienes hay que ofrecerles lo nuevo.
+  // Ahora el avance es de ESTA campaña: solo cuentan las llamadas posteriores
+  // a su activación. El historial completo se sigue usando para el resultado de
+  // la última llamada y para el filtro de actividad.
+  const _desdeCamp=(modo==='campana'&&campanaActiva)?new Date(campanaActiva.activada_at||campanaActiva.updated_at||campanaActiva.created_at).getTime():0;
+  const llamadasCampana=_desdeCamp?(llamadasProsExist||[]).filter(l=>new Date(l.created_at).getTime()>=_desdeCamp):(llamadasProsExist||[]);
+  const contactadosIds=new Set(llamadasCampana.map(l=>l.prospecto_id));
   // Jp, 2026-10-16 (auditoría de cierre): resultado de la llamada más
   // reciente por prospecto, para mostrarlo en la tabla (filaProspecto).
   const resultadoProsMap={};
@@ -24691,7 +24700,7 @@ async function renderProspectos(modo){
   // cuenta lo hecho DESDE que se activó la campaña; si no hay nada, manda al
   // primero que falta por llamar, que es lo que de verdad sigue.
   let contProsId=null, contEtiqueta='último';
-  const desdeCamp=(modo==='campana'&&campanaActiva)?new Date(campanaActiva.updated_at||campanaActiva.created_at).getTime():0;
+  const desdeCamp=_desdeCamp;
   const _enCamp=l=>!desdeCamp||new Date(l.created_at).getTime()>=desdeCamp;
   // El marcador guardado trae 'ts' (milisegundos), no 'at': al leer 'at' siempre
   // salía undefined y se aceptaba el prospecto de la campaña anterior.
@@ -24707,7 +24716,7 @@ async function renderProspectos(modo){
   const totalPros=ps.length, contactadosPros=contactadosIds.size, pctPros=totalPros>0?Math.round(contactadosPros/totalPros*100):0;
   const restantesPros=totalPros-contactadosPros;
   const porDiaPros={};
-  (llamadasProsExist||[]).forEach(l=>{if(l.created_at){const d=l.created_at.slice(0,10);porDiaPros[d]=(porDiaPros[d]||0)+1;}});
+  llamadasCampana.forEach(l=>{if(l.created_at){const d=l.created_at.slice(0,10);porDiaPros[d]=(porDiaPros[d]||0)+1;}});
   const diasActivosPros=Object.keys(porDiaPros).length;
   const promDiaPros=diasActivosPros>0?contactadosPros/diasActivosPros:0;
   let proyHtmlPros='';
@@ -26912,7 +26921,13 @@ async function toggleCampanaActiva(id,activar){
     const {error:errOff}=await sb.from('campanas').update({activa:false}).neq('id',id);
     if(errOff){alert('Error al desactivar otras campañas: '+errOff.message);return;}
   }
-  const {error}=await sb.from('campanas').update({activa:activar,updated_at:new Date().toISOString()}).eq('id',id);
+  // Jp, 2026-12-09: cada campaña arranca su propio marcador. El avance NO se
+  // hereda de la anterior: aunque al prospecto ya se le haya llamado, lo que se
+  // le va a ofrecer es otra cosa y hay que volver a llamarle.
+  const _upd={activa:activar,updated_at:new Date().toISOString()};
+  if(activar) _upd.activada_at=new Date().toISOString();
+  let {error}=await sb.from('campanas').update(_upd).eq('id',id);
+  if(error&&/activada_at/.test(error.message||'')){ delete _upd.activada_at; ({error}=await sb.from('campanas').update(_upd).eq('id',id)); }
   if(error){alert('Error al cambiar el estado de la campaña: '+error.message);return;}
   // Si estamos dentro del detalle de esta campaña, refrescar ahí; si no, refrescar la lista
   if(document.getElementById('editCampNombre')) abrirCampana(id);
