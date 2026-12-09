@@ -170,13 +170,38 @@ export default async function handler(req, res) {
 
     // 3) Usuario de portal ligado a ese contacto (por login o por el partner).
     //    active_test:false para encontrarlo aunque esté archivado.
-    let usr = null;
-    try {
-      const usrs = await call('res.users', 'search_read',
-        [['|', ['login', '=ilike', email], ['partner_id', '=', pid]]],
-        { fields: ['id', 'login', 'active', 'login_date'], context: { active_test: false } });
-      usr = usrs && usrs.length ? usrs[0] : null;
-    } catch (e) {}
+    // Jp, 2026-12-09 (JOSE ANTONIO SANCHEZ ORTIZ): Odoo contestaba "ya existe una
+    // cuenta registrada con este correo" al crearlo, pero esta búsqueda no lo
+    // encontraba, así que la app intentaba crearlo una y otra vez. Pasa cuando el
+    // usuario está en otra compañía, cuando su login trae espacios o mayúsculas
+    // raras, o cuando cuelga de OTRO contacto con el mismo correo. Se busca por
+    // varias vías, siempre con active_test:false (para ver los archivados) y sin
+    // filtro de compañía.
+    const CTX_BUSCA = { active_test: false, allowed_company_ids: [] };
+    const CAMPOS_USR = ['id', 'login', 'active', 'login_date', 'partner_id'];
+    async function buscarUsuario() {
+      const intentos = [
+        ['|', ['login', '=ilike', email], ['partner_id', '=', pid]],
+        [['login', 'ilike', email]],                       // espacios o variantes
+      ];
+      for (const dom of intentos) {
+        try {
+          const r = await call('res.users', 'search_read', [dom], { fields: CAMPOS_USR, context: CTX_BUSCA });
+          if (r && r.length) return r[0];
+        } catch (e) {}
+      }
+      // Última vía: contactos con ese correo → su usuario.
+      try {
+        const ps = await call('res.partner', 'search_read', [[['email', 'ilike', email]]], { fields: ['id'], limit: 20, context: CTX_BUSCA });
+        const ids = (ps || []).map((x) => x.id);
+        if (ids.length) {
+          const r = await call('res.users', 'search_read', [[['partner_id', 'in', ids]]], { fields: CAMPOS_USR, context: CTX_BUSCA });
+          if (r && r.length) return r[0];
+        }
+      } catch (e) {}
+      return null;
+    }
+    let usr = await buscarUsuario();
     const yaTeniaUsuario = !!usr;
     const yaSeConecto = !!(usr && usr.login_date);
     const forzar = body.forzar === true || body.forzar === 'true';
@@ -230,9 +255,23 @@ export default async function handler(req, res) {
           catch (e) { errores.push(String((e && e.message) || e).replace(/\s+/g, ' ').slice(0, 220)); }
         }
         if (!nid) {
-          const yaExiste = errores.some((x) => /login|already exists|duplicat|unique/i.test(x));
+          // Odoo dice que ya existe: búscalo otra vez por todas las vías antes de
+          // rendirse. Si aparece, se le pone la contraseña en vez de crearlo.
+          const otra = await buscarUsuario();
+          if (otra) {
+            const w2 = { password: pass };
+            if (otra.active === false) w2.active = true;
+            try {
+              await call('res.users', 'write', [[otra.id], w2]);
+              usr = otra;
+              nid = otra.id;
+            } catch (e) { errores.push('al reusar el usuario existente: ' + String((e && e.message) || e).slice(0, 180)); }
+          }
+        }
+        if (!nid) {
+          const yaExiste = errores.some((x) => /login|already exists|duplicat|unique|ya existe|registrada/i.test(x));
           return res.status(200).json({ ok: false, error: 'No se pudo crear el usuario de portal en Odoo.'
-            + (yaExiste ? ' Parece que YA existe un usuario con ese correo en Odoo (quizá ligado a otro contacto): búscalo en Odoo → Ajustes → Usuarios y ligalo a este contacto.' : '')
+            + (yaExiste ? ' Odoo dice que YA existe una cuenta con ese correo, pero no la encuentro para reutilizarla: lo más probable es que esté en otra compañía de Odoo o con el login escrito distinto. Búscala en Odoo → Ajustes → Usuarios (quitando el filtro de compañía y mostrando archivados) y lígala a este contacto.' : '')
             + ' Detalle: ' + errores.join(' | ') });
         }
         usr = { id: nid };
