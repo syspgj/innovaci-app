@@ -11228,7 +11228,7 @@ function catProyPintar(actual){
   const val=(actual!==undefined?actual:(inp?inp.value:''))||'';
   prodFichaPintar(tipo,val,document.getElementById('opsFichaVenta'));
   const sc1=document.getElementById('pPartida1Precios');
-  if(sc1){ if(actual===''){ const m=sc1.querySelector('.ptMonto'); if(m) m.value=''; sc1.removeAttribute('data-listaguardada'); } pipePreciosPintar(sc1,actual===''); }
+  if(sc1){ if(actual===''){ const m=sc1.querySelector('.ptMonto'); if(m) m.value=''; const L=sc1.querySelector('.ptLista'); if(L) L.value=''; sc1.removeAttribute('data-listaguardada'); } pipePreciosPintar(sc1,actual===''); }
 }
 function catProyElegir(){
   const sel=document.getElementById('pProductoSel'), inp=document.getElementById('pProducto');
@@ -11238,7 +11238,7 @@ function catProyElegir(){
   const tipo=document.getElementById('pTipo')?.value;
   prodFichaPintar(tipo,inp.value,document.getElementById('opsFichaVenta'));
   const sc1=document.getElementById('pPartida1Precios');
-  if(sc1){ const m=sc1.querySelector('.ptMonto'); if(m) m.value=''; sc1.removeAttribute('data-listaguardada'); pipePreciosPintar(sc1,true); }
+  if(sc1){ const m=sc1.querySelector('.ptMonto'); if(m) m.value=''; const L=sc1.querySelector('.ptLista'); if(L) L.value=''; sc1.removeAttribute('data-listaguardada'); pipePreciosPintar(sc1,true); }
   else pipeRecalcTotal();
 }
 
@@ -11253,7 +11253,7 @@ function pipePreciosHtml(sub,listaGuardada,id){
   const st="padding:6px 9px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;width:100%;box-sizing:border-box;text-align:right;";
   const et="font-size:10px;color:var(--text3);font-weight:600;margin-bottom:2px;";
   return `<div ${id?`id="${id}" `:''}class="pPartidaPrecios" ${listaGuardada?`data-listaguardada="${listaGuardada}"`:''} style="display:grid;grid-template-columns:1.1fr 0.8fr 1.1fr;gap:7px;align-items:end;margin-top:6px;">
-    <div><div style="${et}">Precio de lista</div><div class="ptLista" style="padding:6px 9px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;background:#f5f6f7;color:var(--text2);text-align:right;">—</div></div>
+    <div><div style="${et}">Precio de lista</div><input class="ptLista" type="number" step="0.01" min="0" value="${listaGuardada||''}" placeholder="0.00" oninput="pipeListaCambio(this.closest('.pPartidaPrecios'))" style="${st}"></div>
     <div class="ptDescWrap"><div style="${et}">Descuento %</div><input class="ptDesc" type="number" step="0.1" min="0" max="100" placeholder="0" oninput="pipeSubDesdeDesc(this.closest('.pPartidaPrecios'))" style="${st}"></div>
     <div><div style="${et}">Subtotal (sin IVA)</div><input class="ptMonto" type="number" step="0.01" min="0" value="${sub||''}" placeholder="0.00" oninput="pipeSubCambio(this.closest('.pPartidaPrecios'))" style="${st}"></div>
     <div class="ptDescNota" style="grid-column:1/-1;font-size:10px;margin-top:-2px;"></div>
@@ -11267,13 +11267,31 @@ function pipeScopeProd(sc){
   if(row) return {tipo:row.querySelector('.ptTipo')?.value||'', nombre:(row.querySelector('.ptInp')?.value||'').trim()};
   return {tipo:document.getElementById('pTipo')?.value||'', nombre:(document.getElementById('pProducto')?.value||'').trim()};
 }
-function pipeListaDe(sc){
+function pipeListaCatalogo(sc){
   if(!sc) return null;
   const {tipo,nombre}=pipeScopeProd(sc);
   const l=catProyPrecio(tipo,nombre);
-  if(l!=null&&l>0) return l;
-  const g=parseFloat(sc.dataset.listaguardada); // precio de lista con el que se cerró en su momento
+  return (l!=null&&l>0)?l:null;
+}
+// Precio de lista vigente del bloque: el del catálogo, o el que se capturó a mano.
+function pipeListaDe(sc){
+  if(!sc) return null;
+  const v=parseFloat(sc.querySelector('.ptLista')?.value);
+  if(v>0) return v;
+  const g=parseFloat(sc.dataset.listaguardada);
   return (g>0)?g:null;
+}
+// Jp, 2026-12-09: "todas las partidas deben tener el campo de descuento, aunque
+// el producto no esté en el catálogo". Si el catálogo no trae precio, el vendedor
+// captura el de lista y el descuento se calcula igual.
+function pipeListaCambio(sc){
+  if(!sc) return;
+  const v=parseFloat(sc.querySelector('.ptLista')?.value);
+  sc.dataset.lista=(v>0)?v:'';
+  const elM=sc.querySelector('.ptMonto');
+  if(v>0&&elM&&!(parseFloat(elM.value)>0)) elM.value=v;
+  pipeDescDesdeSub(sc);
+  pipeRecalcTotal();
 }
 // Proporción IVA del producto (si el catálogo trae precio con IVA se respeta; si no, 16%).
 function pipeFactorIva(sc){
@@ -11284,25 +11302,27 @@ function pipeFactorIva(sc){
 }
 function pipePreciosPintar(sc,recalc){
   if(!sc) return;
-  const lista=pipeListaDe(sc);
-  const elL=sc.querySelector('.ptLista'), wD=sc.querySelector('.ptDescWrap'), elD=sc.querySelector('.ptDesc'), elM=sc.querySelector('.ptMonto');
+  const elL=sc.querySelector('.ptLista'), elM=sc.querySelector('.ptMonto');
   if(!elL||!elM) return;
-  sc.dataset.lista=(lista!=null?lista:'');
-  if(lista!=null){
-    elL.textContent=fmt(lista);
-    if(wD) wD.style.display='';
-    if(!(parseFloat(elM.value)>0)) elM.value=lista;
+  const cat=pipeListaCatalogo(sc);
+  if(cat!=null){
+    elL.value=cat; elL.readOnly=true; elL.style.background='#f5f6f7'; elL.style.color='var(--text2)';
+    elL.title='Precio de lista del catálogo';
   }else{
-    elL.textContent='sin precio en catálogo';
-    if(wD) wD.style.display='none';
-    if(elD) elD.value='';
+    elL.readOnly=false; elL.style.background='#fff'; elL.style.color='var(--text)';
+    elL.title='Este producto no tiene precio en el catálogo: captúralo si quieres registrar el descuento';
+    if(!(parseFloat(elL.value)>0)){ const g=parseFloat(sc.dataset.listaguardada); if(g>0) elL.value=g; }
   }
+  const lista=(parseFloat(elL.value)>0)?parseFloat(elL.value):null;
+  sc.dataset.lista=(lista!=null?lista:'');
+  if(lista!=null&&!(parseFloat(elM.value)>0)) elM.value=lista;
   pipeDescDesdeSub(sc);
   if(recalc) pipeRecalcTotal();
 }
 function pipeDescNota(sc,d,lista,sub){
   const n=sc.querySelector('.ptDescNota'); if(!n) return;
-  if(lista==null||!(sub>0)){ n.innerHTML=''; return; }
+  if(lista==null){ n.innerHTML=sub>0?'<span style="color:var(--text3);">Captura el precio de lista si quieres registrar el descuento aplicado.</span>':''; return; }
+  if(!(sub>0)){ n.innerHTML=''; return; }
   if(d>0.05) n.innerHTML=`<span style="color:#B45309;">Descuento de <b>${fmt(lista-sub)}</b> sobre el precio de lista.</span>`;
   else if(d<-0.05) n.innerHTML=`<span style="color:#1D5FA8;"><b>${fmt(sub-lista)}</b> por arriba del precio de lista.</span>`;
   else n.innerHTML=`<span style="color:#1E8449;">Precio de lista, sin descuento.</span>`;
@@ -11373,7 +11393,7 @@ function pipePartidaElegir(row){
   // Jp, 2026-12-09: al cambiar el producto se trae su precio de lista y el
   // subtotal arranca en lista (descuento 0); el vendedor baja el precio desde ahi.
   const sc=row.querySelector('.pPartidaPrecios');
-  if(sc){ const m=sc.querySelector('.ptMonto'); if(m) m.value=''; sc.removeAttribute('data-listaguardada'); pipePreciosPintar(sc,true); }
+  if(sc){ const m=sc.querySelector('.ptMonto'); if(m) m.value=''; const L=sc.querySelector('.ptLista'); if(L) L.value=''; sc.removeAttribute('data-listaguardada'); pipePreciosPintar(sc,true); }
   else pipeRecalcTotal();
 }
 async function pipeAgregarPartida(pt){
@@ -41967,6 +41987,7 @@ async function solCargarListaVendedor(){
   const {data,error}=resSol;
   if(error){cont.innerHTML=`<div style="color:#c0392b;font-size:12px;">${solEsc(error.message)}</div>`;return;}
   _solRows=data||[];
+  await solPagosExtraCargar(_solRows.map(r=>r.id));
   window._solCloudPend=cloud;
   await timCargarDeSolicitudes(_solRows.filter(r=>r.timbres_estado==='asignados').map(r=>r.id));
   await licCargarDeSolicitudes(_solRows.filter(r=>['asignadas','pendiente'].includes(r.licencia_estado)).map(r=>r.id));
@@ -42225,9 +42246,10 @@ function solTarjeta(r,modo){
   const faltaComprobante=esVend&&r.estado==='facturada'&&!r.pago_validado;
   const btn=(txt,fn,color)=>`<button onclick="${fn}" style="background:${color||'#fff'};color:${color?'#fff':'var(--text2)'};border:1px solid ${color||'var(--border)'};border-radius:6px;padding:5px 11px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">${txt}</button>`;
   const fact=r.factura_folio?`<div style="font-size:12px;margin-top:6px;">🧾 Factura <b>${solEsc((r.factura_serie||'')+(r.factura_folio||''))}</b>${r.facturada_at?` · ${solFecha(r.facturada_at)}`:''}${r.facturada_por?` · ${solEsc(r.facturada_por)}`:''}</div>`:'';
-  const pago=r.tipo==='con_pago'
+  const _varios=solPagosDe(r).length>1;
+  const pago=_varios?solPagosDesgloseHtml(r):(r.tipo==='con_pago'
     ?`<div style="font-size:12px;color:var(--text2);">💵 Pago: ${fmt(r.pago_monto)} · ${solFecha(r.pago_fecha)}${r.pago_hora?' '+solEsc(r.pago_hora):''}${r.pago_banco?' · 🏦 '+solEsc(r.pago_banco):''}${r.pago_validado?` · ✅ validado${r.pago_validado_por?' por '+solEsc(r.pago_validado_por):''}`:''}</div>`
-    :`<div style="font-size:12px;color:var(--text2);">⏳ Liberar pago · pagará ${solFecha(r.fecha_pago_esperada)}${r.pago_monto?` · comprobante: ${fmt(r.pago_monto)} ${solFecha(r.pago_fecha)}`:''}${r.pago_validado?' · ✅ pago validado':''}</div>`;
+    :`<div style="font-size:12px;color:var(--text2);">⏳ Liberar pago · pagará ${solFecha(r.fecha_pago_esperada)}${r.pago_monto?` · comprobante: ${fmt(r.pago_monto)} ${solFecha(r.pago_fecha)}`:''}${r.pago_validado?' · ✅ pago validado':''}</div>`);
   const avisoCheque=solChequeAvisoHtml(r);
   const faltaCrm=(r.estado==='facturada'||r.estado==='cerrada')&&!r.comentario_crm_hecho;
   const cancel=r.estado==='cancelada'; // Jp, 2026-11-10: las canceladas quedan inhabilitadas (solo lectura)
@@ -42253,7 +42275,7 @@ function solTarjeta(r,modo){
     ${faltaCrm&&esVend?`<div style="font-size:11px;color:#B45309;margin-top:4px;">⚠️ Falta tu comentario en el CRM. <label style="cursor:pointer;"><input type="checkbox" onchange="solMarcarCrm('${r.id}',this.checked)"> Ya lo dejé</label></div>`:''}
     ${faltaCrm&&!esVend?`<div style="font-size:11px;color:#B45309;margin-top:4px;">⚠️ El vendedor aún no marca su comentario en el CRM.</div>`:''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
-      ${r.comprobante_path?btn('📎 Comprobante',`solVerArchivo('${solEsc(r.comprobante_path)}')`):''}
+      ${solCompBotones(r,btn)}
       ${r.cotizacion_pdf_path?btn('📄 Cotización',`solVerArchivo('${solEsc(r.cotizacion_pdf_path)}')`):''}
       ${!cancel&&r.cotizacion_sae?btn('📋 Copiar cotización',`solCopiarCotiz('${r.id}')`):''}
       ${cancel?'<span style="font-size:11px;color:var(--text3);font-weight:600;align-self:center;">🚫 Solicitud cancelada — sin acciones</span>':''}
@@ -42363,11 +42385,56 @@ async function solAutorizarPedido(id){
 }
 // Pagos múltiples: el pago principal vive en la solicitud; los adicionales en
 // solicitud_pagos. Facturación valida que la SUMA de los validados cubra el total.
+// Jp, 2026-12-09: "la solicitud debieron de haber sido todos pagos, todos
+// comprobantes, pero en Dirección solamente me aparece uno". Los pagos
+// adicionales viven en solicitud_pagos (cada uno con su comprobante); se traen
+// junto con la lista para que la tarjeta los muestre todos, no solo el primero.
+async function solPagosExtraCargar(ids){
+  window._solPagosExtra={};
+  const lista=[...new Set((ids||[]).filter(Boolean))];
+  if(!lista.length) return;
+  try{
+    for(let i=0;i<lista.length;i+=200){
+      const {data}=await sb.from('solicitud_pagos').select('*').in('solicitud_id',lista.slice(i,i+200)).order('created_at');
+      (data||[]).forEach(p=>{(window._solPagosExtra[p.solicitud_id]=window._solPagosExtra[p.solicitud_id]||[]).push(p);});
+    }
+  }catch(e){console.error('pagos extra',e);}
+}
+// Todos los pagos de una solicitud en un solo arreglo: el principal (que vive en
+// la propia solicitud) y los adicionales.
+function solPagosDe(r){
+  const ex=(window._solPagosExtra||{})[r.id]||[];
+  const todos=[];
+  if(r.pago_monto||r.comprobante_path||r.pago_fecha) todos.push({monto:Number(r.pago_monto||0),fecha:r.pago_fecha,hora:r.pago_hora,banco:r.pago_banco,comp:r.comprobante_path,val:!!r.pago_validado,por:r.pago_validado_por,principal:true});
+  ex.forEach(p=>todos.push({monto:Number(p.monto||0),fecha:p.fecha_pago,hora:p.hora_pago,banco:p.banco,comp:p.comprobante_path,val:!!p.validado,por:p.validado_por,nota:p.nota}));
+  return todos;
+}
+// Un boton por comprobante, numerados, para poder revisarlos todos.
+function solCompBotones(r,btn){
+  const todos=solPagosDe(r).filter(p=>p.comp);
+  if(!todos.length) return '';
+  if(todos.length===1) return btn('📎 Comprobante',`solVerArchivo('${solEsc(todos[0].comp)}')`);
+  return todos.map((p,i)=>btn(`📎 Comprobante ${i+1} · ${fmt(p.monto)}`,`solVerArchivo('${solEsc(p.comp)}')`)).join('');
+}
+// Desglose de pagos en la tarjeta cuando hay mas de uno.
+function solPagosDesgloseHtml(r){
+  const todos=solPagosDe(r);
+  const sum=todos.reduce((a,p)=>a+(p.monto||0),0);
+  const sumV=todos.filter(p=>p.val).reduce((a,p)=>a+(p.monto||0),0);
+  const falta=Math.round((Number(r.monto_total||0)-sumV)*100)/100;
+  const fila=(p,i)=>`<div style="padding:1px 0;">${i+1}. <b>${fmt(p.monto)}</b> · ${p.fecha?solFecha(p.fecha):'sin fecha'}${p.hora?' '+solEsc(p.hora):''}${p.banco?' · 🏦 '+solEsc(p.banco):''}${p.val?` · <span style="color:#1e8449;font-weight:600;">✅ validado${p.por?' por '+solEsc(p.por):''}</span>`:' · <span style="color:#b45309;">por validar</span>'}${p.comp?` · <a href="#" onclick="solVerArchivo('${solEsc(p.comp)}');return false;" style="color:#0f8b8d;font-weight:600;">📎 comprobante</a>`:' · <span style="color:#c0392b;">sin comprobante</span>'}${p.nota?`<br><span style="font-size:10.5px;color:var(--text3);margin-left:12px;">${solEsc(p.nota)}</span>`:''}</div>`;
+  return `<div style="font-size:12px;color:var(--text2);margin-top:5px;border:1px solid #cfe8e7;border-radius:8px;padding:7px 11px;background:#f7fbfb;">
+    <div style="font-weight:700;color:#0f8b8d;margin-bottom:3px;">💵 ${todos.length} pagos · suman ${fmt(sum)} de ${fmt(r.monto_total)}</div>
+    ${todos.map(fila).join('')}
+    ${falta>0.5?`<div style="color:#b45309;margin-top:4px;font-weight:600;">Falta validar ${fmt(falta)} para poder facturar.</div>`:`<div style="color:#1e8449;margin-top:4px;font-weight:600;">✅ Los pagos validados cubren el total.</div>`}
+  </div>`;
+}
 async function solPagosModal(id){
   let r=(_solRows||[]).find(z=>z.id===id);
   if(!r){ const {data}=await sb.from('solicitudes_factura').select('*').eq('id',id).single(); r=data; }
   if(!r) return alert('No se encontró la solicitud.');
   const {data:extra}=await sb.from('solicitud_pagos').select('*').eq('solicitud_id',id).order('created_at');
+  window._solPagosExtra=window._solPagosExtra||{}; window._solPagosExtra[id]=extra||[];
   const primario={monto:Number(r.pago_monto||0),fecha:r.pago_fecha,hora:r.pago_hora,comprobante:r.comprobante_path,validado:!!r.pago_validado,por:r.pago_validado_por,principal:true};
   const todos=[primario,...((extra||[]).map(p=>({id:p.id,monto:Number(p.monto||0),fecha:p.fecha_pago,hora:p.hora_pago,comprobante:p.comprobante_path,validado:!!p.validado,por:p.validado_por,nota:p.nota})))];
   const totalPagado=todos.reduce((a,p)=>a+(p.monto||0),0);
@@ -43323,6 +43390,7 @@ async function renderSolFacturaGestion(el,skipLoad){
     const {data,error}=await sb.from('solicitudes_factura').select('*').order('created_at',{ascending:false}).limit(250);
     if(error){cont.innerHTML=`<div style="color:#c0392b;font-size:12px;">${solEsc(error.message)}</div>`;return;}
     _solRows=data||[];
+    await solPagosExtraCargar(_solRows.map(r=>r.id));
     await timCargarDeSolicitudes(_solRows.filter(r=>r.timbres_estado==='asignados').map(r=>r.id));
     await licCargarDeSolicitudes(_solRows.filter(r=>['asignadas','pendiente'].includes(r.licencia_estado)).map(r=>r.id));
     window._solCloudPendCache=await solCloudPendientesCargar();
