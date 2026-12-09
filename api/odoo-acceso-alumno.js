@@ -154,6 +154,17 @@ export default async function handler(req, res) {
     const call = (model, m, a, kw) => rpc(URL_, 'object', 'execute_kw', [DB, uid, KEY, model, m, a, kw || {}]);
 
     // 1) Contacto (partner): usa el guardado, o busca por correo, o lo crea.
+    // Jp, 2026-12-09 (JOSE ANTONIO SANCHEZ ORTIZ): Odoo rechaza crear el usuario
+    // con "ya existe una cuenta registrada con este correo" cuando hay MÁS DE UN
+    // contacto con ese correo, aunque ninguno tenga usuario. Pasó porque el alta
+    // en Odoo y el envío de accesos corrieron casi al mismo tiempo y cada uno
+    // creó su contacto. Aquí se detectan para poder decirlo (y limpiarlos a
+    // petición, quitándoles el correo al duplicado: no se borra ni se archiva nada).
+    let duplicados = [];
+    try {
+      const todos = await call('res.partner', 'search_read', [[['email', '=ilike', email]]], { fields: ['id', 'name'], limit: 20, context: { active_test: false } });
+      if (todos && todos.length > 1) duplicados = todos.map((x) => x.id);
+    } catch (e) {}
     let pid = insc.odoo_partner_id ? Number(insc.odoo_partner_id) : null;
     if (!pid) {
       const found = await call('res.partner', 'search_read', [[['email', '=ilike', email]]], { fields: ['id'], limit: 1 });
@@ -201,13 +212,25 @@ export default async function handler(req, res) {
       } catch (e) {}
       return null;
     }
+    // Limpieza del duplicado, solo si se pide explícitamente desde la app.
+    let limpiados = [];
+    if ((body.limpiar_duplicados === true || body.limpiar_duplicados === 'true') && duplicados.length > 1) {
+      const conservar = pid || Math.min(...duplicados);
+      const quitar = duplicados.filter((x) => x !== conservar);
+      for (const q of quitar) {
+        try { await call('res.partner', 'write', [[q], { email: false }]); limpiados.push(q); }
+        catch (e) {}
+      }
+      if (!pid) pid = conservar;
+    }
+
     let usr = await buscarUsuario();
 
     // Jp, 2026-12-09: modo diagnóstico. Odoo responde "ya existe una cuenta con
     // este correo" pero la búsqueda no la encuentra, así que hay que ver con qué
     // se está topando en vez de seguir adivinando. No cambia NADA en Odoo.
     if (body.diagnostico === true || body.diagnostico === 'true') {
-      const out = { email, partner_usado: pid, grupo_portal: portalGid };
+      const out = { email, partner_usado: pid, grupo_portal: portalGid, duplicados };
       try { out.partners = await call('res.partner', 'search_read', [[['email', 'ilike', email]]], { fields: ['id', 'name', 'email', 'active', 'company_id', 'user_ids', 'type'], limit: 30, context: CTX_BUSCA }); }
       catch (e) { out.partners_error = String((e && e.message) || e).slice(0, 200); }
       try { out.usuarios_login = await call('res.users', 'search_read', [[['login', 'ilike', email]]], { fields: ['id', 'login', 'active', 'partner_id', 'company_id'], limit: 30, context: CTX_BUSCA }); }
@@ -288,6 +311,10 @@ export default async function handler(req, res) {
         }
         if (!nid) {
           const yaExiste = errores.some((x) => /login|already exists|duplicat|unique|ya existe|registrada/i.test(x));
+          if (yaExiste && duplicados.length > 1) {
+            return res.status(200).json({ ok: false, duplicados, partner_usado: pid,
+              error: `En Odoo hay ${duplicados.length} contactos con el correo ${email} (ids ${duplicados.join(', ')}) y eso es lo que impide crear su acceso, aunque ninguno tenga usuario todavía. Puedo dejar el correo solo en el contacto bueno (id ${pid}) y quitárselo a los demás —no se borra ni se archiva nada— y con eso se destraba.` });
+          }
           return res.status(200).json({ ok: false, error: 'No se pudo crear el usuario de portal en Odoo.'
             + (yaExiste ? ' Odoo dice que YA existe una cuenta con ese correo, pero no la encuentro para reutilizarla: lo más probable es que esté en otra compañía de Odoo o con el login escrito distinto. Búscala en Odoo → Ajustes → Usuarios QUITANDO el filtro "Usuarios internos" que viene puesto (los alumnos son usuarios de PORTAL y por eso no salen en esa lista), mostrando también los archivados y sin filtro de compañía.' : '')
             + ' Detalle: ' + errores.join(' | ') });
