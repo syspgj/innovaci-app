@@ -11034,7 +11034,7 @@ async function catProyCargar(){
         // Agrupa por nombre (el catálogo repite nombres): un nombre es vigente si CUALQUIERA de sus filas tiene generación vigente
         const porNombre={};
         ci.forEach(x=>{const k=x.nombre.trim().toLowerCase();(porNombre[k]=porNombre[k]||{x,ids:new Set()}).ids.add(x.id);});
-        const nuevos=[];
+        const nuevos=[]; const descartados=[];
         Object.values(porNombre).forEach(({x,ids})=>{
           // Jp, 2026-11-17: 24/7 también si el producto de la tienda ligado dice 24/7 o TODAS sus generaciones son 24/7
           // (ej. "Curso NOI desde cero" no lleva 24/7 en el nombre del catálogo pero se vende solo 24/7).
@@ -11050,14 +11050,20 @@ async function catProyCargar(){
           if(!es247&&vigIds&&mapaGens){
             const ligadas=new Set();ids.forEach(i=>(mapaGens[i]||new Set()).forEach(g=>ligadas.add(g)));
             const vig=[...ligadas].filter(g=>vigIds.has(g));
-            if(!vig.length) return; // sin generación vigente: no se ofrece
-            if(typeof solEsCombo==='function'&&solEsCombo(x.nombre)&&hoyMX()>COMBO_NOI_FIN) return; // se vende todo el día de COMBO_NOI_FIN; cierra al día siguiente
+            if(!vig.length){ descartados.push({nombre:x.nombre,motivo:ligadas.size?'sus generaciones ya terminaron o están archivadas':'no tiene producto de la tienda ligado'}); return; } // sin generación vigente: no se ofrece
+            if(typeof solEsCombo==='function'&&solEsCombo(x.nombre)&&hoyMX()>COMBO_NOI_FIN){ descartados.push({nombre:x.nombre,motivo:'combo fuera de fecha de venta'}); return; } // se vende todo el día de COMBO_NOI_FIN; cierra al día siguiente
             const fechas=vig.map(g=>gensInfo[g]?.fecha_inicio).filter(Boolean).sort();
             if(fechas.length) etiqueta=' — '+fechas.map(fechaCorta).join(' + ');
           }
           nuevos.push({tipo_servicio:es247?'24/7':'Curso o Diplomado en Vivo',nombre:x.nombre,orden:0,solo_para:null,grupo:x.familia,etiqueta});
         });
         CAT_PROY=CAT_PROY.filter(c=>c.tipo_servicio!=='24/7'&&c.tipo_servicio!=='Curso o Diplomado en Vivo').concat(nuevos);
+        window._catProyDiag=Object.assign(window._catProyDiag||{},{
+          items_catalogo:ci.length, nombres:Object.keys(porNombre).length,
+          ofrecidos_247:nuevos.filter(n=>n.tipo_servicio==='24/7').length,
+          ofrecidos_vivo:nuevos.filter(n=>n.tipo_servicio!=='24/7').length,
+          descartados,
+        });
       }
     }catch(e){console.error('catProy catálogo único',e);}
   }catch(e){CAT_PROY=[];}
@@ -11123,8 +11129,16 @@ async function catProyRecargar(){
   catProyPintar(document.getElementById('pProducto')?.value||'');
   if(typeof pipeRepintarPartidas==='function') pipeRepintarPartidas();
   const d=window._catProyDiag||{};
-  if(msg) msg.textContent=d.error?('No se pudo leer Academia: '+d.error)
-    :`Catálogo actualizado · ${(CAT_PROY||[]).length} servicios · ${d.gens||0} generaciones (${d.vigentes==null?'sin filtro':d.vigentes+' vigentes'}) · ${d.maps||0} productos de la tienda.`;
+  // Jp, 2026-12-10: cuando un taller "no aparece", hay que poder ver POR QUÉ sin
+  // adivinar. Se dice cuántos quedaron ofrecidos de cada tipo y qué se descartó.
+  if(msg){
+    if(d.error) msg.textContent='No se pudo leer Academia: '+d.error;
+    else{
+      const des=(d.descartados||[]);
+      msg.innerHTML=`Catálogo actualizado · <b>${d.ofrecidos_247||0}</b> de 24/7 y <b>${d.ofrecidos_vivo||0}</b> en vivo, de ${d.items_catalogo||0} productos · ${d.gens||0} generaciones (${d.vigentes==null?'sin filtro':d.vigentes+' vigentes'}) · ${d.maps||0} ligas con la tienda.`
+        +(des.length?`<br><span style="color:#B45309;">Quedaron fuera ${des.length}: ${des.slice(0,8).map(z=>solEsc(z.nombre)+' ('+z.motivo+')').join(' · ')}${des.length>8?' …':''}</span>`:'');
+    }
+  }
 }
 function catProyItems(tipo){
   const me=((typeof userProfile!=='undefined'&&userProfile&&userProfile.nombre)||'').toLowerCase();
