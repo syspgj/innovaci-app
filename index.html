@@ -44218,7 +44218,22 @@ function solParseXML(txt){
   const q=n=>d.getElementsByTagName(n)[0];
   const c=q('cfdi:Comprobante')||d.documentElement;
   const rc=q('cfdi:Receptor');
-  return {serie:c.getAttribute('Serie')||'',folio:c.getAttribute('Folio')||'',total:parseFloat(c.getAttribute('Total')),fecha:c.getAttribute('Fecha')||'',rfcReceptor:rc?.getAttribute('Rfc')||'',nombreReceptor:rc?.getAttribute('Nombre')||'',regimenReceptor:rc?.getAttribute('RegimenFiscalReceptor')||'',usoReceptor:rc?.getAttribute('UsoCFDI')||'',cpReceptor:rc?.getAttribute('DomicilioFiscalReceptor')||'',uuid:q('tfd:TimbreFiscalDigital')?.getAttribute('UUID')||''};
+  // Jp, 2026-12-11: las descripciones de los conceptos se leen para poder
+  // comparar lo que dice el CFDI contra lo que dice la solicitud. El caso que
+  // lo pidió: ARQUIDIOCESIS DE TOLUCA — la cotización y el CFDI decían NOI,
+  // pero en la solicitud se había seleccionado el taller de COI, y nadie lo
+  // vio hasta que el alumno ya estaba inscrito en el curso equivocado.
+  const conceptos=Array.from(d.getElementsByTagName('cfdi:Concepto')).map(z=>z.getAttribute('Descripcion')||'').filter(Boolean);
+  return {serie:c.getAttribute('Serie')||'',folio:c.getAttribute('Folio')||'',total:parseFloat(c.getAttribute('Total')),fecha:c.getAttribute('Fecha')||'',rfcReceptor:rc?.getAttribute('Rfc')||'',nombreReceptor:rc?.getAttribute('Nombre')||'',regimenReceptor:rc?.getAttribute('RegimenFiscalReceptor')||'',usoReceptor:rc?.getAttribute('UsoCFDI')||'',cpReceptor:rc?.getAttribute('DomicilioFiscalReceptor')||'',uuid:q('tfd:TimbreFiscalDigital')?.getAttribute('UUID')||'',conceptos};
+}
+// Qué sistema (Aspel/Siigo) nombra un texto. Es el discriminador confiable
+// entre un concepto y otro: los nombres de curso cambian de redacción, pero
+// el sistema no. Se compara por palabra completa para que "ADM" no salga
+// dentro de otra palabra.
+const SOL_SISTEMAS=['SAE','COI','NOI','BANCO','CAJA','PROD','ADM','FACTURE','VIATICOS','NOM'];
+function solSistemasEnTexto(txt){
+  const t=' '+String(txt||'').toUpperCase().replace(/[^A-Z0-9]+/g,' ')+' ';
+  return SOL_SISTEMAS.filter(k=>t.includes(' '+k+' '));
 }
 // Jp, 2026-11-09: si el RFC del XML no es el de la solicitud (cliente con varias razones sociales), Administración puede
 // tomar el RFC del XML, registrarlo como razón social de la cuenta y corregir la solicitud, sin salir de esta ventana.
@@ -44282,8 +44297,12 @@ async function solFacturarLeerXml(id,input){
   const av2=[];
   if(!isFinite(x.total)||Math.round(x.total*100)!==Math.round(Number(r.monto_total)*100)) av2.push(`⚠️ El total del XML (${fmt(x.total)}) no coincide con la solicitud (${fmt(r.monto_total)}).`);
   if(x.rfcReceptor&&r.rfc&&x.rfcReceptor.toUpperCase()!==r.rfc.toUpperCase()) av2.push(`⚠️ El RFC del XML (${solEsc(x.rfcReceptor)}) no coincide con el de la solicitud (${solEsc(r.rfc)}).`);
+  if(Array.isArray(x.conceptos)&&x.conceptos.length){
+    const sx=solSistemasEnTexto(x.conceptos.join(' | ')),ss=solSistemasEnTexto(r.concepto);
+    if(sx.length&&ss.length&&!ss.some(k=>sx.includes(k))) av2.push(`⚠️ El concepto no coincide: la solicitud dice <b>${solEsc(ss.join('/'))}</b> y el XML dice <b>${solEsc(sx.join('/'))}</b>. XML: "${solEsc(x.conceptos[0].slice(0,100))}".`);
+  }
   const rfcDistinto=!!(x.rfcReceptor&&r.rfc&&x.rfcReceptor.toUpperCase()!==r.rfc.toUpperCase());
-  av.innerHTML=av2.length?`<span style="color:#B45309;">${av2.join('<br>')}</span>`+(rfcDistinto?`<div style="margin-top:6px;font-size:11px;color:var(--text2);">Si el cliente tiene varias razones sociales y la factura sí debía ir a <b>${solEsc(x.nombreReceptor||x.rfcReceptor)}</b>, puedes usar el RFC del XML:</div><button id="sfxBtnRazon" onclick="solRegistrarRazonDelXml('${id}')" style="margin-top:4px;background:#fff;color:#1B4D6E;border:1px solid #1B4D6E;border-radius:7px;padding:6px 12px;font-size:11px;font-weight:700;cursor:pointer;">➕ Usar el RFC del XML y registrarlo como razón social de la cuenta</button>`:''):'<span style="color:#2E7D32;">✅ XML leído: total y RFC coinciden.</span>';
+  av.innerHTML=av2.length?`<span style="color:#B45309;">${av2.join('<br>')}</span>`+(rfcDistinto?`<div style="margin-top:6px;font-size:11px;color:var(--text2);">Si el cliente tiene varias razones sociales y la factura sí debía ir a <b>${solEsc(x.nombreReceptor||x.rfcReceptor)}</b>, puedes usar el RFC del XML:</div><button id="sfxBtnRazon" onclick="solRegistrarRazonDelXml('${id}')" style="margin-top:4px;background:#fff;color:#1B4D6E;border:1px solid #1B4D6E;border-radius:7px;padding:6px 12px;font-size:11px;font-weight:700;cursor:pointer;">➕ Usar el RFC del XML y registrarlo como razón social de la cuenta</button>`:''):'<span style="color:#2E7D32;">✅ XML leído: total, RFC y concepto coinciden.</span>';
   solFactValidar(id);
 }
 // Jp 2026-11-17: la factura debe coincidir EXACTO con la solicitud (total al centavo y RFC), no repetirse (UUID / serie-folio)
@@ -44295,6 +44314,18 @@ async function solFactValidar(id){
   if(x){
     if(!isFinite(x.total)||Math.round(x.total*100)!==Math.round(Number(r.monto_total)*100)) bl.push(`El total del XML (${fmt(x.total)}) no es exactamente el de la solicitud (${fmt(r.monto_total)}).`);
     if(x.rfcReceptor&&r.rfc&&x.rfcReceptor.toUpperCase()!==String(r.rfc).toUpperCase()) bl.push(`El RFC del XML (${x.rfcReceptor}) no es el de la solicitud (${r.rfc}).`);
+    // Jp, 2026-12-11: el concepto de la solicitud contra el del CFDI. No se
+    // comparan los textos completos —la redacción cambia— sino el SISTEMA que
+    // nombra cada uno. Si la solicitud dice un sistema y la factura dice otro,
+    // uno de los dos está mal y hay que verlo ANTES de cerrar: de ahí sale la
+    // generación en la que se inscribe al alumno.
+    if(Array.isArray(x.conceptos)&&x.conceptos.length){
+      const sisXml=solSistemasEnTexto(x.conceptos.join(' | '));
+      const sisSol=solSistemasEnTexto(r.concepto);
+      if(sisXml.length&&sisSol.length&&!sisSol.some(k=>sisXml.includes(k))){
+        bl.push(`El concepto de la solicitud habla de ${sisSol.join('/')} y el del XML habla de ${sisXml.join('/')}. Solicitud: "${String(r.concepto||'').slice(0,90)}". XML: "${x.conceptos[0].slice(0,90)}". Si la factura es la correcta, corrige la solicitud antes de cerrarla — de ahí sale el curso al que se inscribe al alumno.`);
+      }
+    }
     try{
       if(x.uuid){
         const {data:u}=await sb.from('solicitudes_factura').select('cliente_nombre,factura_serie,factura_folio').eq('factura_uuid',x.uuid).neq('id',id).neq('estado','cancelada').limit(1);
@@ -44324,7 +44355,7 @@ async function solFactValidar(id){
     }catch(e){console.warn('pdf',e);bl.push('No pude leer el PDF para compararlo con el XML.');}
   }
   window._solBloq=bl;
-  if(box) box.innerHTML=bl.length?`<div style="background:#fdecea;border:1px solid #e6a4a0;border-radius:8px;padding:8px 11px;color:#a8281e;"><b>⛔ No se puede guardar así:</b><br>${bl.map(z=>'• '+solEsc(z)).join('<br>')}${shpEsDir()?'<div style="margin-top:4px;color:var(--text3);">Como Director puedes forzarlo al guardar.</div>':''}</div>`:((x||pf)?'<div style="color:#2E7D32;">✅ Total y RFC exactos, sin duplicados'+(pf&&x?', y el PDF corresponde al XML':'')+'.</div>':'');
+  if(box) box.innerHTML=bl.length?`<div style="background:#fdecea;border:1px solid #e6a4a0;border-radius:8px;padding:8px 11px;color:#a8281e;"><b>⛔ No se puede guardar así:</b><br>${bl.map(z=>'• '+solEsc(z)).join('<br>')}${shpEsDir()?'<div style="margin-top:4px;color:var(--text3);">Como Director puedes forzarlo al guardar.</div>':''}</div>`:((x||pf)?'<div style="color:#2E7D32;">✅ Total y RFC exactos, sin duplicados'+(x&&Array.isArray(x.conceptos)&&x.conceptos.length?', el concepto coincide':'')+(pf&&x?', y el PDF corresponde al XML':'')+'.</div>':'');
   return bl;
 }
 async function solFacturarGuardar(id){
