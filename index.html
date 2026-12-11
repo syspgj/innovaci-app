@@ -5150,7 +5150,7 @@ async function academiaVerFicha(inscripcionId){
   <div class="card" style="padding:20px;margin-top:12px;">
     <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;">
       <div>
-        <div style="font-size:18px;font-weight:600;color:var(--navy);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${insc.participante?.nombre}${circuloChip(insc.participante)}<button class="cartera-subtab" style="font-size:11px;font-weight:600;padding:2px 8px;" onclick="academiaAbrirEditarParticipante('${insc.participante?.id}','${inscripcionId}')">✎ Editar</button><button class="cartera-subtab" style="font-size:11px;font-weight:600;padding:2px 8px;" title="Es OTRA persona la que va a tomar el curso. No renombra a nadie: repunta la inscripción al asistente correcto, con autorización de Dirección." onclick="academiaAbrirCambiarAsistente('${inscripcionId}')">🔁 Cambiar asistente</button></div>
+        <div style="font-size:18px;font-weight:600;color:var(--navy);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${insc.participante?.nombre}${circuloChip(insc.participante)}<button class="cartera-subtab" style="font-size:11px;font-weight:600;padding:2px 8px;" onclick="academiaAbrirEditarParticipante('${insc.participante?.id}','${inscripcionId}')">✎ Editar</button><button class="cartera-subtab" style="font-size:11px;font-weight:600;padding:2px 8px;" title="Es OTRA persona la que va a tomar el curso. No renombra a nadie: repunta la inscripción al asistente correcto, con autorización de Dirección." onclick="academiaAbrirCambiarAsistente('${inscripcionId}')">🔁 Cambiar asistente</button><button class="cartera-subtab" style="font-size:11px;font-weight:600;padding:2px 8px;" title="Es la MISMA persona pero el curso es el equivocado (se capturó mal en la solicitud de factura). Lo repunta a la generación correcta, lo mueve en Odoo y le reenvía la bienvenida." onclick="academiaAbrirCambiarCurso('${inscripcionId}')">🔁 Cambiar de curso</button></div>
         <div id="cambioAsistBanner"></div>
         <div style="font-size:12px;color:var(--text3);display:flex;align-items:center;gap:8px;">
           <span>${insc.participante?.mail||'—'} · ${telLimpio||'—'}</span>
@@ -5663,6 +5663,103 @@ async function academiaResolverCambioAsistente(cambioId,inscripcionId,autorizar,
     }
     academiaVerFicha(inscripcionId);
   }catch(e){ alert('Error: '+(e?.message||e)); if(btn){btn.disabled=false;btn.textContent=t;} }
+}
+
+// ---------------------------------------------------------------------------
+// Cambiar de CURSO (la generación), no de persona. Jp, 2026-12-11.
+//
+// El caso: ARQUIDIOCESIS DE TOLUCA. Carolina cotizó y facturó el Taller de
+// Cierre de Año con NOI —el CFDI lo dice— pero al mandar la solicitud a
+// factura en el OS seleccionó el de COI, y el alumno quedó inscrito en el
+// curso equivocado, en el canal equivocado de Odoo, y con una bienvenida que
+// decía COI. Antes esto sólo se arreglaba con SQL a mano.
+//
+// Ojo con la diferencia: "🔁 Cambiar asistente" es cuando es OTRA PERSONA la
+// que va a tomar el curso. Esto es cuando la persona es la correcta y el
+// curso es el equivocado.
+//
+// El endpoint hace todo en orden (baja en Odoo del canal viejo, folio nuevo,
+// repunte, corrección de la solicitud, reinscripción y reenvío de la
+// bienvenida). Aquí sólo se arma la pantalla, que muestra a propósito lo que
+// dice el CFDI para que quien lo haga vea si la factura ya decía el curso
+// correcto o si también salió mal.
+async function academiaAbrirCambiarCurso(inscripcionId){
+  const {data:insc,error}=await sb.from('academia_inscripciones')
+    .select('id,folio,nivel_acceso,origen_solicitud_id,odoo_inscrito_at,participante:participante_id(nombre,mail),generacion:generacion_id(id,clave,curso:curso_id(nombre,sistema:sistema_id(clave)))')
+    .eq('id',inscripcionId).single();
+  if(error||!insc){alert('No se pudo cargar la inscripción: '+(error?.message||''));return;}
+  const {data:cons}=await sb.from('academia_constancias').select('folio').eq('inscripcion_id',inscripcionId);
+  if(cons&&cons.length){
+    alert(`No se puede cambiar el curso: ya se emitió constancia (${cons.map(c=>c.folio).join(', ')}) y ese documento dice el nombre del curso actual.\n\nTendría que cancelarse y reemitirse, con Dirección de por medio.`);
+    return;
+  }
+  // Lo que dice la factura. Es el dato que decide si esto es sólo un error de
+  // captura (CFDI correcto) o si además hay que refacturar.
+  let sol=null, ing=null;
+  if(insc.origen_solicitud_id){
+    const {data:s}=await sb.from('solicitudes_factura').select('id,concepto,factura_folio,cliente_nombre').eq('id',insc.origen_solicitud_id).maybeSingle();
+    sol=s||null;
+    if(sol?.factura_folio){
+      const {data:fi}=await sb.from('fact_ingresos').select('folio,concepto,total').ilike('folio','%'+String(sol.factura_folio).replace(/^INN/i,'')).limit(3);
+      ing=(fi||[]).find(x=>String(x.folio||'').replace(/\D/g,'')===String(sol.factura_folio).replace(/\D/g,''))||null;
+    }
+  }
+  const {data:gens}=await sb.from('academia_generaciones')
+    .select('id,clave,archivado_manual,fecha_inicio,curso:curso_id(nombre,sistema:sistema_id(clave))')
+    .order('clave',{ascending:false}).limit(400);
+  const opts=(gens||[]).filter(g=>g.id!==insc.generacion?.id&&!g.archivado_manual)
+    .map(g=>`<option value="${g.id}">${solEsc(g.clave)} — ${solEsc(g.curso?.nombre||'')}</option>`).join('');
+  if(!opts){alert('No hay otras generaciones activas a las que moverlo.');return;}
+  const html=`
+    <div style="background:#eef4ff;border:1px solid #c7d7f5;border-radius:8px;padding:9px 11px;font-size:11px;color:#2c4a7c;line-height:1.55;margin-bottom:12px;">
+      Alumno: <b>${solEsc(insc.participante?.nombre||'—')}</b> (${solEsc(insc.participante?.mail||'—')}). <b>No cambia la persona</b>, sólo el curso.<br>
+      Hoy está en: <b>${solEsc(insc.generacion?.curso?.nombre||'—')}</b> · ${solEsc(insc.generacion?.clave||'')} · folio ${solEsc(insc.folio||'—')}
+    </div>
+    ${ing?`<div style="background:#fff8e6;border:1px solid #f0d99b;border-radius:8px;padding:9px 11px;font-size:11px;color:#7a5c12;line-height:1.55;margin-bottom:12px;">
+      <b>Lo que dice la factura ${solEsc(ing.folio)}:</b><br>${solEsc(ing.concepto||'—')}<br>
+      <span style="color:#8a6d1f;">Compara ese texto con el curso que vas a elegir. Si el CFDI ya dice el curso correcto, esto es sólo un error de captura y aquí se arregla. Si el CFDI también salió mal, hay que cancelar y refacturar — eso no se resuelve con este botón.</span>
+    </div>`:(sol?`<div style="font-size:11px;color:var(--text3);margin-bottom:12px;">Solicitud de origen: ${solEsc(sol.concepto||'—')}${sol.factura_folio?' · factura '+solEsc(sol.factura_folio):' · sin factura registrada'}</div>`:'')}
+    <div style="margin-bottom:10px;">${fld('Curso / generación correcta',`<select id="ccGen" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;font-family:'Inter',sans-serif;">${opts}</select>`)}</div>
+    <div style="margin-bottom:10px;">${fld('Motivo del cambio',`<textarea id="ccMotivo" rows="2" placeholder="Ej. Se capturó COI por error en la solicitud de factura; la cotización y el CFDI dicen NOI." style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;font-family:'Inter',sans-serif;resize:vertical;"></textarea>`)}</div>
+    ${sol?`<label style="display:flex;align-items:flex-start;gap:7px;font-size:11px;color:var(--text2);line-height:1.5;cursor:pointer;">
+      <input type="checkbox" id="ccConcepto" checked style="margin-top:2px;">
+      <span>Corregir también el <b>concepto de la solicitud</b> en el OS, para que el expediente y los reportes dejen de decir el curso equivocado. <b>La factura y el ingreso no se tocan.</b></span>
+    </label>`:''}
+    <div style="font-size:10px;color:var(--text3);margin-top:10px;line-height:1.55;">
+      Al aplicar: se le quita el curso anterior en Odoo (pierde el avance de ése, que no era el suyo), se le genera folio nuevo de la generación correcta, se le inscribe en el curso nuevo y <b>se le reenvía la bienvenida</b> con el nombre correcto. Los accesos no se reenvían: usuario y contraseña son los mismos. Queda bitácora y aviso a Capacitación y al vendedor.
+    </div>`;
+  window._ccSol=sol;
+  mkModal('modalCambiarCurso','🔁 Cambiar de curso',html,`academiaGuardarCambioCurso('${inscripcionId}')`,'Aplicar el cambio',true);
+}
+
+async function academiaGuardarCambioCurso(inscripcionId){
+  const genId=document.getElementById('ccGen')?.value||'';
+  const motivo=document.getElementById('ccMotivo')?.value?.trim()||'';
+  const corregir=!!document.getElementById('ccConcepto')?.checked;
+  if(!genId){alert('Elige el curso correcto.');return;}
+  if(motivo.length<5){alert('Escribe el motivo: queda en el expediente del alumno y en el aviso a Capacitación.');return;}
+  const sel=document.getElementById('ccGen')?.selectedOptions?.[0]?.textContent||'';
+  if(!confirm(`Mover la inscripción a:\n${sel}\n\nSe le quita el curso anterior en Odoo, se le inscribe en el nuevo y se le reenvía la bienvenida.\n\n¿Aplicar?`)) return;
+  // El concepto nuevo se arma del concepto viejo sólo cuando se puede hacer de
+  // forma predecible (mismo formato "<curso> — Acceso <nivel>"); si no, se
+  // deja el curso nuevo tal cual y el nivel que ya traía.
+  let conceptoNuevo='';
+  if(corregir&&window._ccSol?.concepto){
+    const nivelTxt=(window._ccSol.concepto.match(/—\s*(Acceso\s+\w+)\s*$/i)||[])[1]||'';
+    const cursoTxt=sel.split('—').slice(1).join('—').trim()||sel;
+    conceptoNuevo=nivelTxt?`${cursoTxt} — ${nivelTxt}`:cursoTxt;
+  }
+  try{
+    const sess=await sb.auth.getSession();
+    const r=await fetch('/api/academia-cambiar-curso',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},
+      body:JSON.stringify({inscripcion_id:inscripcionId,generacion_id_nueva:genId,motivo,corregir_concepto:corregir,concepto_nuevo:conceptoNuevo})});
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok){alert(j.error||'No se pudo aplicar el cambio.');return;}
+    const fallas=(j.pasos||[]).filter(p=>p.error||p.ok===false).map(p=>`• ${p.paso}: ${p.error||'no se completó'}`).join('\n');
+    document.getElementById('modalCambiarCurso')?.remove();
+    alert(`Listo. Ahora está en ${j.generacion?.clave||''} con folio ${j.folio||''}.`+(fallas?`\n\nQuedó pendiente por revisar:\n${fallas}`:'\n\nYa se le reenvió la bienvenida con el curso correcto.'));
+    academiaVerFicha(inscripcionId);
+  }catch(e){ alert('Error: '+(e?.message||e)); }
 }
 
 // Navega a la pestaña Accesos y abre el historial de la empresa vinculada
