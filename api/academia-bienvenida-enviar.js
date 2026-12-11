@@ -219,6 +219,20 @@ export default async function handler(req, res) {
       }
     } catch (e) { acceso = { ok: false, error: String((e && e.message) || e) }; }
 
+    // Jp, 2026-12-10 (RAUL MARTINEZ VALLEJO): la bienvenida salió y el correo de
+    // accesos no, pero el fallo se perdía en el aire — solo viajaba en la
+    // respuesta y nadie lo miraba. Ahora se GUARDA en la inscripción, así que la
+    // ficha puede enseñarlo y se puede consultar después qué pasó.
+    try {
+      const marca = (acceso && acceso.ok)
+        ? { acceso_cadena_at: ahora, acceso_cadena_error: null }
+        : { acceso_cadena_at: ahora, acceso_cadena_error: String((acceso && (acceso.error || (acceso.ya_activo ? 'El alumno ya tenía cuenta activa; no se le cambió la contraseña.' : ''))) || 'sin respuesta').slice(0, 400) };
+      await fetch(`${SURL}/rest/v1/academia_inscripciones?id=eq.${id}`, {
+        method: 'PATCH', headers: { ...H(), Prefer: 'return=minimal' },
+        body: JSON.stringify({ atencion: { ...(insc.atencion || {}), bienvenida_at: ahora, bienvenida_por: quien, ...marca } }),
+      });
+    } catch (e) {}
+
     return res.status(200).json({ ok: true, enviado_a: mail, bienvenida_at: ahora, acceso });
   } catch (e) {
     return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
