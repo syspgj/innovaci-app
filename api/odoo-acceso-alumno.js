@@ -127,7 +127,12 @@ export default async function handler(req, res) {
   try {
     if (!SKEY) return res.status(200).json({ ok: false, error: 'Falta SUPABASE_SERVICE_ROLE_KEY' });
     if (!RESEND) return res.status(200).json({ ok: false, error: 'Falta RESEND_API_KEY' });
-    const u = esLlamadaInterna(req) ? { email: 'automatico@innovaci', id: null } : await usuarioDeSesion(req);
+    // Jp, 2026-12-11 (MIGUEL ANGEL MORA CASTILLO): aquí estaba el fallo del correo
+    // de accesos automático. Para las llamadas internas se inventó el remitente
+    // 'automatico@innovaci' — que NO es un correo válido (le falta el dominio). Ese
+    // valor se iba a la copia (cc) y Resend rechazaba el envío entero:
+    // "Invalid `cc` field". Por eso la bienvenida salía y los accesos no, siempre.
+    const u = esLlamadaInterna(req) ? { email: null, id: null, interno: true } : await usuarioDeSesion(req);
     if (!u) return res.status(401).json({ ok: false, error: 'Sesión no válida' });
 
     const URL_ = String(process.env.ODOO_URL || '').trim().replace(/\/+$/, '');
@@ -334,7 +339,10 @@ export default async function handler(req, res) {
     // lo envía (sin duplicar al alumno), para que quede constancia del acceso.
     const loginUrl = `${ACADEMIA_URL}/web/login`;
     const lower = (s) => String(s || '').trim().toLowerCase();
-    const cc = [...new Set([CAPA, u.email].map(lower).filter((x) => x && x !== lower(email)))];
+    // Cualquier valor que no sea un correo de verdad se descarta en vez de tumbar
+    // el envío: la copia es un extra, nunca motivo para no mandarle sus accesos.
+    const esMail = (x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(x || ''));
+    const cc = [...new Set([CAPA, u.email].map(lower).filter((x) => x && esMail(x) && x !== lower(email)))];
     const html = armarAccesoHtml({ nombre, curso, email, pass, loginUrl });
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -348,7 +356,7 @@ export default async function handler(req, res) {
     const ahora = new Date().toISOString();
     await sbPatch(`academia_inscripciones?id=eq.${id}`, {
       odoo_partner_id: pid,
-      atencion: { ...(insc.atencion || {}), acceso_enviado_at: ahora, acceso_enviado_por: String(u.email || '') },
+      atencion: { ...(insc.atencion || {}), acceso_enviado_at: ahora, acceso_enviado_por: (u.interno ? 'Automático (tras la bienvenida)' : String(u.email || '')), acceso_cadena_error: null },
     });
 
     return res.status(200).json({ ok: true, enviado_a: email, copia_a: cc, ya_tenia_usuario: yaTeniaUsuario, regenerada: yaSeConecto, partner_id: pid, user_id: usr.id });
