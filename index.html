@@ -1754,7 +1754,7 @@ async function academiaNuevosAsistentesHtml(){
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
       <div style="font-size:14px;font-weight:700;color:var(--navy);">🆕 Nuevos asistentes desde facturación <span style="font-weight:500;color:var(--text3);font-size:12px;">(${totalSinFiltro})</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <button onclick="academiaInscribirOdoo(this)" style="background:#5b3fa0;color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">🎓 Inscribir pendientes en Odoo</button>
+        <button onclick="academiaInscribirOdoo(this)" style="background:#5b3fa0;color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">🎓 Inscribir pendientes en Odoo</button><button onclick="academiaCatalogoOdoo(this,false)" title="Deja listo el catálogo público: publica los contenidos que estén sin publicar, abre la ficha de los cursos que se venden y les pone etiqueta de sistema y temporada. Primero enseña qué haría, sin tocar nada." style="background:#fff;color:#5b3fa0;border:1px solid #5b3fa0;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;margin-left:6px;">🏷️ Catálogo del sitio</button>
         ${userProfile?.rol==='director'?`<button onclick="academiaProbarOdoo(this)" style="background:none;border:1px dashed var(--border);border-radius:6px;padding:3px 9px;font-size:10px;color:var(--text3);cursor:pointer;">🔌 Probar conexión Odoo</button>`:''}
       </div>
     </div>
@@ -1957,6 +1957,58 @@ function academiaOdooBadge(r){
   if(r.odoo_inscrito_at) return `<span title="Inscrito en Odoo el ${new Date(r.odoo_inscrito_at).toLocaleString('es-MX')}" style="display:inline-block;background:#e6f6ee;color:#1e8449;border-radius:10px;padding:2px 9px;font-size:10px;font-weight:700;">✅ En Odoo</span>`;
   if(r.odoo_error) return `<span title="${String(r.odoo_error).replace(/"/g,'&quot;')}" style="display:inline-block;background:#fde8e6;color:#c0392b;border-radius:10px;padding:2px 9px;font-size:10px;font-weight:700;">⚠ Odoo</span>`;
   return `<span style="display:inline-block;background:#eef1f4;color:#8ba0b8;border-radius:10px;padding:2px 9px;font-size:10px;font-weight:700;">⏳ pend. Odoo</span>`;
+}
+// Deja listo el catálogo público del sitio de Academia (Jp, 2026-12-11).
+//
+// Por qué existe: el sitio tenía 62 cursos y la vitrina vacía. No faltaba
+// publicarlos — faltaba que fueran VISIBLES, que en Odoo es otra cosa. Y en
+// los cursos nuevos el contenido se carga sin publicar: el diplomado de COI
+// tenía 18 h 50 min de material y cero lecciones a la vista.
+//
+// A mano son más de 150 clics y un contenido que se pase es un alumno que
+// pagó y le falta una sesión. Por eso se hace de un jalón, y siempre
+// enseñando primero qué va a tocar.
+async function academiaCatalogoOdoo(btn,aplicar){
+  if(aplicar&&!confirm('Se va a aplicar el catálogo en Odoo:\n\n• Publicar los contenidos que estén sin publicar\n• Abrir la ficha de los cursos que se venden (el contenido sigue bajo llave y nadie se auto-inscribe)\n• Ponerles etiqueta de sistema y temporada\n\nNo toca los empresariales, ni los grupos con fecha, ni las masterclass.\n\n¿Aplicar?')) return;
+  const t=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent=aplicar?'Aplicando…':'Revisando…';}
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const r=await fetch('/api/odoo-academia-catalogo',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({accion:aplicar?'aplicar':'plan'})});
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok&&!j.resumen) throw new Error(j.error||('Error '+r.status));
+    academiaCatalogoModal(j,!!aplicar);
+  }catch(e){ alert('No se pudo: '+(e.message||e)); }
+  finally{ if(btn){btn.disabled=false;btn.textContent=t;} }
+}
+function academiaCatalogoModal(j,aplicado){
+  const R=j.resumen||{};
+  const filas=(j.plan||j.hecho||[]).map(p=>`<tr>
+      <td style="padding:5px 8px;border-bottom:1px solid var(--border);font-size:11px;">${solEsc(p.nombre||'')}</td>
+      <td style="padding:5px 8px;border-bottom:1px solid var(--border);font-size:11px;text-align:center;font-weight:700;color:${(p.publicar_contenidos||p.contenidos_publicados)?'var(--teal)':'var(--text3)'};">${p.publicar_contenidos??p.contenidos_publicados??0}</td>
+      <td style="padding:5px 8px;border-bottom:1px solid var(--border);font-size:10.5px;color:var(--text2);">${solEsc(p.etiqueta_sistema||'—')}${p.etiqueta_temporada?' · '+solEsc(p.etiqueta_temporada):''}</td>
+    </tr>`).join('');
+  const fuera=(j.fuera||[]).map(f=>`<div style="font-size:10.5px;color:var(--text3);padding:2px 0;">• ${solEsc(f.nombre||'')} <span style="color:#b9770e;">(${solEsc(f.motivo||'')})</span></div>`).join('');
+  const fallas=(j.fallas||[]).map(f=>`<div style="font-size:11px;color:#c0392b;padding:2px 0;">• ${solEsc(f.nombre||('canal '+f.canal))}: ${solEsc(f.error||'')}</div>`).join('');
+  const html=`
+    <div style="background:${aplicado?'#eafaf1':'#eef4ff'};border:1px solid ${aplicado?'#a9dfbf':'#c7d7f5'};border-radius:8px;padding:10px 12px;font-size:12px;color:${aplicado?'#1e7a46':'#2c4a7c'};line-height:1.6;margin-bottom:12px;">
+      ${aplicado?'<b>Aplicado.</b>':'<b>Esto es lo que haría.</b> Todavía no se ha tocado nada.'}<br>
+      Cursos en el escaparate: <b>${R.cursos_que_entran||0}</b> · Contenidos ${aplicado?'publicados':'por publicar'}: <b>${aplicado?(j.contenidos_publicados||0):(R.contenidos_a_publicar||0)}</b><br>
+      Etiquetas de sistema: ${solEsc((R.etiquetas_sistema||[]).join(', ')||'—')}${(R.etiquetas_temporada||[]).length?'<br>Etiquetas de temporada: '+solEsc(R.etiquetas_temporada.join(', ')):''}
+    </div>
+    <table style="width:100%;border-collapse:collapse;">
+      <tr><th style="text-align:left;padding:5px 8px;font-size:10px;color:var(--text3);border-bottom:1px solid var(--border);">Curso</th>
+          <th style="padding:5px 8px;font-size:10px;color:var(--text3);border-bottom:1px solid var(--border);">Contenidos</th>
+          <th style="text-align:left;padding:5px 8px;font-size:10px;color:var(--text3);border-bottom:1px solid var(--border);">Etiquetas</th></tr>
+      ${filas}
+    </table>
+    ${fallas?`<div style="margin-top:12px;"><b style="font-size:11px;color:#c0392b;">Quedó por revisar</b>${fallas}</div>`:''}
+    ${fuera?`<details style="margin-top:12px;"><summary style="font-size:11px;color:var(--text2);cursor:pointer;">Qué se queda fuera (${(j.fuera||[]).length})</summary><div style="margin-top:6px;">${fuera}</div></details>`:''}`;
+  if(aplicado) mkModal('modalCatalogoOdoo','🏷️ Catálogo del sitio',html,null,'Cerrar',true);
+  else mkModal('modalCatalogoOdoo','🏷️ Catálogo del sitio — vista previa',html,`academiaCatalogoAplicar()`,'Aplicar en Odoo',true);
+}
+function academiaCatalogoAplicar(){
+  document.getElementById('modalCatalogoOdoo')?.remove();
+  return academiaCatalogoOdoo(null,true);
 }
 // Revisa e inscribe en Odoo a los nuevos asistentes que aún no estén inscritos en
 // su curso. Idempotente (no duplica a quien ya está). Manual por ahora; después
