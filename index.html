@@ -29489,6 +29489,71 @@ function opsHorasAMinutosTexto(h){
   return `${hh}h ${String(mm).padStart(2,'0')}min`;
 }
 
+// ── Auditoría de tiempo de pólizas (Jp, 2026-12-15) ─────────────────────────
+// Soporte maneja DOS tiempos por ticket: el de conexión (hora_fin - hora_inicio)
+// y el que se cobra al banco de horas (minutos_remoto, redondeado a bloques de
+// 15). Regla de Jp: por cada 60 minutos de conexión se puede considerar como
+// máximo 15 minutos de tiempo muerto — o sea, lo cobrado nunca debería bajar
+// del 75% de lo conectado. Esto sirve para validar que Mesa de Control y
+// soporte estén llevando bien el desglose, no para recalcular el cobro.
+const OPS_TOLERANCIA_HORAS=0.5;   // 30 min de diferencia permitida contra el CRM
+const OPS_FACTOR_MUERTO=0.75;     // 45 de cada 60 minutos conectados, mínimo
+
+// "01:45 PM" → minutos desde medianoche. Devuelve null si no se puede leer.
+function opsHoraAMin(txt){
+  const m=String(txt||'').trim().match(/^(\d{1,2}):(\d{2})\s*([AaPp])\.?[Mm]\.?$/);
+  if(!m) return null;
+  let h=parseInt(m[1],10)%12;
+  if(m[3].toLowerCase()==='p') h+=12;
+  return h*60+parseInt(m[2],10);
+}
+// "02:30" (saldo HH:MM del formulario) → minutos. null si viene la plantilla sin llenar.
+function opsSaldoAMin(txt){
+  const m=String(txt||'').trim().match(/^(\d{1,3}):(\d{2})$/);
+  return m?parseInt(m[1],10)*60+parseInt(m[2],10):null;
+}
+// Minutos de conexión de un ticket. null si la hora quedó mal capturada
+// (AM/PM invertido, que da duración negativa) o si falta alguna.
+function opsMinConexion(t){
+  const a=opsHoraAMin(t.hora_inicio), b=opsHoraAMin(t.hora_fin);
+  if(a==null||b==null) return null;
+  const d=b-a;
+  return d>0?d:null;
+}
+// Revisa un ticket contra la regla de tiempo muerto.
+function opsAuditarTicket(t){
+  const cobrado=parseFloat(t.minutos_remoto)||0;
+  const conectado=opsMinConexion(t);
+  if(conectado==null) return {cobrado,conectado:null,estado:'hora',nota:'Hora de inicio/fin mal capturada'};
+  if(cobrado<conectado*OPS_FACTOR_MUERTO) return {cobrado,conectado,estado:'bajo',nota:`Se conectó ${conectado} min y solo se cobraron ${cobrado}`};
+  if(cobrado>conectado+15) return {cobrado,conectado,estado:'alto',nota:`Se cobraron ${cobrado} min contra ${conectado} conectados`};
+  return {cobrado,conectado,estado:'ok',nota:''};
+}
+// Resumen de auditoría de toda la póliza a partir de sus tickets del historial.
+function opsAuditarPoliza(ticketsHist,totalHoras){
+  const tks=(ticketsHist||[]).map(t=>({t,a:opsAuditarTicket(t)}));
+  const cobradoMin=tks.reduce((s,x)=>s+x.a.cobrado,0);
+  const conectadoMin=tks.reduce((s,x)=>s+(x.a.conectado||0),0);
+  // El saldo declarado por soporte sale del ticket más reciente: lo que dijo
+  // que había disponible ANTES, menos lo que ese mismo ticket consumió.
+  let declarado=null;
+  const ult=(ticketsHist||[])[0];
+  if(ult){
+    const antes=opsSaldoAMin(ult.tiempo_disponible_antes);
+    if(antes!=null) declarado=(antes-(parseFloat(ult.minutos_remoto)||0))/60;
+  }
+  const calculado=totalHoras>0?totalHoras-cobradoMin/60:null;
+  const diferencia=(declarado!=null&&calculado!=null)?calculado-declarado:null;
+  return {
+    tickets:tks,
+    cobradoHoras:Math.round((cobradoMin/60)*100)/100,
+    conectadoHoras:Math.round((conectadoMin/60)*100)/100,
+    declarado, calculado, diferencia,
+    alerta:(diferencia!=null&&Math.abs(diferencia)>OPS_TOLERANCIA_HORAS),
+    conProblema:tks.filter(x=>x.a.estado==='bajo'||x.a.estado==='hora').length,
+  };
+}
+
 async function renderOpsContratos(){
   const body=document.getElementById('opsBody');
   body.innerHTML='<div class="loading"><div class="spinner"></div></div>';
@@ -29529,9 +29594,11 @@ async function renderOpsContratos(){
         <button onclick="abrirNuevoContratoPoliza()" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:8px 16px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">+ Nuevo contrato</button>
       </div>
     </div>
+    <div id="opsPolizasAuditoria"></div>
     <div id="opsPolizasFichas"></div>
     <div id="opsPolizasTiposFichas" style="margin-bottom:14px;"></div>
     <div id="opsPolizasTablaCont"></div>`;
+  opsPintarAuditoriaHoras();
   opsPintarPolizasSeccionToggle();
   opsPintarPolizas();
   opsCargarEstadoResguardos().then(()=>opsPintarPolizas()).catch(e=>console.error('estado resguardos',e));
@@ -30118,6 +30185,63 @@ async function revisarDrivePoliza(id){
     if(btn){btn.disabled=false;btn.textContent='🔄 Revisar Drive ahora';}
   }
 }
+// Banner de auditoría de horas en "📋 Pólizas" (Jp, 2026-12-15). Muestra, de las
+// pólizas vigentes, cuáles tienen el tiempo descuadrado contra lo que soporte
+// declaró y cuáles ya se pasaron de su banco de horas. Los datos los deja el cron
+// /api/polizas-recalcular-horas; aquí solo se leen.
+function opsPintarAuditoriaHoras(){
+  const cont=document.getElementById('opsPolizasAuditoria');
+  if(!cont) return;
+  const hoy=new Date().toISOString().slice(0,10);
+  const vig=(window._opsPolizas||[]).filter(c=>c.fecha_vencimiento&&c.fecha_vencimiento>=hoy&&c.horas_calc_at);
+  const revisar=vig.filter(c=>c.horas_calc_alerta==='REVISAR');
+  const pasadas=vig.filter(c=>+c.horas_totales>0&&+c.horas_consumidas_calc>+c.horas_totales);
+  const horasFuera=pasadas.reduce((s,c)=>s+(+c.horas_consumidas_calc-+c.horas_totales),0);
+  if(!revisar.length&&!pasadas.length){cont.innerHTML='';return;}
+  const fila=(c,extra)=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-top:1px solid rgba(0,0,0,0.06);font-size:11px;cursor:pointer;" onclick="abrirDetallePoliza('${c.id}')">
+      <span>${esc(c.cliente_nombre||'')} <span style="color:var(--text3);">· ${esc(c.polizas_catalogo?.nombre||'')} · ${esc(c.numero_proyecto_crm||'')}</span></span>
+      <span style="font-family:'JetBrains Mono',monospace;white-space:nowrap;">${extra}</span></div>`;
+  cont.innerHTML=`<div style="margin-bottom:14px;padding:12px 14px;background:rgba(232,64,64,0.06);border-left:3px solid #E84040;border-radius:6px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+      <div style="font-size:13px;font-weight:700;color:var(--navy);">🔎 Auditoría de horas — ${revisar.length} póliza${revisar.length===1?'':'s'} con el tiempo descuadrado${pasadas.length?` · ${pasadas.length} pasada${pasadas.length===1?'':'s'} de su banco (${horasFuera.toFixed(1)}h fuera)`:''}</div>
+      <button onclick="opsRecalcularTodas(this)" style="background:var(--navy);color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">↻ Recalcular todas</button>
+    </div>
+    ${revisar.length?`<details><summary style="font-size:11px;font-weight:700;color:#E84040;cursor:pointer;">Lo calculado no cuadra con lo que declaró soporte (${revisar.length})</summary>
+      <div style="margin-top:4px;">${revisar.slice(0,40).map(c=>fila(c,((+c.horas_totales-+c.horas_consumidas_calc)-+c.horas_declaradas_crm>0?'+':'')+((+c.horas_totales-+c.horas_consumidas_calc)-+c.horas_declaradas_crm).toFixed(2)+'h')).join('')}</div></details>`:''}
+    ${pasadas.length?`<details style="margin-top:6px;"><summary style="font-size:11px;font-weight:700;color:#B8740A;cursor:pointer;">Ya consumieron más horas de las contratadas (${pasadas.length})</summary>
+      <div style="margin-top:4px;">${pasadas.slice(0,40).map(c=>fila(c,`${(+c.horas_consumidas_calc).toFixed(2)}h de ${(+c.horas_totales).toFixed(0)}h`)).join('')}</div></details>`:''}
+    <div style="font-size:10px;color:var(--text3);margin-top:8px;">Calculado desde los tickets de 123FormBuilder. Se actualiza solo todos los días a las 06:58.</div>
+  </div>`;
+}
+async function opsRecalcularTodas(btn){
+  if(btn){btn.disabled=true;btn.textContent='⏳ Recalculando…';}
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const res=await fetch('/api/polizas-recalcular-horas',{method:'POST',headers:{'Authorization':'Bearer '+(sess?.session?.access_token||'')}});
+    const j=await res.json().catch(()=>({}));
+    if(!j.ok){alert('No se pudo recalcular: '+(j.error||'error'));}
+    else{
+      const r=j.resumen||{};
+      alert(`Horas recalculadas.\n\n${j.polizas_actualizadas} pólizas con tickets ligados.\n${r.vigentes_a_revisar??j.con_alerta_revisar} vigentes con el tiempo descuadrado.\n${r.pasadas_del_banco??'—'} pasadas de su banco (${r.horas_fuera_de_banco??'—'}h fuera).`);
+    }
+  }catch(e){ alert('No se pudo recalcular: '+(e.message||e)); }
+  renderOpsContratos();
+}
+
+// Jp, 2026-12-15: vuelve a calcular las horas de ESTA póliza desde los tickets
+// de 123FormBuilder y refresca el detalle. El cron lo hace a diario para todas
+// (58 12), este botón es para no esperar al día siguiente.
+async function opsRecalcularHoras(id){
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const res=await fetch('/api/polizas-recalcular-horas?poliza='+encodeURIComponent(id),{method:'POST',headers:{'Authorization':'Bearer '+(sess?.session?.access_token||'')}});
+    const j=await res.json().catch(()=>({}));
+    if(!j.ok) alert('No se pudo recalcular: '+(j.error||'error'));
+  }catch(e){ alert('No se pudo recalcular: '+(e.message||e)); }
+  document.getElementById('modalDetallePoliza')?.remove();
+  abrirDetallePoliza(id);
+}
+
 async function guardarConfigResguardo(id){
   const servidorSel=document.getElementById('resguardoServidorProducto_'+id);
   const folderInput=document.getElementById('resguardoDropboxFolder_'+id);
@@ -30234,14 +30358,34 @@ async function abrirDetallePoliza(id){
   // ese `minutos_remoto`. Total = horas contratadas si se capturaron, si no
   // las que traiga el tipo de póliza asignado.
   const minutosApp=(ticketsTodos||[]).reduce((s,r)=>s+(parseFloat(r.duracion_facturada_min)||0),0);
-  let minutosHistorico=0;
-  if(c.poliza_numero_legacy){
+  // Jp, 2026-12-15: el historial ya no se busca solo por `poliza_numero_legacy`
+  // (lo traen apenas 136 pólizas). Soporte captura el número de póliza en
+  // 123FormBuilder a veces como "2563" y a veces como "POL2563", así que se
+  // cruza por los DÍGITOS del número de proyecto del CRM — que sí tienen las
+  // 892 pólizas — y se limita al periodo de la póliza. Es la misma llave que
+  // usa /api/polizas-recalcular-horas y la función polizas_recalcular_horas().
+  const polDigitos=String(c.numero_proyecto_crm||'').replace(/\D/g,'');
+  let ticketsHist=[];
+  if(polDigitos){
+    const {data:th}=await sb.from('servicios_historicos')
+      .select('id,fecha_realizado,asesor_nombre,servicio_realizado,forma_servicio,descripcion,minutos_remoto,hora_inicio,hora_fin,tiempo_disponible_antes,poliza_numero')
+      .or(`poliza_numero.eq.${polDigitos},poliza_numero.eq.POL${polDigitos},poliza_numero.eq.POL ${polDigitos}`)
+      .gte('fecha_realizado',c.fecha_inicio).lte('fecha_realizado',c.fecha_vencimiento)
+      .order('fecha_realizado',{ascending:false});
+    ticketsHist=th||[];
+  }
+  let minutosHistorico=ticketsHist.reduce((s,r)=>s+(parseFloat(r.minutos_remoto)||0),0);
+  if(!polDigitos&&c.poliza_numero_legacy){
     const {data:minutos}=await sb.from('servicios_historicos').select('minutos_remoto').eq('poliza_numero',c.poliza_numero_legacy);
     minutosHistorico=(minutos||[]).reduce((s,r)=>s+(parseFloat(r.minutos_remoto)||0),0);
   }
   const totalHoras=c.horas_totales>0?c.horas_totales:(c.polizas_catalogo?.horas_incluidas||0);
   const consumidoHoras=(minutosApp+minutosHistorico)/60;
   const horasReales={total:totalHoras,consumido:Math.round(consumidoHoras*100)/100,restante:Math.max(Math.round((totalHoras-consumidoHoras)*100)/100,0),minutosApp,minutosHistorico};
+  // Auditoría de tiempo (Jp, 2026-12-15): compara lo calculado desde los tickets
+  // contra lo que soporte declaró en el CRM, y revisa cada ticket con la regla
+  // de tiempo muerto. Solo informa — no modifica el cobro.
+  const auditoria=opsAuditarPoliza(ticketsHist,totalHoras);
   const combinados=[
     ...(tickets||[]).map(t=>({fuente:'app',fecha:t.fecha_asignada||t.created_at,folio:t.folio_ticket,asesor:t.asesor_nombre,detalle:t.estatus,min:t.duracion_facturada_min,id:t.id})),
     ...historicos.map(h=>({fuente:'historico',fecha:h.fecha_registro,folio:h.tipo_ticket||'—',asesor:h.asesor_nombre,detalle:h.servicio_realizado||h.forma_servicio||'—',min:null,id:h.id})),
@@ -30597,8 +30741,34 @@ async function abrirDetallePoliza(id){
         <div><div style="color:var(--text3);font-size:10px;">Consumidas</div><div style="font-family:'JetBrains Mono',monospace;">${horasReales.consumido}h</div><div style="font-size:9px;color:var(--text3);">(${opsHorasAMinutosTexto(horasReales.consumido)})</div></div>
         <div><div style="color:var(--text3);font-size:10px;">Restantes</div><div style="font-family:'JetBrains Mono',monospace;font-weight:700;color:${horasReales.total>0&&horasReales.restante<=horasReales.total*0.15?'#E84040':'var(--text)'};">${horasReales.total?horasReales.restante+'h':'—'}</div><div style="font-size:9px;color:var(--text3);">${horasReales.total?'('+opsHorasAMinutosTexto(horasReales.restante)+')':''}</div></div>
       </div>
-      <div style="font-size:10px;color:var(--text3);margin-top:6px;">${(horasReales.minutosApp/60).toFixed(2)}h de tickets en la app${c.poliza_numero_legacy?` + ${(horasReales.minutosHistorico/60).toFixed(2)}h del historial`:''}</div>
-    </div>`}
+      <div style="font-size:10px;color:var(--text3);margin-top:6px;">${(horasReales.minutosApp/60).toFixed(2)}h de tickets en la app${polDigitos?` + ${(horasReales.minutosHistorico/60).toFixed(2)}h de ${ticketsHist.length} ticket${ticketsHist.length===1?'':'s'} de 123forms (proyecto ${esc(c.numero_proyecto_crm||'')})`:''}</div>
+    </div>
+    ${polDigitos?`<div style="margin-bottom:12px;padding:10px 12px;background:${auditoria.alerta?'rgba(232,64,64,0.07)':'rgba(46,160,67,0.06)'};border-radius:6px;border-left:3px solid ${auditoria.alerta?'#E84040':'#2EA043'};">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="font-size:11px;font-weight:700;color:var(--navy);">🔎 Auditoría de tiempo ${auditoria.alerta?'— <span style="color:#E84040;">no cuadra, revisar</span>':'— cuadra'}</div>
+        <button onclick="opsRecalcularHoras('${id}')" style="background:var(--navy);color:#fff;border:none;border-radius:6px;padding:4px 12px;font-size:10px;font-weight:600;cursor:pointer;">↻ Recalcular</button>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;font-size:12px;">
+        <div><div style="color:var(--text3);font-size:10px;">Restante calculado</div><div style="font-family:'JetBrains Mono',monospace;font-weight:700;">${auditoria.calculado!=null?auditoria.calculado.toFixed(2)+'h':'—'}</div></div>
+        <div><div style="color:var(--text3);font-size:10px;">Restante según soporte</div><div style="font-family:'JetBrains Mono',monospace;font-weight:700;">${auditoria.declarado!=null?auditoria.declarado.toFixed(2)+'h':'<span style="font-weight:400;color:var(--text3);">sin dato</span>'}</div></div>
+        <div><div style="color:var(--text3);font-size:10px;">Diferencia</div><div style="font-family:'JetBrains Mono',monospace;font-weight:700;color:${auditoria.alerta?'#E84040':'var(--text)'};">${auditoria.diferencia!=null?(auditoria.diferencia>0?'+':'')+auditoria.diferencia.toFixed(2)+'h':'—'}</div></div>
+        <div><div style="color:var(--text3);font-size:10px;">Cobrado / conectado</div><div style="font-family:'JetBrains Mono',monospace;">${auditoria.cobradoHoras}h / ${auditoria.conectadoHoras}h</div></div>
+      </div>
+      ${auditoria.declarado==null?'<div style="font-size:10px;color:var(--text3);margin-top:6px;">El último ticket no trae el saldo disponible capturado — sin eso no se puede contrastar contra el CRM.</div>':''}
+      ${auditoria.conProblema?`<div style="font-size:10px;color:#B8740A;margin-top:6px;">⚠ ${auditoria.conProblema} ticket${auditoria.conProblema===1?'':'s'} con el desglose de tiempo fuera de la regla (máx. 15 min muertos por cada 60 conectados).</div>`:''}
+      ${ticketsHist.length?`<details style="margin-top:8px;"><summary style="font-size:10px;font-weight:700;color:var(--navy);cursor:pointer;">Ver los ${ticketsHist.length} ticket${ticketsHist.length===1?'':'s'} de este periodo</summary>
+        <div style="overflow-x:auto;margin-top:6px;"><table style="width:100%;border-collapse:collapse;font-size:11px;">
+        <tr style="background:rgba(0,0,0,0.04);"><th style="text-align:left;padding:4px 6px;">Fecha</th><th style="text-align:left;padding:4px 6px;">Asesor</th><th style="text-align:left;padding:4px 6px;">Servicio</th><th style="text-align:right;padding:4px 6px;">Conexión</th><th style="text-align:right;padding:4px 6px;">Cobrado</th><th style="text-align:left;padding:4px 6px;">Revisión</th></tr>
+        ${auditoria.tickets.map(({t,a})=>`<tr style="border-top:1px solid var(--border);">
+          <td style="padding:4px 6px;white-space:nowrap;">${esc(t.fecha_realizado||'')}</td>
+          <td style="padding:4px 6px;">${esc(t.asesor_nombre||'—')}</td>
+          <td style="padding:4px 6px;">${esc(t.servicio_realizado||t.forma_servicio||t.descripcion||'—').slice(0,70)}</td>
+          <td style="padding:4px 6px;text-align:right;font-family:'JetBrains Mono',monospace;">${a.conectado!=null?a.conectado+'m':'—'}</td>
+          <td style="padding:4px 6px;text-align:right;font-family:'JetBrains Mono',monospace;">${a.cobrado}m</td>
+          <td style="padding:4px 6px;color:${a.estado==='ok'?'var(--text3)':(a.estado==='alto'?'#B8740A':'#E84040')};">${a.estado==='ok'?'✓':esc(a.nota)}</td>
+        </tr>`).join('')}
+        </table></div></details>`:'<div style="font-size:10px;color:var(--text3);margin-top:6px;">Sin tickets de 123forms en el periodo de esta póliza.</div>'}
+    </div>`:''}`}
     ${c.horas_referencia_texto&&!esResg?`<div style="margin-bottom:12px;padding:10px 12px;background:var(--bg2,#f5f6f8);border-radius:6px;font-size:11px;white-space:pre-wrap;"><b>Referencia de horas (CRM anterior):</b><br>${c.horas_referencia_texto}</div>`:''}
     ${(c.personas_autorizadas||c.contacto_telefono||c.contacto_correo)?`<div style="margin-bottom:8px;font-size:12px;"><b>Contacto:</b> ${c.personas_autorizadas||'—'}${c.contacto_telefono?' · 📞 '+c.contacto_telefono:''}${c.contacto_correo?' · ✉ '+c.contacto_correo:''}</div>`:''}
     ${c.notas?`<div style="margin-bottom:8px;font-size:12px;"><b>Notas:</b> ${c.notas}</div>`:''}
