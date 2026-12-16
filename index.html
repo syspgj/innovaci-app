@@ -2359,7 +2359,7 @@ async function renderAcademiaDashboard(){
 
   const [{data:generaciones,error:errG},{data:inscripciones,error:errI},{data:empresasAcc,error:errA},{data:notifsAcceso},{data:recordatorios},{data:sesionesGen}]=await Promise.all([
     sb.from('academia_generaciones').select('*,curso:curso_id(id,nombre,tipo,modalidad,ventana_practicas_dias,practicas_extension_dias,sistema:sistema_id(clave,nombre,codigo_clave))').order('clave'),
-    sb.from('academia_inscripciones').select('id,generacion_id,nivel_acceso,practicas_extension,fecha_fin_laboratorio,estatus_final,participante:participante_id(nombre),constancias:academia_constancias(enviada)'),
+    sb.from('academia_inscripciones').select('id,generacion_id,nivel_acceso,practicas_extension,fecha_fin_laboratorio,estatus_final,atencion,odoo_inscrito_at,created_at,participante:participante_id(nombre),constancias:academia_constancias(enviada)'),
     sb.from('academia_empresas_acceso').select('numero,sistema:sistema_id(clave),asignaciones:academia_empresas_asignaciones(inscripcion_id,participante_nombre,curso_taller,fecha_inicio,fecha_fin,created_at)'),
     sb.from('academia_notificaciones_envios').select('inscripcion_id,tipo').eq('tipo','acceso_lab'),
     sb.from('academia_generacion_recordatorios').select('generacion_id,enviado_en').order('enviado_en',{ascending:false}),
@@ -2423,11 +2423,15 @@ async function renderAcademiaDashboard(){
   // ── Próximos vencimientos (ya excluyen lo archivado) ──
   // Por generación: diplomados/talleres con fecha compartida de fin de prácticas
   // (no tienen fecha_fin_laboratorio individual por inscripción).
-  const vencGeneracion=(generaciones||[]).filter(g=>!generacionArchivada(g)).map(g=>({g,vig:academiaVigenciaInfo(g,null)}))
+  const vencGeneracion=(generaciones||[]).filter(g=>!generacionArchivada(g)&&!academiaVigenciaEsContinuo(g)).map(g=>({g,vig:academiaVigenciaInfo(g,null)}))
     .filter(x=>x.vig && (x.vig.estado==='vencido'||x.vig.estado==='por_vencer'))
     .sort((a,b)=>a.vig.diasRestantes-b.vig.diasRestantes);
   // Por individual: inscripciones con su propia fecha de fin de laboratorio (24/7, desde cero, etc.)
-  const vencIndividual=filas.filter(f=>f.insc.fecha_fin_laboratorio && f.vig && (f.vig.estado==='vencido'||f.vig.estado==='por_vencer'))
+  // Jp, 2026-12-16: una vigencia es INDIVIDUAL cuando tiene fecha capturada a
+  // mano O cuando el curso es 24/7 (inscripcion continua: cada quien se cuenta
+  // desde el dia en que se le mando su acceso). Antes se exigia
+  // fecha_fin_laboratorio capturada y por eso las 24/7 no aparecian aqui.
+  const vencIndividual=filas.filter(f=>(f.insc.fecha_fin_laboratorio||academiaVigenciaEsContinuo(f.gen)) && f.vig && (f.vig.estado==='vencido'||f.vig.estado==='por_vencer'))
     .sort((a,b)=>a.vig.diasRestantes-b.vig.diasRestantes);
 
   function filaVencGeneracion(x){
@@ -2625,14 +2629,31 @@ async function renderAcademiaDashboard(){
 // pueda desincronizar. El envío de avisos a Telegram vive aparte, en
 // api/academia-evaluaciones-check.js (Vercel Cron + este mismo tab lo
 // dispara en segundo plano al abrirse, ver academiaDispararChequeoEvaluaciones).
+// Horas transcurridas entre dos momentos contando SOLO dias habiles
+// (lunes a viernes). Se avanza en pasos de una hora, que es justo el grano
+// que muestra la pantalla; el tope de pasos es solo un seguro para que un
+// vencimiento muy viejo no congele el navegador.
+function academiaHorasHabiles(desde,hasta){
+  if(!(desde instanceof Date)||!(hasta instanceof Date)) return 0;
+  if(!(hasta>desde)) return 0;
+  let horas=0, pasos=0;
+  const cur=new Date(desde.getTime());
+  while(cur<hasta && pasos<20000){
+    const d=cur.getDay();
+    if(d!==0 && d!==6) horas++;
+    cur.setTime(cur.getTime()+3600000);
+    pasos++;
+  }
+  return horas;
+}
 async function renderAcademiaEvaluaciones(){
   academiaDispararChequeoEvaluaciones();
   const mc=document.getElementById('mainContent');
   mc.innerHTML='<div class="loading"><div class="spinner"></div> Cargando evaluaciones pendientes...</div>';
 
   const [{data:generaciones,error:errG},{data:inscripciones,error:errI},{data:sesiones}]=await Promise.all([
-    sb.from('academia_generaciones').select('*,curso:curso_id(nombre,practicas_totales,sistema:sistema_id(clave))'),
-    sb.from('academia_inscripciones').select('id,generacion_id,nivel_acceso,practicas_extension,fecha_fin_laboratorio,estatus_final,participante:participante_id(nombre),constancias:academia_constancias(enviada)').in('nivel_acceso',['plus','premium']),
+    sb.from('academia_generaciones').select('*,curso:curso_id(nombre,tipo,modalidad,ventana_practicas_dias,practicas_extension_dias,practicas_totales,sistema:sistema_id(clave))'),
+    sb.from('academia_inscripciones').select('id,generacion_id,nivel_acceso,practicas_extension,fecha_fin_laboratorio,estatus_final,atencion,odoo_inscrito_at,created_at,participante:participante_id(nombre),constancias:academia_constancias(enviada)').in('nivel_acceso',['plus','premium']),
     sb.from('academia_practicas_sesiones').select('inscripcion_id,numero_practica'),
   ]);
   if(errG||errI){mc.innerHTML=`<div style="padding:20px;color:#c0392b;">Error cargando evaluaciones: ${(errG||errI).message}</div>`;return;}
@@ -2663,7 +2684,11 @@ async function renderAcademiaEvaluaciones(){
     // menos). Se corrige el punto de partida a 17:00, sin tocar el estado
     // "vencido"/"por vencer" en sí.
     const vencioEn=new Date(vig.fecha+'T17:00:00');
-    const horasVencido=Math.max(0,Math.floor((ahora-vencioEn)/3600000));
+    // Jp, 2026-12-16: el plazo de 72 h es en dias HABILES. Antes el reloj
+    // contaba sabados y domingos, asi que a quien vencia en viernes lo
+    // marcaba "FUERA DE PLAZO" el lunes temprano sin que nadie se hubiera
+    // retrasado. Ahora solo se cuentan las horas de lunes a viernes.
+    const horasVencido=academiaHorasHabiles(vencioEn,ahora);
     return {insc,gen,marcadas,totalPracticas,horasVencido,fechaVenc:vig.fecha};
   }).filter(Boolean).sort((a,b)=>b.horasVencido-a.horasVencido);
 
@@ -2791,6 +2816,31 @@ function academiaDispararChequeoEvaluaciones(){
 // este cambio), se cae de regreso al método anterior: días fijos por CURSO
 // (ventana_practicas_dias / practicas_extension_dias) sobre la fecha de fin.
 // Quién goza de la extensión es por inscripción (checkbox).
+// Fecha desde la que se cuenta la vigencia de acceso/laboratorio.
+// Reglas oficiales (Jp, 2026-12-16):
+//   Diplomado en vivo  -> 15 dias despues de la ultima sesion
+//   Diplomado 24/7     -> 30 dias desde el envio del acceso
+//   Taller en vivo     -> 15 dias desde la sesion
+//   Taller 24/7        -> 15 dias desde el envio del acceso
+//   Empresarial        ->  7 dias despues de la ultima sesion
+// Los DIAS viven en academia_cursos.ventana_practicas_dias (uno por curso);
+// aqui solo se resuelve la FECHA BASE, que es lo que cambia entre modalidades.
+function academiaVigenciaEsContinuo(gen){
+  return gen?.curso?.modalidad==='24_7' || !gen?.fecha_fin;
+}
+function academiaFechaEnvioAcceso(insc){
+  // Mejor dato: cuando se registro el envio del correo de accesos. Si no
+  // existe (inscripciones viejas), se usa la fecha en que quedo inscrito en
+  // Odoo, que es el mismo momento en que se le manda el acceso, y como ultimo
+  // recurso la fecha de alta de la inscripcion.
+  const v=insc?.atencion?.acceso_enviado_at||insc?.odoo_inscrito_at||insc?.created_at;
+  if(!v) return null;
+  return String(v).split('T')[0];
+}
+function academiaVigenciaFechaBase(gen,insc){
+  if(academiaVigenciaEsContinuo(gen)) return academiaFechaEnvioAcceso(insc);
+  return gen?.fecha_fin||null;
+}
 function academiaVigenciaInfo(gen,insc){
   // Prioridad (Jp, 2026-09-01): en cursos de inscripción continua (24/7:
   // desde cero, Pólizas Dinámicas, talleres) cada persona compra en un
@@ -2802,7 +2852,6 @@ function academiaVigenciaInfo(gen,insc){
   if(insc?.fecha_fin_laboratorio){
     return academiaVigenciaSimple(insc.fecha_fin_laboratorio);
   }
-  if(!gen?.fecha_fin) return null;
   const usaExtension=!!insc?.practicas_extension;
   const fechaExplicita=usaExtension?gen?.fecha_limite_practicas_extension:gen?.fecha_limite_practicas;
   let venc;
@@ -2812,7 +2861,15 @@ function academiaVigenciaInfo(gen,insc){
     const ventana=gen?.curso?.ventana_practicas_dias;
     if(!ventana) return null;
     const dias=ventana+(usaExtension?(gen?.curso?.practicas_extension_dias||0):0);
-    const base=new Date(gen.fecha_fin+'T00:00:00');
+    // Fecha base (Jp, 2026-12-16): en vivo y empresarial se cuentan desde la
+    // ULTIMA SESION (fecha_fin de la generacion); 24/7 no tiene fecha
+    // compartida, cada quien compra cuando quiere, asi que se cuenta desde
+    // la fecha en que se le MANDO EL ACCESO a esa persona. Antes esta
+    // funcion devolvia null cuando no habia fecha_fin, y por eso las
+    // inscripciones 24/7 quedaban invisibles en el resumen y en evaluaciones.
+    const baseStr=academiaVigenciaFechaBase(gen,insc);
+    if(!baseStr) return null;
+    const base=new Date(baseStr+'T00:00:00');
     venc=new Date(base.getTime()+dias*86400000);
   }
   const hoy=new Date(new Date().toDateString());
@@ -6329,7 +6386,7 @@ async function academiaGuardarObservacion(inscripcionId){
 // ── PRÁCTICAS (supervisión por generación — el registro real se hace desde la ficha) ──
 async function renderAcademiaPracticasHome(){
   const mc=document.getElementById('mainContent');
-  const gens=window._academiaCache.generaciones||(await sb.from('academia_generaciones').select('*,curso:curso_id(nombre,practicas_totales,sistema:sistema_id(clave))')).data||[];
+  const gens=window._academiaCache.generaciones||(await sb.from('academia_generaciones').select('*,curso:curso_id(nombre,tipo,modalidad,ventana_practicas_dias,practicas_extension_dias,practicas_totales,sistema:sistema_id(clave))')).data||[];
   window._academiaCache.generaciones=gens;
   mc.innerHTML=`
   <div style="margin-bottom:16px;">
@@ -41549,6 +41606,23 @@ async function solAplicarPrefillShopify(id){
 }
 
 // Jp 2026-11-17: si la solicitud viene de un pedido de la tienda, esos datos no se capturan ni se cambian (solo Dirección).
+function solTotalDelPedido(){
+  const p=window._sfShop; if(!p) return;
+  const tot=document.getElementById('sfTotal'); if(!tot) return;
+  const dePedido=Math.round((Number(p.total)||0)*100)/100;
+  if(!(dePedido>0)) return;
+  const deNegocio=Math.round((parseFloat(tot.value)||0)*100)/100;
+  tot.value=dePedido;
+  const pm=document.getElementById('sfPagoMonto');
+  if(pm&&p.estado_pago==='paid') pm.value=dePedido;
+  if(deNegocio>0&&Math.abs(deNegocio-dePedido)>=0.01){
+    const box=document.getElementById('sfNegocioResumen');
+    if(box){
+      box.style.display='block';
+      box.insertAdjacentHTML('beforeend',`<div style="margin-top:6px;background:#fff7ed;border:1px solid #fdba74;border-radius:7px;padding:7px 10px;font-size:11px;color:#9a3412;">&#9888;&#65039; La negociaci&oacute;n dice <b>${fmt(deNegocio)}</b> y el pedido ${solEsc(p.numero||'')} se cobr&oacute; en <b>${fmt(dePedido)}</b>. Se factura <b>lo cobrado</b>. Corrige la negociaci&oacute;n en Negocios para que cuadre.</div>`);
+    }
+  }
+}
 function solBloquearShopify(){
   const p=window._sfShop;if(!p||shpEsDir()) return;
   const set=(id,v)=>{const e=document.getElementById(id);if(e&&v!=null&&v!=='') e.value=v;};
@@ -42249,6 +42323,15 @@ async function solAplicarPrefill(){
         if(n) solAplicarNegociacion(n);
       }
     }catch(e){console.error('ligar negociación del pedido',e);}
+    // Jp, 2026-12-16 (caso ACC537 / pedido #1838): el total de un pedido de la
+    // tienda es lo que el cliente YA PAGO, y manda sobre lo que diga la
+    // negociacion. Antes solAplicarNegociacion pisaba el total del pedido con
+    // el de Negocios —que se recalcula solo al editar las partidas y puede
+    // perder centavos por el redondeo del IVA— y solCandadosNegocio dejaba el
+    // campo de solo lectura: facturacion recibia un monto distinto al cobrado
+    // y ni siquiera lo podia corregir. Se devuelve el total del pedido y se
+    // avisa si la negociacion no cuadra, para que se corrija en Negocios.
+    solTotalDelPedido();
     solBloquearShopify();
     return;
   }
@@ -42826,6 +42909,40 @@ function solToggleForm(){
   const card=document.getElementById('sfFormCard');
   if(card&&card.style.display==='none') solAbrirForm(true); else solCerrarForm();
 }
+// Jp, 2026-12-16 (caso ACC537 / pedido #1838): cuando un pedido de la tienda
+// inscribe solo al alumno (cron shopify-acceso-automatico), las inscripciones
+// quedan ligadas al PEDIDO, no a la solicitud de factura — que muchas veces ni
+// existia todavia (aqui el pedido entro a las 18:30 y la solicitud se capturo
+// al dia siguiente). La tarjeta de Academia solo mira academia.inscrito_at de
+// la solicitud, asi que mostraba "Pago validado, pendiente de inscribir" e
+// invitaba a inscribir a alguien que YA estaba inscrito y con su acceso
+// enviado. Aqui se cierra el circulo al cargar la lista: si el pedido ya
+// inscribio, la solicitud se marca como inscrita y esas inscripciones se ligan
+// a ella (para el aviso a Capacitacion y el historial del alumno).
+async function solAcadCerrarInscritoAuto(rows){
+  try{
+    const pend=(rows||[]).filter(r=>r.shopify_pedido_id&&r.academia&&!r.academia.no_aplica&&!r.academia.inscrito_at);
+    if(!pend.length) return;
+    const pedIds=[...new Set(pend.map(r=>r.shopify_pedido_id))];
+    const {data:ins}=await sb.from('academia_inscripciones')
+      .select('id,shopify_pedido_id,origen_solicitud_id,created_at')
+      .in('shopify_pedido_id',pedIds);
+    if(!ins||!ins.length) return;
+    const porPedido={};
+    ins.forEach(i=>{ if(i.shopify_pedido_id) (porPedido[i.shopify_pedido_id]=porPedido[i.shopify_pedido_id]||[]).push(i); });
+    for(const r of pend){
+      const lista=porPedido[r.shopify_pedido_id];
+      if(!lista||!lista.length) continue;
+      const at=lista.map(i=>i.created_at).filter(Boolean).sort()[0]||new Date().toISOString();
+      const nuevo={...r.academia,inscrito_at:at,inscrito_por:'Shopify (automático)'};
+      const {error}=await sb.from('solicitudes_factura').update({academia:nuevo}).eq('id',r.id);
+      if(error) continue;
+      r.academia=nuevo;
+      const sueltas=lista.filter(i=>!i.origen_solicitud_id).map(i=>i.id);
+      if(sueltas.length){ try{ await sb.from('academia_inscripciones').update({origen_solicitud_id:r.id}).in('id',sueltas); }catch(e){} }
+    }
+  }catch(e){ console.error('solAcadCerrarInscritoAuto',e); }
+}
 async function solCargarListaVendedor(){
   const cont=document.getElementById('sfLista');
   const [resSol, cloud]=await Promise.all([
@@ -42835,6 +42952,7 @@ async function solCargarListaVendedor(){
   const {data,error}=resSol;
   if(error){cont.innerHTML=`<div style="color:#c0392b;font-size:12px;">${solEsc(error.message)}</div>`;return;}
   _solRows=data||[];
+  await solAcadCerrarInscritoAuto(_solRows);
   await solPagosExtraCargar(_solRows.map(r=>r.id));
   window._solCloudPend=cloud;
   await timCargarDeSolicitudes(_solRows.filter(r=>r.timbres_estado==='asignados').map(r=>r.id));
@@ -44238,6 +44356,7 @@ async function renderSolFacturaGestion(el,skipLoad){
     const {data,error}=await sb.from('solicitudes_factura').select('*').order('created_at',{ascending:false}).limit(250);
     if(error){cont.innerHTML=`<div style="color:#c0392b;font-size:12px;">${solEsc(error.message)}</div>`;return;}
     _solRows=data||[];
+    await solAcadCerrarInscritoAuto(_solRows);
     await solPagosExtraCargar(_solRows.map(r=>r.id));
     await timCargarDeSolicitudes(_solRows.filter(r=>r.timbres_estado==='asignados').map(r=>r.id));
     await licCargarDeSolicitudes(_solRows.filter(r=>['asignadas','pendiente'].includes(r.licencia_estado)).map(r=>r.id));
