@@ -1733,7 +1733,10 @@ function memb26Pintar(){
   </div>
   <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
     <input type="text" placeholder="Buscar por nombre o correo…" value="${esc(memb26Filtro.q)}" oninput="memb26Filtro.q=this.value;memb26Pintar();" style="padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:12px;font-family:'Inter',sans-serif;min-width:240px;">
-    <a href="circulo-admin.html" target="_blank" rel="noopener" style="padding:8px 14px;border-radius:6px;font-size:12px;font-weight:600;border:1px solid var(--teal);color:var(--teal);text-decoration:none;">🔵 Dar de alta en Círculo ↗</a>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button onclick="memb26CruceOdoo('plan',this)" title="Lee en Odoo a qué cursos está inscrito cada socio y muestra cuáles faltan por registrar en la App. No escribe nada y NO le manda ningún correo al alumno." style="padding:8px 14px;border-radius:6px;font-size:12px;font-weight:600;border:1px solid var(--navy);background:#fff;color:var(--navy);cursor:pointer;">🔄 Cruzar con Odoo</button>
+      <a href="circulo-admin.html" target="_blank" rel="noopener" style="padding:8px 14px;border-radius:6px;font-size:12px;font-weight:600;border:1px solid var(--teal);color:var(--teal);text-decoration:none;">🔵 Dar de alta en Círculo ↗</a>
+    </div>
   </div>
   <div style="font-size:11px;color:var(--text3);margin-bottom:8px;">${filas.length} de ${todas.length}</div>
   <div class="card" style="overflow-x:auto;">
@@ -1804,6 +1807,50 @@ function memb26PintarCandidatos(){
       <div><b>${esc(p.nombre)}</b><div style="font-size:10px;color:var(--text3);">${esc(p.mail||'')}</div></div>
       <button onclick="memb26Ligar(window._memb26Ligando,'${p.id}')" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:4px 12px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;">Ligar</button>
     </div>`).join(''):'<div style="color:var(--text3);">Sin asistentes que coincidan. Si nunca se ha inscrito a un curso, primero hay que darlo de alta como asistente.</div>';
+}
+// Cruce con Odoo. Primero 'plan' (no escribe nada), y desde el resultado se
+// puede aplicar. El endpoint NO manda ningún correo al alumno — las
+// inscripciones se crean ya marcadas como atendidas y con la bienvenida puesta
+// para que ningún cron las tome como alumno nuevo (Jp, 2026-12-16).
+async function memb26CruceOdoo(modo,btn){
+  const esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  if(modo==='aplicar'&&!confirm('¿Registrar en la App las inscripciones que faltan?\n\nNo se le manda ningún correo ni aviso a los alumnos — es solo registro histórico.')) return;
+  const txt=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent='⏳ Consultando Odoo…';}
+  try{
+    const {data:sess}=await sb.auth.getSession();
+    const r=await fetch('/api/membresias-2026-cruce-odoo?modo='+modo,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:'{}'});
+    const j=await r.json().catch(()=>({}));
+    if(!j.ok) throw new Error(j.error||('Error '+r.status));
+    const filas=(j.reporte||[]).map(f=>`<tr style="border-top:1px solid var(--border);">
+      <td style="padding:6px 8px;"><b>${esc(f.socio)}</b><div style="font-size:10px;color:var(--text3);">${esc(f.membresia||'')} · vence ${esc(f.vence||'')}</div></td>
+      <td style="padding:6px 8px;text-align:center;font-family:'JetBrains Mono',monospace;">${f.cursos_odoo}</td>
+      <td style="padding:6px 8px;">${f.nuevas.length?f.nuevas.map(x=>`<div style="color:#27AE60;">+ ${esc(x)}</div>`).join(''):'<span style="color:var(--text3);">—</span>'}</td>
+      <td style="padding:6px 8px;font-size:10px;color:var(--text3);">${f.ya_estaban.length?f.ya_estaban.length+' ya registrado(s)':''}
+        ${f.sin_mapeo.length?`<div style="color:#B8740A;">Sin generación ligada: ${f.sin_mapeo.map(esc).join(', ')}</div>`:''}
+        ${f.ambiguos.length?`<div style="color:#E84040;">${f.ambiguos.map(esc).join('<br>')}</div>`:''}
+        ${f.aviso?`<div style="color:#E84040;">${esc(f.aviso)}</div>`:''}</td></tr>`).join('');
+    document.getElementById('memb26Modal')?.remove();
+    const div=document.createElement('div');
+    div.id='memb26Modal';
+    div.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px;';
+    div.innerHTML=`<div style="background:#fff;border-radius:10px;max-width:900px;width:100%;max-height:85vh;overflow:auto;padding:20px;">
+      <div style="font-size:15px;font-weight:700;color:var(--navy);margin-bottom:4px;">${j.modo==='aplicar'?'Cruce aplicado':'Qué traería el cruce con Odoo'}</div>
+      <div style="font-size:12px;color:var(--text3);margin-bottom:12px;">
+        ${j.socios_revisados} socios revisados${j.socios_sin_ficha?` · ${j.socios_sin_ficha} sin ficha de asistente (no se revisaron)`:''} ·
+        ${j.modo==='aplicar'?`<b style="color:#27AE60;">${j.inscripciones_creadas} inscripciones registradas</b>`:`<b>${j.inscripciones_por_crear} inscripciones por registrar</b>`} ·
+        nivel <b>${esc(j.nivel_usado)}</b> · <span style="color:#27AE60;">sin avisos a los alumnos</span>
+      </div>
+      <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:11px;">
+        <tr style="background:var(--bg2,#f5f6f8);text-align:left;"><th style="padding:6px 8px;">Socio</th><th style="text-align:center;">Cursos en Odoo</th><th>Se registrarían</th><th>Notas</th></tr>
+        ${filas||'<tr><td colspan="4" style="padding:14px;color:var(--text3);">Sin datos.</td></tr>'}
+      </table></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        ${j.modo!=='aplicar'&&j.inscripciones_por_crear?`<button onclick="memb26CruceOdoo('aplicar',this)" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:8px 16px;font-size:12px;font-weight:600;cursor:pointer;">Registrar ${j.inscripciones_por_crear} inscripciones</button>`:''}
+        <button onclick="document.getElementById('memb26Modal').remove();${j.modo==='aplicar'?'renderAcademiaMembresias2026();':''}" style="background:none;border:1px solid var(--border);border-radius:6px;padding:8px 16px;font-size:12px;cursor:pointer;">Cerrar</button>
+      </div></div>`;
+    document.body.appendChild(div);
+  }catch(e){ uiToast('No se pudo cruzar con Odoo: '+(e.message||e),false); }
+  if(btn){btn.disabled=false;btn.textContent=txt;}
 }
 async function memb26Ligar(id,participanteId){
   const {error}=await sb.from('membresias_2026')
