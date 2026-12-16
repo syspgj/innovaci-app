@@ -1535,6 +1535,11 @@ const ACADEMIA_SUBTABS=[
   // antes del lanzamiento del 20 de octubre), vive como pantalla aparte
   // (circulo-admin.html, misma cuenta/login de Innovaci OS) y aquí solo se
   // enlaza — no es una pestaña que cambie la vista, abre la pantalla real.
+  // Jp, 2026-12-16: las membresías viejas (pre-Círculo, "TOTAL" y por sistema)
+  // se migraron del Excel a `membresias_2026` el 08/12, pero no tenían pantalla
+  // — los datos estaban cargados y nadie los podía ver. Su renovación se hace
+  // como alta de Círculo Innovaci (minuta del 02/12), por eso va junto.
+  {id:'membresias',label:'🎫 Membresías 2026'},
   {id:'circulo',label:'🔵 Círculo Innovaci',link:'circulo-admin.html'},
 ];
 let currentAcademiaTab='dashboard';
@@ -1655,6 +1660,158 @@ function renderAcademiaTab(){
   else if(currentAcademiaTab==='constancias') renderAcademiaConstancias();
   else if(currentAcademiaTab==='mensajes') renderAcademiaMensajes();
   else if(currentAcademiaTab==='firmantes') renderAcademiaFirmantes();
+  else if(currentAcademiaTab==='membresias') renderAcademiaMembresias2026();
+}
+
+// ── MEMBRESÍAS 2026 (pre-Círculo) ───────────────────────────────────────────
+// Jp, 2026-12-16. Las membresías viejas ("TOTAL" = acceso a todos los cursos,
+// o por sistema NOI/COI) vivían en Excel; se migraron a `membresias_2026` el
+// 08/12 pero sin pantalla. Aquí se ven, se les da seguimiento de renovación
+// (que se hace como alta de Círculo Innovaci) y se liga cada socio con su
+// ficha de Asistente de Academia, para poder validar que tenga sus cursos.
+//
+// El ligado es MANUAL a propósito: se intentó cruzar por correo y por nombre y
+// de 19 sin ligar NO hubo una sola coincidencia real — los pocos candidatos por
+// apellido eran personas distintas (Diana García López vs Mayté García López).
+// Esa gente simplemente no está dada de alta como Asistente todavía.
+let memb26Filtro={q:'',estado:''};
+async function renderAcademiaMembresias2026(){
+  const mc=document.getElementById('mainContent');
+  mc.innerHTML='<div class="loading"><div class="spinner"></div> Cargando membresías…</div>';
+  const [{data:ms,error},{data:parts}]=await Promise.all([
+    sb.from('membresias_2026').select('*').order('fecha_vencimiento'),
+    sb.from('academia_participantes').select('id,nombre,mail'),
+  ]);
+  if(error){mc.innerHTML=`<div style="padding:20px;color:#c0392b;">Error: ${error.message}</div>`;return;}
+  window._memb26=ms||[];
+  window._memb26Parts=parts||[];
+  // Cuántas inscripciones tiene cada participante ligado — es la señal de si
+  // la membresía realmente se está usando o el socio está "pagando y sin cursos".
+  const ids=[...new Set((ms||[]).map(m=>m.academia_participante_id).filter(Boolean))];
+  let cursosPorPart={};
+  if(ids.length){
+    const {data:ins}=await sb.from('academia_inscripciones').select('participante_id').in('participante_id',ids);
+    (ins||[]).forEach(i=>{cursosPorPart[i.participante_id]=(cursosPorPart[i.participante_id]||0)+1;});
+  }
+  window._memb26Cursos=cursosPorPart;
+  memb26Pintar();
+}
+function memb26Dias(m){
+  if(!m.fecha_vencimiento) return null;
+  return Math.ceil((new Date(m.fecha_vencimiento+'T00:00:00')-new Date(new Date().toDateString()))/86400000);
+}
+function memb26Pintar(){
+  const mc=document.getElementById('mainContent');
+  const esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const todas=window._memb26||[];
+  const cursos=window._memb26Cursos||{};
+  const d30=todas.filter(m=>{const d=memb26Dias(m);return d!=null&&d>=0&&d<=30;});
+  const d60=todas.filter(m=>{const d=memb26Dias(m);return d!=null&&d>30&&d<=60;});
+  const vencidas=todas.filter(m=>{const d=memb26Dias(m);return d!=null&&d<0;});
+  const sinPart=todas.filter(m=>!m.academia_participante_id);
+  const q=(memb26Filtro.q||'').trim().toLowerCase();
+  let filas=todas.filter(m=>{
+    if(memb26Filtro.estado==='30'&&!d30.includes(m)) return false;
+    if(memb26Filtro.estado==='60'&&!d60.includes(m)) return false;
+    if(memb26Filtro.estado==='vencidas'&&!vencidas.includes(m)) return false;
+    if(memb26Filtro.estado==='sinpart'&&m.academia_participante_id) return false;
+    if(q&&!(m.nombre||'').toLowerCase().includes(q)&&!(m.email||'').toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const ficha=(k,label,n,color)=>`<div class="thc" style="cursor:pointer;${memb26Filtro.estado===k?`border:1px solid ${color};`:''}" onclick="memb26Filtrar('${k}')"><div class="th-lbl">${label}</div><div class="th-val" style="color:${color};">${n}</div></div>`;
+  mc.innerHTML=`
+  <div style="margin-bottom:16px;">
+    <div style="font-size:18px;font-weight:600;color:var(--text);">🎫 Membresías 2026 <span style="font-size:12px;font-weight:400;color:var(--text3);">(anteriores a Círculo Innovaci)</span></div>
+    <div style="font-size:12px;color:var(--text3);">Membresías TOTAL (todos los cursos) y por sistema, vendidas antes de Círculo. Su renovación se hace como alta de Círculo Innovaci. Clic en una fila para ver al asistente ligado.</div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px;">
+    ${ficha('30','Vencen ≤30 días',d30.length,'#E84040')}
+    ${ficha('60','Vencen en 31-60 días',d60.length,'#B8740A')}
+    ${ficha('vencidas','Ya vencidas',vencidas.length,'#94a3b8')}
+    ${ficha('sinpart','Sin asistente ligado',sinPart.length,'#2980B9')}
+    <div class="thc" style="cursor:pointer;${!memb26Filtro.estado?'border:1px solid var(--navy);':''}" onclick="memb26Filtrar('')"><div class="th-lbl">Todas</div><div class="th-val">${todas.length}</div></div>
+  </div>
+  <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+    <input type="text" placeholder="Buscar por nombre o correo…" value="${esc(memb26Filtro.q)}" oninput="memb26Filtro.q=this.value;memb26Pintar();" style="padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:12px;font-family:'Inter',sans-serif;min-width:240px;">
+    <a href="circulo-admin.html" target="_blank" rel="noopener" style="padding:8px 14px;border-radius:6px;font-size:12px;font-weight:600;border:1px solid var(--teal);color:var(--teal);text-decoration:none;">🔵 Dar de alta en Círculo ↗</a>
+  </div>
+  <div style="font-size:11px;color:var(--text3);margin-bottom:8px;">${filas.length} de ${todas.length}</div>
+  <div class="card" style="overflow-x:auto;">
+  <table style="width:100%;border-collapse:collapse;font-size:12px;">
+    <thead><tr style="background:var(--bg2,#f5f6f8);text-align:left;">
+      <th style="padding:8px 10px;">Socio</th><th>Membresía</th><th style="text-align:center;">Compra</th>
+      <th style="text-align:center;">Vence</th><th style="text-align:center;">Faltan</th>
+      <th style="text-align:center;">Asistente</th><th style="text-align:center;">Cursos</th><th></th>
+    </tr></thead>
+    <tbody>
+      ${filas.length===0?'<tr><td colspan="8" style="padding:18px;text-align:center;color:var(--text3);">Sin membresías con estos filtros.</td></tr>':''}
+      ${filas.map(m=>{
+        const d=memb26Dias(m);
+        const colorD=d==null?'var(--text3)':d<0?'#94a3b8':d<=30?'#E84040':d<=60?'#B8740A':'var(--text)';
+        const nCursos=m.academia_participante_id?(cursos[m.academia_participante_id]||0):null;
+        return `<tr style="border-top:1px solid var(--border);">
+          <td style="padding:8px 10px;font-weight:600;">${esc(m.nombre)}<div style="font-size:10px;color:var(--text3);font-weight:400;">${esc(m.email||'')}</div></td>
+          <td style="padding:8px 10px;"><span style="padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700;background:${m.membresia==='TOTAL'?'rgba(0,169,157,0.12)':'rgba(41,128,185,0.12)'};color:${m.membresia==='TOTAL'?'var(--teal)':'#2980B9'};">${esc(m.membresia||'')}</span></td>
+          <td style="padding:8px 10px;text-align:center;font-family:'JetBrains Mono',monospace;">${m.fecha_compra||'—'}</td>
+          <td style="padding:8px 10px;text-align:center;font-family:'JetBrains Mono',monospace;">${m.fecha_vencimiento||'—'}</td>
+          <td style="padding:8px 10px;text-align:center;font-family:'JetBrains Mono',monospace;font-weight:700;color:${colorD};">${d==null?'—':d<0?`vencida hace ${-d}d`:`${d} d`}</td>
+          <td style="padding:8px 10px;text-align:center;">${m.academia_participante_id
+            ?'<span style="color:#27AE60;font-weight:700;">✓ ligado</span>'
+            :'<span style="color:#B8740A;font-weight:700;">⚠ sin ligar</span>'}</td>
+          <td style="padding:8px 10px;text-align:center;font-family:'JetBrains Mono',monospace;${nCursos===0?'color:#E84040;font-weight:700;':''}">${nCursos==null?'—':nCursos}</td>
+          <td style="padding:8px 10px;text-align:right;white-space:nowrap;">
+            <button onclick="memb26AbrirLigar('${m.id}')" style="background:none;border:1px solid var(--border);border-radius:6px;padding:3px 10px;font-size:10px;cursor:pointer;">${m.academia_participante_id?'Cambiar':'Ligar asistente'}</button>
+            ${m.academia_participante_id?`<button onclick="academiaVerAsistente('${m.academia_participante_id}')" style="margin-left:4px;background:none;border:1px solid var(--teal);color:var(--teal);border-radius:6px;padding:3px 10px;font-size:10px;cursor:pointer;">Ver ficha</button>`:''}
+          </td></tr>`;
+      }).join('')}
+    </tbody>
+  </table></div>
+  ${sinPart.length?`<div style="margin-top:12px;font-size:11px;color:var(--text3);">⚠ ${sinPart.length} socio${sinPart.length===1?'':'s'} sin ficha de Asistente. Mientras no estén ligados no se puede validar que tengan sus cursos asignados — se intentó cruzar por correo y por nombre sin ninguna coincidencia real, así que hay que ligarlos a mano o darlos de alta como asistentes.</div>`:''}`;
+}
+function memb26Filtrar(k){ memb26Filtro.estado=(memb26Filtro.estado===k?'':k); memb26Pintar(); }
+// Modal de ligado: busca entre los asistentes ya existentes.
+function memb26AbrirLigar(id){
+  const esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const m=(window._memb26||[]).find(x=>x.id===id); if(!m) return;
+  document.getElementById('memb26Modal')?.remove();
+  const div=document.createElement('div');
+  div.id='memb26Modal';
+  div.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px;';
+  div.innerHTML=`<div style="background:#fff;border-radius:10px;max-width:560px;width:100%;max-height:80vh;overflow:auto;padding:20px;">
+    <div style="font-size:15px;font-weight:700;color:var(--navy);margin-bottom:4px;">Ligar a un asistente de Academia</div>
+    <div style="font-size:12px;color:var(--text3);margin-bottom:12px;">${esc(m.nombre)} · ${esc(m.email||'sin correo')}</div>
+    <input id="memb26Buscar" type="text" placeholder="Buscar asistente por nombre o correo…" oninput="memb26PintarCandidatos()" style="width:100%;padding:8px 12px;border:1px solid var(--border);border-radius:6px;font-size:12px;margin-bottom:10px;">
+    <div id="memb26Candidatos" style="font-size:12px;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+      ${m.academia_participante_id?`<button onclick="memb26Ligar('${m.id}',null)" style="background:none;border:1px solid #E84040;color:#E84040;border-radius:6px;padding:7px 14px;font-size:12px;cursor:pointer;">Quitar vínculo</button>`:''}
+      <button onclick="document.getElementById('memb26Modal').remove()" style="background:none;border:1px solid var(--border);border-radius:6px;padding:7px 14px;font-size:12px;cursor:pointer;">Cerrar</button>
+    </div></div>`;
+  document.body.appendChild(div);
+  window._memb26Ligando=id;
+  // Precarga el apellido para ahorrar tecleo.
+  const tok=String(m.nombre||'').trim().split(/\s+/).slice(-2).join(' ');
+  document.getElementById('memb26Buscar').value=tok;
+  memb26PintarCandidatos();
+}
+function memb26PintarCandidatos(){
+  const esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const q=(document.getElementById('memb26Buscar')?.value||'').trim().toLowerCase();
+  const cont=document.getElementById('memb26Candidatos'); if(!cont) return;
+  if(q.length<3){cont.innerHTML='<div style="color:var(--text3);">Escribe al menos 3 letras.</div>';return;}
+  const hits=(window._memb26Parts||[]).filter(p=>
+    (p.nombre||'').toLowerCase().includes(q)||(p.mail||'').toLowerCase().includes(q)).slice(0,25);
+  cont.innerHTML=hits.length?hits.map(p=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--border);">
+      <div><b>${esc(p.nombre)}</b><div style="font-size:10px;color:var(--text3);">${esc(p.mail||'')}</div></div>
+      <button onclick="memb26Ligar(window._memb26Ligando,'${p.id}')" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:4px 12px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;">Ligar</button>
+    </div>`).join(''):'<div style="color:var(--text3);">Sin asistentes que coincidan. Si nunca se ha inscrito a un curso, primero hay que darlo de alta como asistente.</div>';
+}
+async function memb26Ligar(id,participanteId){
+  const {error}=await sb.from('membresias_2026')
+    .update({academia_participante_id:participanteId,updated_at:new Date().toISOString()}).eq('id',id);
+  if(error){uiToast('No se pudo ligar: '+error.message,false);return;}
+  document.getElementById('memb26Modal')?.remove();
+  uiToast(participanteId?'Asistente ligado.':'Vínculo quitado.',true);
+  renderAcademiaMembresias2026();
 }
 
 // ── DASHBOARD (Jp, 2026-09-02): panorama rápido de qué está activo y qué se
