@@ -82,7 +82,52 @@ function nuevaClave() {
   return s;
 }
 
-function armarAccesoHtml({ nombre, curso, email, pass, loginUrl }) {
+// Bloque "Tu curso" / "Tus cursos": acepta uno o varios (Jp, 2026-12-16 — una
+// sola compra puede traer dos talleres y el acceso es el mismo para los dos).
+function bloqueCursos(cursos) {
+  const lista = (Array.isArray(cursos) ? cursos : [cursos]).filter(Boolean);
+  if (!lista.length) return '';
+  const titulo = lista.length > 1 ? 'Tus cursos' : 'Tu curso';
+  const filas = lista.map((c, i) => `<div style="font-size:20px;font-weight:700;color:#0d2b45;line-height:1.3;${i ? 'margin-top:10px;' : ''}">${esc(c)}</div>`).join('');
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 20px;">
+    <tr><td style="background:#f1f7f8;border-left:4px solid #0f8b8d;padding:14px 18px;border-radius:0 8px 8px 0;">
+      <div style="font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#0f8b8d;margin-bottom:4px;">${titulo}</div>
+      ${filas}
+    </td></tr></table>`;
+}
+
+// Aviso de curso agregado: el alumno YA tiene sus datos de acceso de una compra
+// anterior, así que este correo NO lleva contraseña — solo le dice qué se le
+// agregó y por dónde entrar.
+function armarCursoAgregadoHtml({ nombre, cursos, email, loginUrl }) {
+  const quien = esc((nombre || '').replace(/\s+/g, ' ').trim());
+  const lista = (Array.isArray(cursos) ? cursos : [cursos]).filter(Boolean);
+  const plural = lista.length > 1;
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef1f4;margin:0;padding:0;">
+  <tr><td align="center" style="padding:20px 12px;">
+    <table role="presentation" width="800" cellpadding="0" cellspacing="0" border="0" style="width:800px;max-width:800px;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;font-family:Arial,Helvetica,sans-serif;color:#111827;">
+      <tr><td align="center" style="background:#0d2b45;color:#ffffff;padding:26px 28px;border-radius:12px 12px 0 0;">
+        <div style="font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#9fc4d8;">Academia Innovaci</div>
+        <div style="font-size:24px;font-weight:700;margin-top:7px;">${plural ? 'Tus cursos nuevos ya están listos' : 'Tu curso nuevo ya está listo'}</div>
+      </td></tr>
+      <tr><td style="padding:26px 34px 30px;">
+        <p style="font-size:14.5px;line-height:1.6;margin:0 0 18px;">Hola${quien ? ' ' + quien : ''}, ya ${plural ? 'quedaron agregados' : 'quedó agregado'} a tu cuenta de la Academia:</p>
+        ${bloqueCursos(lista)}
+        <p style="font-size:14px;line-height:1.55;margin:0 0 12px;"><b>Entra con el mismo acceso de siempre</b> — es la misma cuenta para todos tus cursos. Tu usuario es <b>${esc(email)}</b> y la contraseña es la que ya tienes.</p>
+        <div style="text-align:center;margin:14px 0 18px;"><a href="${esc(loginUrl)}" style="display:inline-block;background:#0f8b8d;color:#ffffff;padding:13px 30px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px;">Iniciar sesión</a></div>
+        <p style="font-size:12px;color:#6b7280;margin:0 0 3px;">Si el botón no abre, entra aquí:</p>
+        <p style="font-size:12px;color:#0f8b8d;word-break:break-all;margin:0 0 16px;">${esc(loginUrl)}</p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top:1px solid #e5e7eb;">
+          <tr><td style="padding-top:16px;">
+            <p style="font-size:14px;color:#374151;margin:0;">¿Olvidaste tu contraseña? Responde a este correo y te la regeneramos.</p>
+            <p style="font-size:14px;color:#374151;margin:14px 0 0;">Un abrazo,<br><b style="color:#0d2b45;">Academia Innovaci</b></p>
+          </td></tr></table>
+      </td></tr>
+    </table>
+  </td></tr></table>`;
+}
+
+function armarAccesoHtml({ nombre, curso, cursos, email, pass, loginUrl }) {
   // Nombre completo (igual que la bienvenida): cortarlo al primer token dejaba
   // saludos como "Hola C." cuando el nombre trae tratamiento.
   const quien = esc((nombre || '').replace(/\s+/g, ' ').trim());
@@ -98,11 +143,7 @@ function armarAccesoHtml({ nombre, curso, email, pass, loginUrl }) {
       </td></tr>
       <tr><td style="padding:26px 34px 30px;">
         <p style="font-size:14.5px;line-height:1.6;margin:0 0 18px;">Hola${quien ? ' ' + quien : ''}, tu lugar en la Academia ya está listo.</p>
-        ${curso ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 20px;">
-          <tr><td style="background:#f1f7f8;border-left:4px solid #0f8b8d;padding:14px 18px;border-radius:0 8px 8px 0;">
-            <div style="font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#0f8b8d;margin-bottom:4px;">Tu curso</div>
-            <div style="font-size:20px;font-weight:700;color:#0d2b45;line-height:1.3;">${esc(curso)}</div>
-          </td></tr></table>` : ''}
+        ${bloqueCursos(cursos && cursos.length ? cursos : curso)}
         <p style="font-size:14px;line-height:1.55;margin:0 0 12px;">Entra con estos datos:</p>
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 18px;">
           ${celda('Usuario (correo)', `<b>${esc(email)}</b>`)}
@@ -145,13 +186,62 @@ export default async function handler(req, res) {
     const id = String(body.inscripcion_id || '');
     if (!uuidRe.test(id)) return res.status(400).json({ ok: false, error: 'Falta inscripcion_id' });
 
-    const insc = (await sbGet(`academia_inscripciones?id=eq.${id}&select=id,atencion,odoo_partner_id,participante:participante_id(nombre,mail,telefono),generacion:generacion_id(curso:curso_id(nombre))`))[0];
+    const insc = (await sbGet(`academia_inscripciones?id=eq.${id}&select=id,atencion,odoo_partner_id,participante_id,created_at,participante:participante_id(nombre,mail,telefono),generacion:generacion_id(curso:curso_id(nombre))`))[0];
     if (!insc) return res.status(200).json({ ok: false, error: 'No se encontró la inscripción' });
     const nombre = (insc.participante && insc.participante.nombre) || '';
     const email = limpio(insc.participante && insc.participante.mail);
     const tel = limpio(insc.participante && insc.participante.telefono);
     const curso = insc.generacion && insc.generacion.curso && insc.generacion.curso.nombre;
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(200).json({ ok: false, error: 'El alumno no tiene un correo válido en la App' });
+
+    // Jp, 2026-12-16 (MICHELLE ZURITA): compró el mismo día el taller de cierre
+    // de año de NOI y el de COI. La cadena bienvenida→accesos corre POR
+    // INSCRIPCIÓN, así que este endpoint se llamó dos veces con 6 s de
+    // diferencia y la segunda llamada le PISÓ la contraseña de la primera: le
+    // llegaron dos correos y solo servía el segundo. El acceso es a la
+    // plataforma, no al curso, así que la contraseña debe ser una sola.
+    //
+    // Dos candados, los dos necesarios:
+    //   A) LOTE — las inscripciones del mismo alumno creadas casi al mismo
+    //      tiempo y que todavía no tienen accesos enviados se juntan: un solo
+    //      correo que lista TODOS sus cursos, y se marcan todas como enviadas.
+    //   B) RECOMPRA — si al alumno ya se le mandaron sus datos antes (otro día,
+    //      otra compra), no se le regenera nada: se le manda un aviso corto con
+    //      el curso nuevo y se le recuerda entrar con el acceso que ya tiene.
+    //      Odoo guarda la contraseña cifrada, así que repetir la anterior en un
+    //      segundo correo es imposible — por eso el aviso no lleva contraseña.
+    const VENTANA_LOTE_MS = 15 * 60 * 1000;
+    let hermanas = [];
+    if (insc.participante_id) {
+      try {
+        hermanas = await sbGet(`academia_inscripciones?participante_id=eq.${insc.participante_id}`
+          + `&select=id,atencion,created_at,generacion:generacion_id(curso:curso_id(nombre))&order=created_at.asc`) || [];
+      } catch (e) { hermanas = []; }
+    }
+    const yaEnviada = (h) => !!(h && h.atencion && h.atencion.acceso_enviado_at);
+    const yaEnviadoAntes = hermanas.some((h) => h.id !== id && yaEnviada(h));
+    const t0 = new Date(insc.created_at || Date.now()).getTime();
+    const lote = hermanas.filter((h) => !yaEnviada(h)
+      && Math.abs(new Date(h.created_at || 0).getTime() - t0) <= VENTANA_LOTE_MS);
+    if (!lote.some((h) => h.id === id)) lote.unshift(insc);
+    const idsLote = [...new Set(lote.map((h) => h.id))];
+    const cursosLote = [...new Set(lote
+      .map((h) => h.generacion && h.generacion.curso && h.generacion.curso.nombre)
+      .filter(Boolean))];
+    if (curso && !cursosLote.includes(curso)) cursosLote.unshift(curso);
+
+    // Si ESTA inscripción ya quedó cubierta por el correo del lote (la cadena de
+    // su hermana corrió unos segundos antes y la marcó), no hay nada que mandar:
+    // el alumno ya recibió un correo que lista este curso. Se corta aquí, antes
+    // de tocar Odoo, para no gastar la llamada ni mandarle un correo repetido.
+    const forzarYa = body.forzar === true || body.forzar === 'true';
+    if (!forzarYa && insc.atencion && insc.atencion.acceso_enviado_at) {
+      return res.status(200).json({
+        ok: true, ya_cubierto: true, enviado_a: email,
+        acceso_enviado_at: insc.atencion.acceso_enviado_at,
+        mensaje: 'Los datos de acceso de este alumno ya se enviaron; este curso venía incluido en ese correo.',
+      });
+    }
 
     // Odoo
     const uid = await rpc(URL_, 'common', 'authenticate', [DB, LOGIN, KEY, {}]);
@@ -253,10 +343,49 @@ export default async function handler(req, res) {
     const forzar = body.forzar === true || body.forzar === 'true';
 
     // Si YA se conectó y no se fuerza, no le pisamos su contraseña: avisamos.
+    // (Se deja igual: desde la ficha, la app pregunta si quiere regenerarla.)
     if (usr && yaSeConecto && !forzar) {
       return res.status(200).json({
         ok: false, ya_activo: true, enviado_a: email, partner_id: pid,
         error: 'Este alumno ya tiene cuenta activa en la Academia (ya inició sesión antes), así que no le cambié su contraseña. Si la perdió, puedo regenerársela y reenviarla.',
+      });
+    }
+
+    // CANDADO B (recompra): ya se le mandaron sus datos de acceso antes y todavía
+    // no inicia sesión. Regenerar aquí le mataría la contraseña del correo
+    // anterior — que es justo lo que le pasó a MICHELLE ZURITA. Se le manda el
+    // aviso del curso nuevo, sin contraseña, y no se toca nada en Odoo.
+    if (usr && yaEnviadoAntes && !forzar) {
+      const loginUrl0 = `${ACADEMIA_URL}/web/login`;
+      const lower0 = (s) => String(s || '').trim().toLowerCase();
+      const esMail0 = (x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(x || ''));
+      const cc0 = [...new Set([CAPA, u.email].map(lower0).filter((x) => x && esMail0(x) && x !== lower0(email)))];
+      const r0 = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${RESEND}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: FROM, to: [email], cc: cc0, reply_to: CAPA,
+          subject: cursosLote.length > 1 ? '✅ Tus cursos nuevos ya están en tu cuenta' : '✅ Tu curso nuevo ya está en tu cuenta',
+          html: armarCursoAgregadoHtml({ nombre, cursos: cursosLote, email, loginUrl: loginUrl0 }),
+        }),
+      });
+      const rb0 = await r0.json().catch(() => ({}));
+      if (!r0.ok) return res.status(200).json({ ok: false, error: 'Resend: ' + (rb0.message || r0.status) });
+      const ahora0 = new Date().toISOString();
+      const porQuien0 = u.interno ? 'Automático (curso agregado)' : String(u.email || '');
+      for (const h of lote) {
+        await sbPatch(`academia_inscripciones?id=eq.${h.id}`, {
+          ...(h.id === id ? { odoo_partner_id: pid } : {}),
+          atencion: { ...(h.atencion || {}), acceso_enviado_at: ahora0, acceso_enviado_por: porQuien0, acceso_sin_password: true, acceso_cadena_error: null },
+        });
+        await fetch(`${SURL}/rest/v1/academia_notificaciones_envios`, {
+          method: 'POST', headers: { ...H(), Prefer: 'return=minimal' },
+          body: JSON.stringify({ inscripcion_id: h.id, tipo: 'acceso', enviada_en: ahora0 }),
+        }).catch(() => {});
+      }
+      return res.status(200).json({
+        ok: true, curso_agregado: true, sin_password: true, enviado_a: email, copia_a: cc0,
+        cursos: cursosLote, inscripciones: idsLote, partner_id: pid, user_id: usr.id,
       });
     }
 
@@ -343,7 +472,10 @@ export default async function handler(req, res) {
     // el envío: la copia es un extra, nunca motivo para no mandarle sus accesos.
     const esMail = (x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(x || ''));
     const cc = [...new Set([CAPA, u.email].map(lower).filter((x) => x && esMail(x) && x !== lower(email)))];
-    const html = armarAccesoHtml({ nombre, curso, email, pass, loginUrl });
+    // CANDADO A (lote): un solo correo con TODOS los cursos que entraron en la
+    // misma compra. Antes salía un correo por inscripción y cada uno traía una
+    // contraseña distinta.
+    const html = armarAccesoHtml({ nombre, curso, cursos: cursosLote, email, pass, loginUrl });
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${RESEND}`, 'Content-Type': 'application/json' },
@@ -352,14 +484,27 @@ export default async function handler(req, res) {
     const rb = await r.json().catch(() => ({}));
     if (!r.ok) return res.status(200).json({ ok: false, error: 'Resend: ' + (rb.message || r.status) });
 
-    // 6) Marca la inscripción
+    // 6) Marca TODAS las inscripciones del lote, no solo la que disparó la
+    // llamada: así la cadena de la hermana ve que sus accesos ya salieron y no
+    // vuelve a generar otra contraseña.
     const ahora = new Date().toISOString();
-    await sbPatch(`academia_inscripciones?id=eq.${id}`, {
-      odoo_partner_id: pid,
-      atencion: { ...(insc.atencion || {}), acceso_enviado_at: ahora, acceso_enviado_por: (u.interno ? 'Automático (tras la bienvenida)' : String(u.email || '')), acceso_cadena_error: null },
-    });
+    const porQuien = u.interno ? 'Automático (tras la bienvenida)' : String(u.email || '');
+    for (const h of lote) {
+      await sbPatch(`academia_inscripciones?id=eq.${h.id}`, {
+        ...(h.id === id ? { odoo_partner_id: pid } : {}),
+        atencion: { ...(h.atencion || {}), acceso_enviado_at: ahora, acceso_enviado_por: porQuien, acceso_cadena_error: null },
+      });
+      await fetch(`${SURL}/rest/v1/academia_notificaciones_envios`, {
+        method: 'POST', headers: { ...H(), Prefer: 'return=minimal' },
+        body: JSON.stringify({ inscripcion_id: h.id, tipo: 'acceso', enviada_en: ahora }),
+      }).catch(() => {});
+    }
 
-    return res.status(200).json({ ok: true, enviado_a: email, copia_a: cc, ya_tenia_usuario: yaTeniaUsuario, regenerada: yaSeConecto, partner_id: pid, user_id: usr.id });
+    return res.status(200).json({
+      ok: true, enviado_a: email, copia_a: cc, ya_tenia_usuario: yaTeniaUsuario,
+      regenerada: yaSeConecto, cursos: cursosLote, inscripciones: idsLote,
+      partner_id: pid, user_id: usr.id,
+    });
   } catch (e) {
     return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
   }
