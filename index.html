@@ -8146,7 +8146,7 @@ async function renderCotizador(){
   const necesitaCuentas=!window._cartClientes||!window._cartClientes.length;
   const necesitaProspectos=!window._prospectos||!window._prospectos.length;
   const [{data:productos,error:errP},{data:planes,error:errPl},{data:precios,error:errPr},{data:descuentos,error:errD},cuentasExtra,prospectosExtra]=await Promise.all([
-    sb.from('cotizador_productos').select('*').eq('activo',true).order('nombre'),
+    sb.from('cotizador_productos').select('*').or('activo.eq.true,slug.eq.polizas').order('nombre'),
     sb.from('cotizador_planes').select('*').eq('activo',true).order('orden'),
     sb.from('cotizador_precios').select('*'),
     sb.from('cotizador_descuentos_distribuidor').select('*').order('fecha_inicio',{ascending:false}),
@@ -8167,7 +8167,7 @@ async function renderCotizador(){
     sb.from('cotizador_cursos_emp').select('*').eq('activo',true).order('orden'),
   ]);
   window._ceTarifas=ceTar||[]; window._ceCursos=ceCursos||[];
-  await c247Cargar();
+  await Promise.all([c247Cargar(),polCargar()]);
   // Jp, 2026-11-05: Timbres toma su descuento de Promociones (sección "Timbres y licencias nuevas"), no de la tabla de distribuidor.
   try{
     const hoyP=todayLocal();
@@ -8264,8 +8264,8 @@ function cotizadorPintar(){
   // muestran desde el primero que alcanza hacia los superiores (Jp, 2026-10-26:
   // "si necesita 3, se le muestra Empresarial, pero también se le puede
   // mostrar Corporativo" — para comparar, no solo el exacto).
-  const esTS=producto.slug==='ts-plus', esCE=producto.slug==='curso-empresarial', esC247=producto.slug==='cursos-247';
-  const planesAplican=(esTS||esCE||esC247)?[]:planesProducto.filter(p=>p.capacidad_cubierta==null||p.capacidad_cubierta>=n);
+  const esTS=producto.slug==='ts-plus', esCE=producto.slug==='curso-empresarial', esC247=producto.slug==='cursos-247', esPol=producto.slug==='polizas';
+  const planesAplican=(esTS||esCE||esC247||esPol)?[]:planesProducto.filter(p=>p.capacidad_cubierta==null||p.capacidad_cubierta>=n);
   // Jp, 2026-10-26 (4ta ronda): "no pude seleccionar qué paquete se iba a
   // cotizar" — antes se guardaba el primero que aplicaba sin preguntar. Ahora
   // hay botón "Elegir este plan" en cada tarjeta; si no hay nada elegido
@@ -8296,11 +8296,11 @@ function cotizadorPintar(){
       <div style="font-size:12px;color:var(--text3);">${producto.nombre}</div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="cartera-subtab" onclick="propCirculoAbrir()">📘 PDF Círculo Innovaci</button>
-    ${esDirector?(esC247?`<button class="cartera-subtab" onclick="c247AbrirAdmin()">⚙️ Fichas del PDF</button>`:esCE?`<button class="cartera-subtab" onclick="ceAbrirAdmin()">⚙️ Tarifas y cursos</button>`:esTS?`<button class="cartera-subtab" onclick="tsAbrirImplAdmin()">⚙️ Servicios de implementación</button>`:(pagoUnico?`<span style="font-size:11px;color:var(--text3);align-self:center;">El descuento de Timbres se configura en Promociones ("Timbres y licencias nuevas")</span>`:`<button class="cartera-subtab" onclick="cotizadorAbrirDescuentos()">⚙️ Descuentos de distribuidor</button>`)):''}</div>
+    ${esDirector?(esPol?`<span style="font-size:11px;color:var(--text3);align-self:center;">Textos y precios: Finanzas → Catálogo. Descuentos: Promociones.</span>`:esC247?`<button class="cartera-subtab" onclick="c247AbrirAdmin()">⚙️ Fichas del PDF</button>`:esCE?`<button class="cartera-subtab" onclick="ceAbrirAdmin()">⚙️ Tarifas y cursos</button>`:esTS?`<button class="cartera-subtab" onclick="tsAbrirImplAdmin()">⚙️ Servicios de implementación</button>`:(pagoUnico?`<span style="font-size:11px;color:var(--text3);align-self:center;">El descuento de Timbres se configura en Promociones ("Timbres y licencias nuevas")</span>`:`<button class="cartera-subtab" onclick="cotizadorAbrirDescuentos()">⚙️ Descuentos de distribuidor</button>`)):''}</div>
   </div>
 
-  ${esTS?tsControlesHtml(producto):''}${esCE?ceControlesHtml(producto):''}${esC247?c247ControlesHtml(producto):''}
-  ${(esTS||esCE||esC247)?'':`<div class="card" style="padding:16px 18px;margin-bottom:16px;">
+  ${esTS?tsControlesHtml(producto):''}${esCE?ceControlesHtml(producto):''}${esC247?c247ControlesHtml(producto):''}${esPol?polControlesHtml():''}
+  ${(esTS||esCE||esC247||esPol)?'':`<div class="card" style="padding:16px 18px;margin-bottom:16px;">
     <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;">
       <div>
         <div style="font-size:11px;color:var(--text3);margin-bottom:4px;">${producto.etiqueta_capacidad||'¿Cuántas empresas (RFCs) necesita el cliente?'}</div>
@@ -8344,9 +8344,9 @@ function cotizadorPintar(){
     <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
       <button class="cartera-subtab" style="background:var(--navy);color:#fff;" onclick="cotizadorGuardar(false)">💾 Guardar cotización</button>
       <button class="cartera-subtab" onclick="cotizadorGuardar(true)">🎯 Guardar y crear oportunidad en Negocios</button>
-      <button class="cartera-subtab" style="background:var(--teal);color:#fff;" onclick="propGenerarActual()">📄 Propuesta PDF</button>
+      <button class="cartera-subtab" style="background:var(--teal);color:#fff;" onclick="propGenerarActual()">${esPol?'📄 Cotización PDF':'📄 Propuesta PDF'}</button>
     </div>
-    <div style="font-size:10px;color:var(--text3);margin-top:6px;">Plan que se guarda: <b ${(esTS||esCE||esC247)?'data-ts-plan':''}>${esC247?((c247Calcular()||{}).titulo||'—'):esCE?((ceCalcular()||{}).titulo||'—'):esTS?((tsCalcular()||{}).titulo||'— elige una opción'):((planesAplican.find(p=>p.id===cotizPlanSeleccionado)||{}).nombre||'—')}</b> · Si no ligas a nadie, queda como cotización de consulta.</div>
+    <div style="font-size:10px;color:var(--text3);margin-top:6px;">Plan que se guarda: <b ${(esTS||esCE||esC247||esPol)?'data-ts-plan':''}>${esPol?((polCalcular()||{}).titulo||'—'):esC247?((c247Calcular()||{}).titulo||'—'):esCE?((ceCalcular()||{}).titulo||'—'):esTS?((tsCalcular()||{}).titulo||'— elige una opción'):((planesAplican.find(p=>p.id===cotizPlanSeleccionado)||{}).nombre||'—')}</b> · Si no ligas a nadie, queda como cotización de consulta.</div>
   </div>
 
   <div class="card" style="padding:16px 18px;margin-top:16px;">
@@ -8459,14 +8459,17 @@ async function cotizadorRecienteCrearOportunidad(cotizId){
       cliente:r.cliente_cartera_id?(r.clientes_cartera?.razon_social||''):(r.prospectos?.nombre||''),
       cliente_cartera_id:r.cliente_cartera_id||null, prospecto_app_id:r.prospecto_app_id||null,
     });
+    if(r.detalle?.producto==='polizas') await polAplicarANegocio(productoTxt,r.detalle.subtotal_con_descuento,montoTxt);
     return;
   }
   window._cotizVinculandoId=cotizId;
   await agregarFilaPipe();
   const inProducto=document.getElementById('pProducto'), inMonto=document.getElementById('pMonto');
+  const producto=(window._cotizProductos||[]).find(p=>p.id===r.producto_id)||{};
   if(producto.slug==='cursos-247'){ const pt=document.getElementById('pTipo'); if(pt){ pt.value='24/7'; if(typeof catProyPintar==='function') catProyPintar(productoTxt); } }
   if(inProducto) inProducto.value=productoTxt;
   if(inMonto) inMonto.value=montoTxt.toFixed(2);
+  if(r.detalle?.producto==='polizas') await polAplicarANegocio(productoTxt,r.detalle.subtotal_con_descuento,montoTxt);
   if(r.cliente_cartera_id){
     await pipeMostrarCuentaLigada(r.cliente_cartera_id,r.clientes_cartera?.razon_social||'');
   } else if(r.prospecto_app_id){
@@ -8751,6 +8754,222 @@ function ceResumenHtml(){
   </div>`;
 }
 // ══════════════════════════════════════════════════════════════════════════════
+// COTIZADOR — Pólizas (Jp, 2026-12-22). Se elige póliza y año, el motivo del
+// descuento (renovación o promoción) y sale un PDF de UNA hoja: beneficios, para
+// quién es, inversión y fechas. Textos y precios salen del catálogo (catalogo_items);
+// los descuentos, de Promociones y del precio mínimo. Es la MISMA regla con la que se
+// revisa la solicitud de factura (solEvaluarMatch): lo que aquí se cotiza, allá pasa.
+// El producto 'polizas' está con activo=false en cotizador_productos a propósito:
+// así una versión vieja de la app no muestra una pestaña que no sabe pintar.
+// ══════════════════════════════════════════════════════════════════════════════
+let polBase='POL-MI-EMPRESA', polAnio=null, polMotivo='ninguno', polPct=null, polPromoSel=0, polPromoNom='', polPromoIni='', polPromoFin='';
+window._polItems=[]; window._polVig=null; window._polVigDe=null;
+const POL_TAG={'POL-EMPRENDEDOR':'emp','POL-PROFESIONISTA':'pro','POL-MI-EMPRESA':'emp2','POL-INFINITO':'inf','POL-ELITE':'eli'};
+const POL_COLOR={'POL-EMPRENDEDOR':'#5b6b7d','POL-PROFESIONISTA':'#00877E','POL-MI-EMPRESA':'#0D2240','POL-INFINITO':'#1565a0','POL-ELITE':'#141f2b'};
+const _polR=n=>Math.round(n*100)/100;
+const _polF=f=>_propFechaLarga(new Date(String(f).slice(0,10)+'T12:00:00'));
+function _polMas(f,dias){ const d=new Date(f+'T12:00:00'); d.setDate(d.getDate()+dias); return d.toLocaleDateString('en-CA'); }
+async function polCargar(){
+  try{
+    const cods=[]; Object.keys(POL_TAG).forEach(b=>cods.push(b,b+'-2027',b+'-2028'));
+    const [{data,error}]=await Promise.all([
+      sb.from('catalogo_items').select('id,codigo,nombre,precio_con_iva,precio_minimo_sin_iva,anio_vigencia,vigente_desde,vigente_hasta,descripcion_comercial,incluye').in('codigo',cods).eq('activo',true),
+      solPreciosCargar()]);
+    if(error) throw error;
+    const hoy=todayLocal();
+    window._polItems=(data||[]).filter(x=>Number(x.precio_con_iva)>0&&(!x.vigente_hasta||x.vigente_hasta>=hoy)).map(x=>({...x,base:x.codigo.replace(/-20\d\d$/,''),anio:Number(x.anio_vigencia)}));
+    const an=polAnios(); if(!an.includes(polAnio)) polAnio=an[0]||null;
+  }catch(e){ console.error('polizas cotizador',e); window._polItems=[]; }
+}
+function polAnios(){ return [...new Set((window._polItems||[]).map(x=>x.anio))].sort(); }
+function polItem(){ return (window._polItems||[]).find(x=>x.base===polBase&&x.anio===polAnio)||null; }
+// Separa la descripción del catálogo en sus partes
+function polTextos(it){
+  const d=String(it.descripcion_comercial||'').replace(/\r/g,''), par=d.split(/\n\s*\n/).map(t=>t.trim()).filter(Boolean);
+  return {frase:par[0]||'',intro:(par[1]&&!/^(Con el nivel|Para quién es)/i.test(par[1]))?par[1]:'',
+    nivel:(/Con el nivel (.+?) obtienes/i.exec(d)||[])[1]||'',
+    beneficios:String(it.incluye||'').split('\n').map(t=>t.replace(/^\s*[•\-]\s*/,'').trim()).filter(Boolean),
+    para:((/Para quién es:\s*([\s\S]+)$/i.exec(d)||[])[1]||'').trim()};
+}
+// Promociones vigentes HOY en Finanzas → Promociones
+function polPromos(tipos){
+  const hoy=todayLocal(), tag=POL_TAG[polBase], nom={nuevas:'Cliente nuevo',renov:'Renovación',recup:'Recuperación',upgrade:'Subir de póliza'};
+  const mes=f=>new Date(f+'T12:00:00').toLocaleDateString('es-MX',{month:'long',year:'numeric'});
+  return tipos.flatMap(t=>(_solPromos||[]).filter(p=>p.seccion==='polizas_'+t+'_'+tag&&Number(p.descuento)>0&&(p.permanente||((!p.fecha_inicio||p.fecha_inicio<=hoy)&&(!p.fecha_fin||p.fecha_fin>=hoy))))
+    .map(p=>{ const n=String(p.notas||'').trim(), ini=p.permanente?null:p.fecha_inicio, fin=p.permanente?null:p.fecha_fin;
+      return {tipo:t,tipoTxt:nom[t],pct:Number(p.descuento),ini,fin,nombre:(n&&n.length<=40)?n:(ini?'Promoción de '+mes(ini):'Promoción vigente')}; }))
+    .sort((a,b)=>b.pct-a.pct);
+}
+function polTemporada(p){ return p.ini&&p.fin?`del ${_polF(p.ini)} al ${_polF(p.fin)}`:p.fin?`hasta el ${_polF(p.fin)}`:''; }
+function polCalcular(){
+  const it=polItem(); if(!it) return {error:'No hay pólizas con precio en el catálogo.'};
+  const hoy=todayLocal(), esDir=userProfile?.rol==='director', lista=Number(it.precio_con_iva);
+  const piso=_polR(Number(it.precio_minimo_sin_iva||0)*1.16), pisoPct=piso>0?Math.max(0,Math.round((1-piso/lista)*1000)/10):0;
+  const vence=window._polVig?.fecha_vencimiento||null, avisos=[]; let tope=0, promo=null, porVencer=false;
+  if(polMotivo==='renovacion'){
+    const pr=polPromos(['renov'])[0]||null, grande=['emp2','inf','eli'].includes(POL_TAG[polBase]);
+    const ant=(grande&&it.anio>=2027&&vence)?pisoPct:0, prT=pr?Math.min(pr.pct,pisoPct||pr.pct):0;
+    tope=Math.max(ant,prT); if(prT>ant) promo=pr; porVencer=ant>0&&!promo;
+    if(grande&&it.anio>=2027&&!vence&&!promo) avisos.push(window._cotizCuentaId?'Esta cuenta no tiene una póliza de soporte vigente en la app, así que no aplica el descuento por renovación.':'Liga la cuenta del cliente (abajo) para confirmar que su póliza sigue vigente y aplicar el descuento por renovación.');
+    else if(!tope) avisos.push('Hoy no hay descuento de renovación para esta póliza. Se cotiza a precio de lista.');
+  } else if(polMotivo==='promocion'){
+    const l=polPromos(['nuevas','recup','upgrade']); promo=l[polPromoSel]||l[0]||null;
+    if(promo) tope=Math.min(promo.pct,pisoPct||promo.pct);
+    else avisos.push('Hoy no hay ninguna promoción de esta póliza en Finanzas → Promociones.');
+    if(!promo&&esDir&&polPromoNom.trim()) promo={tipo:'',tipoTxt:'',nombre:polPromoNom.trim(),ini:polPromoIni||null,fin:polPromoFin||null,pct:0};
+  }
+  if(promo&&promo.pct>tope+0.05) avisos.push(`La promoción es de ${promo.pct}%, pero el precio mínimo de esta póliza solo permite ${tope}%.`);
+  const pct=polMotivo==='ninguno'?0:Math.min(100,Math.max(0,polPct==null||polPct===''?tope:(parseFloat(polPct)||0)));
+  const excede=pct>tope+0.05; let error=null;
+  if(excede&&!esDir) error=`El descuento máximo hoy es ${tope}%. Para dar más, pídele autorización a Dirección.`;
+  else if(excede){ avisos.push(`Pasa del máximo permitido (${tope}%). Solo tú, como Dirección, puedes generarla así.`);
+    if(polMotivo==='promocion'&&!promo) error='Escribe el nombre de la promoción para que salga en la cotización.'; }
+  // Vigencia: 15 días, sin pasar del fin de la promoción, del vencimiento de su póliza ni del precio del año
+  const desde=(it.vigente_desde&&it.vigente_desde>hoy)?it.vigente_desde:hoy;
+  let vig=_polMas(desde,PROP_VIGENCIA_DIAS), porque='';
+  const corta=(f,t)=>{ if(f&&f<vig){ vig=f; porque=t; } };
+  corta(it.vigente_hasta,'es el último día del precio '+it.anio);
+  if(pct>0&&promo) corta(promo.fin,'es el último día de la promoción');
+  if(pct>0&&polMotivo==='renovacion'&&vence) corta(vence,'es cuando vence su póliza actual');
+  if(!error&&vig<desde) error=`El precio ${it.anio} empieza el ${_polF(desde)}, pero este descuento termina antes (${_polF(vig)}). Cotiza con el precio ${it.anio-1}.`;
+  const total=_polR(lista*(1-pct/100)), sub2=_polR(total/1.16), subtotal=_polR(lista/1.16), descuento=_polR(subtotal-sub2), iva=_polR(total-sub2);
+  let motivoTxt='';
+  if(pct>0&&polMotivo==='renovacion') motivoTxt='Descuento por renovación'+(promo?` · ${promo.nombre}${polTemporada(promo)?', válida '+polTemporada(promo):''}`:'')+(vence?`. Válido si pagas antes de que venza tu póliza actual (${_polF(vence)})`:'');
+  if(pct>0&&polMotivo==='promocion'&&promo) motivoTxt=`Descuento por promoción · ${promo.nombre}${polTemporada(promo)?', válida '+polTemporada(promo):''}`;
+  const T=polTextos(it), titulo=it.nombre;
+  const detalle={producto:'polizas',codigo:it.codigo,base:it.base,anio:it.anio,titulo,productoTxt:it.nombre,...T,lista_con_iva:lista,subtotal_sin_iva:subtotal,
+    descuento_pct:pct,descuento,subtotal_con_descuento:sub2,iva_monto:iva,total,con_iva:true,motivo:pct>0?polMotivo:(polMotivo==='renovacion'?'renovacion':'ninguno'),motivo_txt:motivoTxt,
+    promocion:pct>0&&promo?{nombre:promo.nombre,tipo:promo.tipo,ini:promo.ini,fin:promo.fin}:null,poliza_actual_vence:vence,emision:hoy,precio_desde:desde>hoy?desde:null,vigencia:vig,sobre_maximo:excede||undefined};
+  return {error,avisos,it,T,lista,tope,pisoPct,pct,promo,vence,vig,porque,desde,total,sub2,subtotal,descuento,iva,descPct:pct,motivoTxt,
+    titulo,periodicidadDb:'anual',periodoLabel:'Anual',mensualRef:total,productoTxt:it.nombre,detalle};
+}
+function polElegirMotivo(m){ polMotivo=m; polPct=null; polPromoSel=0; cotizadorPintar(); }
+function polControlesHtml(){
+  const its=(window._polItems||[]).filter(x=>x.anio===polAnio).sort((a,b)=>Number(a.precio_con_iva)-Number(b.precio_con_iva));
+  if(!its.length) return '<div style="padding:16px;color:#c0392b;">No se pudieron cargar las pólizas del catálogo. Recarga la página.</div>';
+  const c=polCalcular(), esDir=userProfile?.rol==='director', inS='padding:7px 8px;border:1px solid var(--border);border-radius:var(--radsm);font-size:13px;';
+  const btn=(on,tx,cl)=>`<button class="cartera-subtab ${on?'active':''}" style="${on?'background:var(--navy);color:#fff;':''}" onclick="${cl}">${tx}</button>`;
+  const et=t=>`<div style="font-size:11px;color:var(--text3);margin-bottom:4px;">${t}</div>`;
+  const prs=polMotivo==='promocion'?polPromos(['nuevas','recup','upgrade']):[];
+  return `<div class="card" style="padding:16px 18px;margin-bottom:16px;">
+    <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px;">
+      <div>${et('Precio del año')}<div style="display:flex;gap:6px;">${polAnios().map(a=>btn(a===polAnio,a,`polAnio=${a};polPct=null;cotizadorPintar();`)).join('')}</div></div>
+      <div>${et('¿Lleva descuento?')}<div style="display:flex;gap:6px;flex-wrap:wrap;">${[['ninguno','Sin descuento'],['renovacion','Por renovación'],['promocion','Por promoción']].map(([k,n])=>btn(polMotivo===k,n,`polElegirMotivo('${k}')`)).join('')}</div></div>
+      ${prs.length>1?`<div>${et('Promoción')}<select onchange="polPromoSel=+this.value;polPct=null;cotizadorPintar();" style="${inS}">${prs.map((p,i)=>`<option value="${i}" ${i===polPromoSel?'selected':''}>${_pesc(p.tipoTxt)} · ${p.pct}%</option>`).join('')}</select></div>`:''}
+      ${polMotivo!=='ninguno'?`<div>${et(`% de descuento (máximo ${c.tope||0}%)`)}<input type="number" id="polPctInp" min="0" max="100" step="0.5" value="${c.pct||0}" style="width:92px;${inS}" oninput="polPct=this.value;polRepintar();"></div>`:''}
+      ${polMotivo==='promocion'&&!prs.length&&esDir?`<div>${et('Nombre de la promoción (solo Dirección)')}<input type="text" value="${_pesc(polPromoNom).replace(/"/g,'&quot;')}" style="width:190px;${inS}" oninput="polPromoNom=this.value;polRepintar();"></div>
+        <div>${et('Desde')}<input type="date" value="${polPromoIni}" style="${inS}" onchange="polPromoIni=this.value;polRepintar();"></div><div>${et('Hasta')}<input type="date" value="${polPromoFin}" style="${inS}" onchange="polPromoFin=this.value;polRepintar();"></div>`:''}
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;">
+      ${its.map(x=>{ const on=x.base===polBase; return `<button onclick="polBase='${x.base}';polPct=null;polPromoSel=0;cotizadorPintar();" style="text-align:left;cursor:pointer;background:${on?'#eef6f6':'#fff'};border:2px solid ${on?'var(--teal)':'var(--border)'};border-radius:10px;padding:10px 12px;font-family:inherit;">
+        <div style="font-size:12px;font-weight:700;color:var(--navy);">${_pesc(x.nombre.replace(/^Póliza\s+/,'').replace(/\s+20\d\d$/,''))}</div><div style="font-size:16px;font-weight:800;color:var(--navy);margin-top:3px;">${fmt(x.precio_con_iva)}</div><div style="font-size:10px;color:var(--text3);">al año, IVA incluido</div></button>`; }).join('')}
+    </div>
+  </div><div id="polResumen" style="margin-bottom:18px;">${polResumenHtml(c)}</div>`;
+}
+function polRepintar(){ const c=polCalcular(), el=document.getElementById('polResumen'); if(el) el.innerHTML=polResumenHtml(c); }
+function polResumenHtml(c){
+  if(!c.it) return `<div style="padding:16px;color:#c0392b;">${c.error}</div>`;
+  const fila=(a,b,s='')=>`<div style="display:flex;justify-content:space-between;gap:12px;font-size:12px;padding:2px 0;${s}"><span>${a}</span><span style="white-space:nowrap;">${b}</span></div>`;
+  return `<div class="card" style="padding:16px 18px;">
+    <div style="font-size:14px;font-weight:700;color:var(--navy);">${_pesc(c.titulo)}</div><div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${_pesc(c.T.frase)}</div>
+    ${c.error?`<div style="background:#fdecea;color:#a5281b;border-radius:8px;padding:9px 12px;font-size:12px;margin-bottom:10px;">⛔ ${_pesc(c.error)}</div>`:''}
+    ${c.avisos.map(a=>`<div style="background:#fff6e5;color:#8a5a00;border-radius:8px;padding:9px 12px;font-size:12px;margin-bottom:10px;">⚠️ ${_pesc(a)}</div>`).join('')}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:18px;">
+      <ul style="margin:0;padding-left:18px;font-size:12px;line-height:1.5;">${c.T.beneficios.map(b=>`<li>${polNegritas(b)}</li>`).join('')}</ul>
+      <div><div style="padding:10px 12px;background:var(--bg2,#f5f6f8);border-radius:8px;">
+        ${fila('Precio de lista',fmt(c.subtotal))}${c.pct>0?fila(`Descuento ${c.pct}%`,'-'+fmt(c.descuento),'color:var(--teal);')+fila('Subtotal',fmt(c.sub2)):''}${fila('IVA (16%)',fmt(c.iva),'color:var(--text3);')}
+        ${fila('Total al año',fmt(c.total),'font-size:15px;font-weight:800;color:var(--navy);border-top:1px solid var(--border);padding-top:5px;margin-top:4px;')}</div>
+        ${c.motivoTxt?`<div style="font-size:11px;color:var(--teal);font-weight:600;margin-top:8px;">${_pesc(c.motivoTxt)}.</div>`:''}
+        ${c.error?'':`<div style="font-size:11px;color:var(--text2);margin-top:8px;">Cotización válida ${c.desde>todayLocal()?'del '+_polF(c.desde)+' al ':'hasta el '}<b>${_polF(c.vig)}</b>${c.porque?` (${c.porque})`:''}.</div>`}</div>
+    </div></div>`;
+}
+// Al ligar una cuenta se busca hasta cuándo está vigente su póliza de soporte
+async function polBuscarVigente(cuentaId){
+  window._polVig=null; window._polVigDe=cuentaId||null;
+  if(cuentaId){
+    const hoy=todayLocal();
+    const {data,error}=await sb.from('clientes_polizas').select('id,fecha_vencimiento,polizas_catalogo!inner(nombre,categoria)').eq('cliente_cartera_id',cuentaId)
+      .eq('estatus','VIGENTE').eq('polizas_catalogo.categoria','ASPEL').gte('fecha_vencimiento',hoy).lte('fecha_inicio',hoy).order('fecha_vencimiento').limit(1);
+    if(error) console.error('poliza vigente',error);
+    if(window._polVigDe!==cuentaId) return;
+    window._polVig=(data&&data[0])||null;
+  }
+  if(cotizProductoSlug!=='polizas') return;
+  polPct=null; cotizadorPintar();
+  const l=document.getElementById('cotizLigadoA');
+  if(l&&window._polVig) l.innerHTML+=`<div data-polvig style="font-size:11px;color:var(--teal);">Póliza vigente ${_pesc(window._polVig.polizas_catalogo?.nombre||'')}: vence el ${cotizFechaCorta(window._polVig.fecha_vencimiento)}</div>`;
+}
+// Deja la póliza como Partida 1 ya ligada al catálogo, con su descuento
+async function polAplicarANegocio(nombre,subtotal,total){
+  const pt=document.getElementById('pTipo'), inp=document.getElementById('pProducto'); if(!pt||!inp) return;
+  try{ await catProyCargar(); }catch(e){}
+  pt.value='Póliza'; inp.value=nombre; catProyPintar(nombre);
+  const m=document.querySelector('#pPartida1Precios .ptMonto'); if(m){ m.value=subtotal; pipeSubCambio(document.getElementById('pPartida1Precios')); }
+  const mt=document.getElementById('pMonto'); if(mt) mt.value=Number(total).toFixed(2);
+  const st=document.getElementById('pSubtotal'); if(st) st.value=Number(subtotal).toFixed(2);
+}
+function polNegritas(b){
+  const t=_pesc(b);
+  const m=/^(\d+ horas adicionales|\d+ horas de soporte técnico remoto|\d+ resguardos al año|Garantía técnica|Grupo (?:exclusivo )?de WhatsApp|Resguardos quincenales en la nube|Servicios básicos de TS-Plus|Membresía al Círculo Innovaci|Membresía Academia Innovaci|[^:]{3,70}:)/.exec(t);
+  return m?`<b>${m[1]}</b>${t.slice(m[1].length)}`:t;
+}
+function propPolizaAbrir(P){
+  const d=P.poliza, col=POL_COLOR[d.base]||'#0D2240', B=d.beneficios||[];
+  const saca=re=>{ const i=B.findIndex(b=>re.test(b)); return i<0?null:{i,m:re.exec(B[i]),t:B[i]}; };
+  const h=saca(/^(\d+) horas de soporte técnico remoto/), t=saca(/^Tiempo estimado de contacto.*?de (\d+ a \d+) horas hábiles/), ho=saca(/^Horario(?: preferencial)?:\s*(.+)$/);
+  const extra=h?h.t.replace(/^[^.]*\.\s*/,''):'';
+  const quita=[h,t,ho].filter(Boolean).map(x=>x.i);
+  let lista=B.map((b,i)=>quita.includes(i)?null:b); if(extra&&h) lista[h.i]=extra.replace(/^Puedes usar/,'De tus horas, puedes usar');
+  lista=lista.filter(Boolean);
+  const hor=ho?ho.m[1].replace(/\.$/,'').split(/ y (?=sábados)/):[];
+  const cards=[h&&['Horas incluidas',h.m[1]+' horas','de soporte técnico remoto al año'],t&&['Tiempo estimado de contacto',t.m[1]+' horas','hábiles, para que te contacte tu asesor de soporte'],
+    ho&&['Horario de atención',hor[0].replace(/^lunes/,'Lunes'),hor[1]?'y '+hor[1]:'']].filter(Boolean);
+  const nom=d.titulo.replace(/^Póliza\s+/,'').replace(/\s+N\d\b/,'').replace(/\s+20\d\d$/,'');
+  const vig=d.vigencia, vigTxt=d.precio_desde?`del ${_polF(d.precio_desde)} al ${_polF(vig)}`:`hasta el ${_polF(vig)}`;
+  const html=`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Cotización ${_pesc(d.titulo)} — ${_pesc(P.cliente||'Innovaci')}</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet"><style>${_propCss()}
+.page{padding:11mm 15mm 8mm;height:296mm;min-height:0;overflow:hidden}
+.pt{background:${col};color:#fff;border-radius:12px;padding:16px 22px;margin:12px 0 10px}
+.pt small{letter-spacing:.14em;text-transform:uppercase;font-size:10px;font-weight:700;opacity:.85}
+.pt .n{display:flex;justify-content:space-between;align-items:center;gap:14px}
+.pt h1{margin:3px 0 4px;font-size:27px;line-height:1.1}
+.pt .nv{background:rgba(255,255,255,.16);border-radius:20px;padding:6px 14px;font-size:12px;font-weight:700;white-space:nowrap}
+.pt p{margin:0;font-size:13px;opacity:.95}
+.intro{font-size:12px;line-height:1.5;margin:0 0 10px;color:#33465a}
+.cd{display:grid;grid-template-columns:repeat(${cards.length||1},1fr);gap:9px;margin-bottom:4px}
+.cd div{border:1.5px solid ${col};border-radius:10px;padding:10px 12px}
+.cd span{display:block;font-size:9px;text-transform:uppercase;letter-spacing:.07em;color:#6b7c8e;font-weight:700}
+.cd b{display:block;font-size:19px;color:${col};line-height:1.2;margin:4px 0 2px}
+.cd b.s{font-size:12.5px;line-height:1.3}
+.cd i{font-style:normal;font-size:10.5px;color:#4a5b6d;line-height:1.35;display:block}
+.bn{list-style:none;padding:0;margin:4px 0 0;font-size:11.7px;line-height:1.42}
+.bn li{padding:4.5px 0 4.5px 21px;position:relative;border-bottom:1px solid #edf1f5;margin:0}
+.bn li:before{content:"✓";position:absolute;left:2px;color:#00A99D;font-weight:800}
+.quien{background:#effaf9;border-left:4px solid #00A99D;border-radius:0 8px 8px 0;padding:9px 14px;font-size:12px;line-height:1.45;margin-top:10px}
+.mot{font-size:11px;color:#00665f;background:#effaf9;border-radius:8px;padding:8px 12px;margin-top:8px;font-weight:600;line-height:1.4}
+.tot{width:100%;margin:4px 0 0}
+</style></head><body>
+<div class="bar"><span>Vista previa de la cotización — para guardar en PDF elige <b>"Guardar como PDF"</b> como destino.</span><button onclick="window.print()">🖨 Imprimir / Guardar PDF</button></div>
+<div class="page">
+  <div class="top"><img src="${PROP_LOGO}" alt="Innovaci"><div class="meta"><b>Cotización ${_pesc(P.folio)}</b><br>Fecha de emisión: <b>${_polF(d.emision)}</b><br>${d.precio_desde?'Vigencia':'Vigente'}: <b>${vigTxt}</b></div></div>
+  <div class="pt"><small>Póliza de soporte Siigo Aspel ${d.anio}</small><div class="n"><h1>${_pesc(nom)}</h1>${d.nivel?`<div class="nv">Nivel ${_pesc(d.nivel)}</div>`:''}</div><p>${_pesc(d.frase)}</p></div>
+  <div class="para" style="margin-bottom:9px"><div><span>Preparada para</span>${_pesc(P.cliente||'—')}</div><div><span>Tu asesor</span>${_pesc(P.vendedor||'Grupo Innovaci')}</div></div>
+  ${d.intro?`<p class="intro">${_pesc(d.intro)}</p>`:''}
+  <div class="cd">${cards.map(([a,b,x])=>`<div><span>${a}</span><b class="${b.length>12?'s':''}">${_pesc(b)}</b><i>${_pesc(x)}</i></div>`).join('')}</div>
+  <h2>Tus beneficios</h2><ul class="bn">${lista.map(b=>`<li>${polNegritas(b)}</li>`).join('')}</ul>
+  ${d.para?`<div class="quien"><b>Para quién es:</b> ${_pesc(d.para)}</div>`:''}
+  <h2>Tu inversión anual</h2>
+  <div class="tot"><div><span>${_pesc(d.titulo)} · precio de lista</span><span>${_pfmt(d.subtotal_sin_iva)}</span></div>
+    ${d.descuento_pct>0?`<div style="color:#00877E;font-weight:700"><span>Descuento ${Number(d.descuento_pct)}%</span><span>-${_pfmt(d.descuento)}</span></div><div><span>Subtotal</span><span>${_pfmt(d.subtotal_con_descuento)}</span></div>`:''}
+    <div><span>IVA (16%)</span><span>${_pfmt(d.iva_monto)}</span></div><div class="g"><span>Total, IVA incluido</span><span>${_pfmt(d.total)}</span></div></div>
+  ${d.motivo_txt?`<div class="mot">${_pesc(d.motivo_txt)}.</div>`:''}
+  <div class="cond">Precios en pesos mexicanos. Tu póliza dura 12 meses desde que la contratas, o hasta que se terminen las horas incluidas, lo que pase primero. El tiempo de contacto es una estimación y no es el tiempo de solución. Aplican las Políticas de Soporte ${d.anio} de Grupo Innovaci.</div>
+  ${_propFoot(P)}
+</div></body></html>`;
+  const w=window.open('','_blank'); if(!w){alert('El navegador bloqueó la ventana. Permite ventanas emergentes para este sitio e intenta otra vez.');return;}
+  w.document.open(); w.document.write(html); w.document.close();
+}
+// ══════════════════════════════════════════════════════════════════════════════
 // COTIZADOR — Cursos 24/7 (Jp, 2026-11-11). El vendedor elige curso y acceso (Esencial/Plus) del mismo
 // catálogo que Shopify (shopify_producto_map); el PRECIO se consulta en vivo a Shopify al cotizar
 // (api/shopify-precios-247.js) y, si Shopify no responde, se usa el último precio guardado y se avisa.
@@ -9032,6 +9251,10 @@ function propGenerarActual(){
       resumen:[['Conexiones solicitadas',c.detalle.conexiones],['Plan de usuarios',tsTierLabel(c.tier)],['Vigencia de la licencia',c.anios+' año'+(c.anios>1?'s':'')]],
       impl:c.impl.map(l=>({nombre:l.concepto,desc:((window._tsImpl||[]).find(x=>x.clave===l.clave)||{}).descripcion||''}))});
   }
+  if(producto.slug==='polizas'){
+    const c=polCalcular(); if(!c||c.error){alert(c?.error||'Elige una póliza.');return;}
+    return propPolizaAbrir({...base,poliza:c.detalle});
+  }
   if(producto.slug==='cursos-247'){
     const c=c247Calcular(); if(!c||c.error){alert(c?.error||'Elige un curso.');return;}
     return propAbrir({...base,..._prop247DeDetalle(c.detalle)});
@@ -9079,6 +9302,7 @@ function propGenerarDeReciente(id){
       resumen:[['Conexiones solicitadas',d.conexiones],['Plan de usuarios',tsTierLabel(d.usuarios)],['Vigencia de la licencia',d.anios+' año'+(d.anios>1?'s':'')]],
       impl:(d.impl||[]).map(l=>({nombre:l.concepto,desc:((window._tsImpl||[]).find(x=>x.clave===l.clave)||{}).descripcion||''}))});
   }
+  if(producto.slug==='polizas'&&d) return propPolizaAbrir({...base,poliza:d});
   if(producto.slug==='cursos-247'&&d) return propAbrir({...base,..._prop247DeDetalle(d)});
   if(producto.slug==='curso-empresarial'&&d) return propAbrir({...base,..._propCursoDeDetalle(d,d.iva_monto,d.total,d.con_iva)});
   const plan=(window._cotizPlanes||[]).find(p=>p.id===r.plan_id); if(!plan){alert('Esta cotización no tiene plan asociado.');return;}
@@ -9692,6 +9916,7 @@ function cotizadorFiltrarCuentas(){
   window._cotizCuentaId=null; window._cotizProspectoId=null;
   const ligadoA=document.getElementById('cotizLigadoA');
   if(ligadoA) ligadoA.innerHTML='';
+  window._polVig=null; window._polVigDe=null; if(cotizProductoSlug==='polizas') polRepintar();
   if(!q){box.style.display='none';box.innerHTML='';return;}
   const cuentas=(window._cartClientes||[]).filter(c=>(c.razon_social||'').toLowerCase().includes(q)).slice(0,8);
   const prospectos=(window._prospectos||[]).filter(p=>(p.nombre||'').toLowerCase().includes(q)).slice(0,8);
@@ -9708,6 +9933,7 @@ function cotizadorLigarCuenta(id,nombre){
   document.getElementById('cotizBuscarCuenta').value=nombre;
   document.getElementById('cotizSugerencias').style.display='none';
   document.getElementById('cotizLigadoA').innerHTML=`💼 Cuenta real: <b>${nombre}</b>`;
+  polBuscarVigente(id);
 }
 function cotizadorLigarProspecto(id,nombre){
   window._cotizProspectoId=id; window._cotizCuentaId=null;
@@ -9731,8 +9957,8 @@ async function cotizadorGuardar(crearOportunidad){
   // Jp, 2026-10-26 (4ta ronda): se guarda el plan que el usuario eligió con
   // el botón "Elegir este plan" (cotizPlanSeleccionado), no automáticamente
   // el más chico que aplica.
-  const esEspecial=producto.slug==='ts-plus'||producto.slug==='curso-empresarial'||producto.slug==='cursos-247';
-  const ts=producto.slug==='ts-plus'?tsCalcular():(producto.slug==='curso-empresarial'?ceCalcular():(producto.slug==='cursos-247'?c247Calcular():null));
+  const esEspecial=producto.slug==='ts-plus'||producto.slug==='curso-empresarial'||producto.slug==='cursos-247'||producto.slug==='polizas';
+  const ts=producto.slug==='ts-plus'?tsCalcular():(producto.slug==='curso-empresarial'?ceCalcular():(producto.slug==='cursos-247'?c247Calcular():(producto.slug==='polizas'?polCalcular():null)));
   if(producto.slug==='cursos-247'&&ts&&!ts.error&&ts.pr.fuente==='respaldo'&&!confirm('No se pudo consultar el precio vigente en Shopify. Se guardará con el ÚLTIMO PRECIO REGISTRADO ('+fmt(ts.pr.precio)+'). ¿Continuar?')) return;
   if(esEspecial&&(!ts||ts.error)){alert(ts?.error||'Completa la cotización primero.');return;}
   const planPrincipal=ts?{id:null,nombre:ts.titulo}:(planesAplican.find(p=>p.id===cotizPlanSeleccionado)||planesAplican[0]);
@@ -9741,7 +9967,7 @@ async function cotizadorGuardar(crearOportunidad){
   const notas=document.getElementById('cotizNotas')?.value||null;
   const payload={
     producto_id:producto.id, plan_id:planPrincipal.id, periodicidad:ts?ts.periodicidadDb:cotizPeriodo,
-    num_empresas_solicitadas:(producto.slug==='cursos-247'&&ts?ts.N:n), incluye_iva:(producto.slug==='cursos-247'?true:cotizConIva), detalle:ts?ts.detalle:null,
+    num_empresas_solicitadas:(producto.slug==='cursos-247'&&ts?ts.N:producto.slug==='polizas'?1:n), incluye_iva:(producto.slug==='cursos-247'||producto.slug==='polizas'?true:cotizConIva), detalle:ts?ts.detalle:null,
     precio_mensual_base:ts?ts.subtotal:parseFloat((window._cotizPrecios||[]).find(p=>p.plan_id===planPrincipal.id&&p.periodicidad===cotizPeriodo)?.precio_lista_mensual||0),
     descuento_pct_aplicado:c.descPct, precio_mensual_final:c.precioMensualFinal, precio_total_periodo:c.totalPeriodo,
     ahorro_total:c.ahorro, cliente_cartera_id:window._cotizCuentaId||null, prospecto_app_id:window._cotizProspectoId||null,
@@ -9771,6 +9997,7 @@ async function cotizadorGuardar(crearOportunidad){
       producto:productoTxt, monto_total:c.totalPeriodo, cliente:nombreCliente,
       cliente_cartera_id:window._cotizCuentaId||null, prospecto_app_id:window._cotizProspectoId||null,
     });
+    if(producto.slug==='polizas') await polAplicarANegocio(productoTxt,ts.sub2,ts.total);
     return;
   }
   window._cotizVinculandoId=data.id;
@@ -9778,6 +10005,7 @@ async function cotizadorGuardar(crearOportunidad){
   const inProducto=document.getElementById('pProducto'), inMonto=document.getElementById('pMonto');
   if(inProducto) inProducto.value=productoTxt;
   if(inMonto) inMonto.value=c.totalPeriodo.toFixed(2);
+  if(producto.slug==='polizas') await polAplicarANegocio(productoTxt,ts.sub2,ts.total);
   if(window._cotizCuentaId){
     await pipeMostrarCuentaLigada(window._cotizCuentaId,nombreCliente);
   } else if(window._cotizProspectoId){
@@ -11472,13 +11700,16 @@ async function catProyCargar(){
     // de soporte Aspel se toma de operaciones (ficha rica) abajo.
     const RUBRO_A_TIPO={'POLIZA ASPEL':'Póliza','POLIZA RESGUARDO':'Póliza','POLIZA TOTAL O ALIADO':'Póliza','CLOUD':'Servidor Cloud','SISTEMA ASPEL':'Licenciamiento Aspel','TIMBRES':'Timbres','CURSO EMPRESARIAL':'Curso Empresarial','SERVICIO POR EVENTO':'Servicio por Evento','SERVICIO DE ACTUALIZACIÓN':'Servicio por Evento','DESARROLLO CON TERCERO':'Servicio por Evento','RENTA ASPEL':'Suscripción Aspel','IT':'IT','CIRCULO INNOVACI':'Membresías'};
     const {data,error}=await sb.from('catalogo_items')
-      .select('codigo,nombre,familia,rubro_ingreso,precio_lista,precio_sin_iva,precio_con_iva,precio_promo_sin_iva,precio_promo_con_iva,promo_inicio,promo_fin,incluye,descripcion_comercial,requisitos_cliente,atributos')
+      .select('codigo,nombre,familia,rubro_ingreso,precio_lista,precio_sin_iva,precio_con_iva,precio_promo_sin_iva,precio_promo_con_iva,promo_inicio,promo_fin,incluye,descripcion_comercial,requisitos_cliente,atributos,precio_minimo_sin_iva,vigente_hasta')
       .eq('activo',true).order('nombre');
-    CAT_PROY=error?[]:((data||[]).filter(c=>RUBRO_A_TIPO[c.rubro_ingreso]).map(c=>({
+    // Jp, 2026-12-22: un precio vencido deja de ofrecerse solo. Se dan 7 días para terminar de
+    // enviar lo que se pagó a tiempo; el control de precio se fija en la fecha de pago.
+    const _limVig=(()=>{const d=new Date(todayLocal()+'T12:00:00');d.setDate(d.getDate()-7);return d.toISOString().slice(0,10);})();
+    CAT_PROY=error?[]:((data||[]).filter(c=>RUBRO_A_TIPO[c.rubro_ingreso]&&(!c.vigente_hasta||c.vigente_hasta>=_limVig)).map(c=>({
       tipo_servicio:RUBRO_A_TIPO[c.rubro_ingreso], nombre:c.nombre,
       grupo:(c.atributos&&(c.atributos.sistema||c.atributos.grupo))||c.familia||null,
       ...(x=>({precio:x.sin, precio_con:x.con, precio_origen:x.origenSin, precio_origen_con:x.origenCon, en_promo:x.enPromo}))(catPrecioEfectivo(c)), clave:c.codigo, solo_para:null, orden:0,
-      obs:c.incluye||c.descripcion_comercial, req:c.requisitos_cliente})));
+      obs:c.incluye||c.descripcion_comercial, minimo_con:Number(c.precio_minimo_sin_iva)>0?Math.round(Number(c.precio_minimo_sin_iva)*1.16*100)/100:null, req:c.requisitos_cliente})));
     // Jp, 2026-11-11: los cursos/talleres/diplomados se eligen del catálogo único (el mismo que Shopify),
     // para que la solicitud de facturación llegue ya ligada a su generación de Academia.
     try{
@@ -11593,6 +11824,7 @@ function prodFichaPintar(tipo,nombre,el){
   const it=(CAT_PROY||[]).find(c=>c.tipo_servicio===tipo&&c.nombre===nombre);
   if(it&&(it.obs||it.req)){
     el.innerHTML=`<div style="border:1px solid var(--teal);background:#f6fcfc;border-radius:8px;padding:9px 11px;margin:6px 0 4px;">
+      ${it.minimo_con?`<div style="font-size:11.5px;font-weight:700;color:#991b1b;margin-bottom:6px;">⛔ Precio mínimo: ${fmt(it.minimo_con)} con IVA. Si das descuento sin promoción vigente, o bajas de ahí, lo autoriza Dirección. (Dato interno, no lo ve el cliente.)</div>`:''}
       ${it.obs?`<div style="font-size:11px;font-weight:800;color:var(--teal);">📦 Qué incluye</div><div style="font-size:11.5px;color:var(--text);white-space:pre-wrap;line-height:1.45;margin-top:2px;">${solEsc(it.obs)}</div>`:''}
       ${it.req?`<div style="font-size:10px;font-weight:800;color:var(--teal);text-transform:uppercase;letter-spacing:.03em;margin-top:7px;">📋 Requisitos del cliente</div><div style="font-size:11px;color:var(--text);white-space:pre-wrap;line-height:1.4;margin-top:2px;">${solEsc(it.req)}</div>`:''}
     </div>`;
@@ -42802,7 +43034,7 @@ async function solEnviarInt(){
   // Jp, 2026-11-17: control de precio contra el catálogo y el descuento máximo vigente (Promociones)
   let precioCampos={};
   if(!window._sfShop){
-    const cp=await solControlPrecio({concepto:v('sfConcepto'),tipoServ,total,pagoMonto:tipo==='con_pago'?(pagoSuma||pagoMonto):null,pagoFecha,nivel:acad.nivel,asistentes:acad.asistentes,cantidad:(window._sfPipe?licUnidadesDePipe(window._sfPipe):0)||1});
+    const cp=await solControlPrecio({clienteId:cli?.id||null,concepto:v('sfConcepto'),tipoServ,total,pagoMonto:tipo==='con_pago'?(pagoSuma||pagoMonto):null,pagoFecha,nivel:acad.nivel,asistentes:acad.asistentes,cantidad:(window._sfPipe?licUnidadesDePipe(window._sfPipe):0)||1});
     if(cp.nivel==='bloqueo'){
       const esDirP=userProfile?.rol==='director';
       if(esDirP){
@@ -43748,7 +43980,7 @@ async function solCorregirGuardar(id){
   }
   if(ac.asistentes.length||ac.generaciones.length||ac.no_aplica) upd.academia=ac;
   if(!r.shopify_pedido_id){
-    const cp=await solControlPrecio({concepto,tipoServ,total,pagoMonto:r.tipo==='con_pago'?Number(r.pago_monto)||null:null,pagoFecha:r.pago_fecha,nivel:ac.nivel,asistentes:ac.asistentes,cantidad:Number(r.licencia_cantidad)||1});
+    const cp=await solControlPrecio({clienteId:r.cliente_cartera_id||null,concepto,tipoServ,total,pagoMonto:r.tipo==='con_pago'?Number(r.pago_monto)||null:null,pagoFecha:r.pago_fecha,nivel:ac.nivel,asistentes:ac.asistentes,cantidad:Number(r.licencia_cantidad)||1});
     if(cp.nivel==='bloqueo'&&!(r.precio_alerta==='autorizado'&&Number(r.monto_total)===total)){
       if(userProfile?.rol==='director'){
         if(!confirm('⛔ '+cp.resumen+'\n\n¿Autorizas este descuento?')) return;
@@ -43834,22 +44066,24 @@ async function solCancelar(id){
 let _solPrecios=null,_solPromos=null,_solPreciosTs=0;
 async function solPreciosCargar(){
   if(_solPrecios&&_solPromos&&Date.now()-_solPreciosTs<300000) return;
-  const [a,b,c,d,e,f,g]=await Promise.all([
+  const [a,b,c,d,e,f,g,h]=await Promise.all([
     sb.from('shopify_producto_map').select('clave,titulo,variante,nivel,precio'),
     sb.from('polizas_catalogo').select('categoria,nombre,modalidad,precio,activo').eq('activo',true),
     sb.from('productos_servidores').select('categoria,nombre,rdp_usuarios,precio_mensual,activo').eq('activo',true),
-    sb.from('promociones_config').select('seccion,descuento,permanente,fecha_inicio,fecha_fin,anio,mes,updated_at').eq('activo',true),
+    sb.from('promociones_config').select('seccion,descuento,permanente,fecha_inicio,fecha_fin,anio,mes,updated_at,notas').eq('activo',true),
     sb.from('catalogo_items').select('nombre,precio_lista,atributos').eq('familia','Sistemas Aspel').eq('activo',true),
     // Jp, 2026-12-01: Suscripciones Aspel (NOI Asistente, Siigo Fiscal…) del catálogo, con su precio CON IVA.
     sb.from('catalogo_items').select('nombre,precio_con_iva,atributos').eq('rubro_ingreso','RENTA ASPEL').eq('activo',true),
     // Descuentos autorizados del cotizador, por producto + periodicidad + vigencia.
-    sb.from('cotizador_descuentos_distribuidor').select('periodicidad,porcentaje,fecha_inicio,fecha_fin,producto:producto_id(nombre)')]);
+    sb.from('cotizador_descuentos_distribuidor').select('periodicidad,porcentaje,fecha_inicio,fecha_fin,producto:producto_id(nombre)'),
+    // Jp, 2026-12-22: pólizas y resguardos por año, con su precio mínimo (guardado SIN IVA).
+    sb.from('catalogo_items').select('codigo,nombre,precio_con_iva,precio_minimo_sin_iva,anio_vigencia,vigente_desde,vigente_hasta').not('anio_vigencia','is',null).eq('activo',true)]);
   // Licencias de compra Aspel (catalogo_items): precio_lista es SIN IVA → se guarda con IVA (×1.16) para comparar contra el total de la solicitud, que sí lo incluye.
   const lic=(e.data||[]).filter(x=>x.atributos&&x.atributos.sistema&&x.atributos.categoria&&Number(x.precio_lista)>0)
     .map(x=>({nombre:x.nombre,precio:Math.round(Number(x.precio_lista)*1.16*100)/100,sistema:String(x.atributos.sistema).toUpperCase(),categoria:x.atributos.categoria}));
   const susc=(f.data||[]).filter(x=>Number(x.precio_con_iva)>0).map(x=>({nombre:x.nombre,precio:Number(x.precio_con_iva),grupo:(x.atributos&&x.atributos.grupo)||''}));
   const cotDesc=(g.data||[]).map(x=>({producto:(x.producto&&x.producto.nombre)||'',periodicidad:String(x.periodicidad||'').toLowerCase(),pct:Number(x.porcentaje)||0,ini:x.fecha_inicio,fin:x.fecha_fin}));
-  _solPrecios={tienda:a.data||[],polizas:b.data||[],servidores:c.data||[],licencias:lic,suscripciones:susc,cotDesc};
+  _solPrecios={tienda:a.data||[],polizas:b.data||[],servidores:c.data||[],licencias:lic,suscripciones:susc,cotDesc,polCat:(h.data||[]).filter(x=>Number(x.precio_con_iva)>0)};
   _solPromos=d.data||[];_solPreciosTs=Date.now();
 }
 // Jp, 2026-12-01: descuento máximo autorizado del cotizador para un producto+periodicidad, vigente a la fecha.
@@ -43926,8 +44160,41 @@ function solMatchTienda(concepto,tipoServ,nivelPref){
   });
   return {fuente:'Tienda',items,secs:['cursos_linea'],extraDesc:0,porUnidad:true};
 }
-function solMatchPoliza(concepto){
+// Jp, 2026-12-22: producto de póliza/resguardo que corresponde al año. Si el concepto trae
+// un año y ese precio sigue a la venta en la fecha de pago, se usa ése; si ya venció (ej. una
+// 2026 pagada en febrero de 2027), se usa el que está vigente ese día.
+function solPolizaDeCatalogo(base,concepto,fecha){
+  const f=fecha||todayLocal();
+  const rows=(_solPrecios.polCat||[]).filter(x=>x.codigo===base||(x.codigo||'').replace(/-20\d\d$/,'')===base);
+  if(!rows.length) return null;
+  const ay=/\b(20\d\d)\b/.exec(String(concepto||''));
+  const vivo=x=>!x.vigente_hasta||f<=x.vigente_hasta;
+  return (ay&&rows.find(x=>Number(x.anio_vigencia)===Number(ay[1])&&vivo(x)))
+    ||rows.find(x=>vivo(x)&&(!x.vigente_desde||x.vigente_desde<=f))||null;
+}
+function solPolizaMatchDe(r,extra){
+  const lista=Number(r.precio_con_iva);
+  return {fuente:'Catálogo de pólizas',items:[{nombre:r.nombre,lista,listaMax:lista}],secs:[],extraDesc:0,porUnidad:false,
+    esPoliza:true,anio:Number(r.anio_vigencia),piso:Math.round(Number(r.precio_minimo_sin_iva||0)*1.16*100)/100,...extra};
+}
+function solMatchPoliza(concepto,fecha){
   const c=solNrmTxt(concepto),P=_solPrecios.polizas||[];
+  // Ampliación de nivel y recarga de horas: sin descuento. Van antes porque su nombre
+  // incluye el de la póliza y se confundían con la póliza completa.
+  if(/ampliacion/.test(c)){
+    const pl=/mi empresa/.test(c)?'MIEMPRESA':/infinito/.test(c)?'INFINITO':null,nv=/\bn([12])\b/.exec(c);
+    const x=pl&&nv?solPolizaDeCatalogo('POL-AMP-'+pl+'-N'+nv[1],concepto,fecha):null;
+    return x?solPolizaMatchDe(x,{tipoPol:'ampliacion'}):null;
+  }
+  if(/recarga/.test(c)&&/hora/.test(c)){
+    const nv=(/\bn([1-5])\b/.exec(c)||[])[1]||{elite:1,infinito:2,'mi empresa':3,profesionista:4,emprendedor:5}[(/(emprendedor|profesionista|mi empresa|infinito|elite)/.exec(c)||[])[1]];
+    const x=nv?solPolizaDeCatalogo('POL-RECARGA-N'+nv,concepto,fecha):null;
+    if(!x) return null;
+    const hr=/[x×]\s*(\d{1,2})(?!\d)/.exec(c)||/^\s*(\d{1,2})\s+/.exec(c)||/\b(\d{1,2})\s*(?:horas|hrs)\b/.exec(c);
+    const n=hr?Math.max(1,parseInt(hr[1],10)):1, m=solPolizaMatchDe(x,{tipoPol:'recarga'});
+    m.items=[{nombre:x.nombre+(n>1?' × '+n:''),lista:Math.round(m.items[0].lista*n*100)/100,listaMax:null}]; m.piso=Math.round(m.piso*n*100)/100;
+    return m;
+  }
   if(/upgrade|mejora de nivel|cambio de nivel/.test(c)) return null;
   const al=/aliado\s+(core|empresa|prime)/.exec(c);
   if(al){
@@ -43942,6 +44209,8 @@ function solMatchPoliza(concepto){
   }
   const rg=/resguardo\s*(?:inn\s*)?([123])\b/.exec(c);
   if(rg){
+    const rc=solPolizaDeCatalogo('RES-INN'+rg[1],concepto,fecha);
+    if(rc) return solPolizaMatchDe(rc,{tipoPol:'resguardo',secs:['resguardo_in'+rg[1]]});
     const r=P.find(p=>p.categoria==='RESGUARDO'&&p.nombre==='Resguardo INN'+rg[1]&&Number(p.precio)>0);
     if(!r) return null;
     return {fuente:'Catálogo de pólizas',items:[{nombre:r.nombre,lista:Number(r.precio),listaMax:Number(r.precio)}],secs:['resguardo_in'+rg[1]],extraDesc:0,porUnidad:false};
@@ -43949,6 +44218,8 @@ function solMatchPoliza(concepto){
   const tm=/(emprendedor|profesionista|mi empresa|infinito|elite)/.exec(c);
   if(tm&&!/(curso|taller|diplomado|timbre|renta|asistente|visita|servidor|cloud|actualiz)/.test(c)){
     const tag={emprendedor:'emp',profesionista:'pro','mi empresa':'emp2',infinito:'inf',elite:'eli'}[tm[1]];
+    const rc=solPolizaDeCatalogo({emp:'POL-EMPRENDEDOR',pro:'POL-PROFESIONISTA',emp2:'POL-MI-EMPRESA',inf:'POL-INFINITO',eli:'POL-ELITE'}[tag],concepto,fecha);
+    if(rc) return solPolizaMatchDe(rc,{tipoPol:'soporte',grande:['emp2','inf','eli'].includes(tag),secs:['polizas_nuevas_','polizas_renov_','polizas_recup_','polizas_upgrade_'].map(s=>s+tag)});
     const r=P.find(p=>p.categoria==='ASPEL'&&solNrmTxt(p.nombre)===tm[1]&&Number(p.precio)>0);
     if(!r) return null;
     return {fuente:'Catálogo de pólizas',items:[{nombre:'Póliza '+r.nombre,lista:Number(r.precio),listaMax:Number(r.precio)}],secs:['polizas_nuevas_','polizas_renov_','polizas_recup_','polizas_upgrade_'].map(s=>s+tag),extraDesc:0,porUnidad:false};
@@ -44047,29 +44318,70 @@ function solLicenciaUsar(){
   solCerrarModal();
   uiToast('🧩 Licencia agregada al concepto y total');
 }
+// Precio de lista y mínimo de UN producto (o grupo de cursos) ya reconocido.
+function solEvaluarMatch(m,concepto,o,ctx){
+  const hoy=todayLocal();
+  const lq=/^\s*(\d{1,2})\s+[A-Za-zÁ-ú]/.exec(concepto);
+  const k=m.cantidadDeVenta?Math.max(1,Number(o.cantidad)||1):(m.porUnidad?Math.max(1,lq?parseInt(lq[1],10):((o.asistentes||[]).length||1)):1);
+  const lista=m.items.reduce((a,i)=>a+i.lista,0)*k;
+  const hayMax=m.items.every(i=>i.listaMax!=null);
+  const listaMax=m.items.reduce((a,i)=>a+(i.listaMax||i.lista),0)*k;
+  let descMax=Math.max(solDescMax(m.secs,o.pagoFecha||hoy),solDescMax(m.secs,hoy))+m.extraDesc;
+  // Jp, 2026-12-01: para Suscripción Aspel el tope también sale del cotizador (lo mayor vigente).
+  if(m.cotizProducto){ descMax=Math.max(descMax, solDescMaxCotizador(m.cotizProducto,m.cotizPeriodicidad,o.pagoFecha||hoy), solDescMaxCotizador(m.cotizProducto,m.cotizPeriodicidad,hoy)); }
+  let minimo=Math.round(lista*(1-descMax/100)*100)/100;
+  if(m.esPoliza&&m.piso>0){
+    // Jp, 2026-12-22: el precio mínimo manda sobre cualquier promoción.
+    const comboRes=m.tipoPol==='resguardo'&&m.anio>=2027&&ctx.haySoporte;           // Políticas 2027, 17.3.4
+    const renovAnt=m.tipoPol==='soporte'&&m.grande&&m.anio>=2027&&ctx.renovAnticipada; // Políticas 2027, 17.3.1
+    if(comboRes) minimo=Math.round(lista*0.85*100)/100;
+    else if(renovAnt) minimo=m.piso;
+    else minimo=Math.min(lista,Math.max(minimo,m.piso));
+    descMax=lista>0?Math.round((1-minimo/lista)*1000)/10:0;
+  }
+  const detalle=m.items.map(i=>`${i.nombre}: ${fmt(i.lista)}${i.listaMax!==i.lista&&i.listaMax!=null?' a '+fmt(i.listaMax):''}`).join(' + ')+(k>1?` × ${k}`:'');
+  return {fuente:m.fuente,k,lista,listaMax,hayMax,descMax,minimo,detalle};
+}
+// ¿El cliente renueva una póliza grande antes de que se le venza?
+async function solEsRenovacionAnticipada(clienteId,fecha){
+  if(!clienteId) return false;
+  const {data}=await sb.from('clientes_polizas').select('id,polizas_catalogo!inner(categoria)').eq('cliente_cartera_id',clienteId)
+    .eq('estatus','VIGENTE').eq('polizas_catalogo.categoria','ASPEL').gte('fecha_vencimiento',fecha).lte('fecha_inicio',fecha).limit(1);
+  return !!(data&&data.length);
+}
 async function solControlPrecio(o){
   try{
     await solPreciosCargar();
-    const concepto=o.concepto||'';
-    const m=solMatchTienda(concepto,o.tipoServ,o.nivel)||solMatchPoliza(concepto)||solMatchServidor(concepto)||solMatchLicencia(concepto)||solMatchSuscripcion(concepto);
-    if(!m) return {nivel:'sin_precio'};
-    const lq=/^\s*(\d{1,2})\s+[A-Za-zÁ-ú]/.exec(concepto);
-    const k=m.cantidadDeVenta?Math.max(1,Number(o.cantidad)||1):(m.porUnidad?Math.max(1,lq?parseInt(lq[1],10):((o.asistentes||[]).length||1)):1);
-    const lista=m.items.reduce((a,i)=>a+i.lista,0)*k;
-    const hayMax=m.items.every(i=>i.listaMax!=null);
-    const listaMax=m.items.reduce((a,i)=>a+(i.listaMax||i.lista),0)*k;
-    const hoy=todayLocal();
-    let descMax=Math.max(solDescMax(m.secs,o.pagoFecha||hoy),solDescMax(m.secs,hoy))+m.extraDesc;
-    // Jp, 2026-12-01: para Suscripción Aspel el tope también sale del cotizador (lo mayor vigente).
-    if(m.cotizProducto){ descMax=Math.max(descMax, solDescMaxCotizador(m.cotizProducto,m.cotizPeriodicidad,o.pagoFecha||hoy), solDescMaxCotizador(m.cotizProducto,m.cotizPeriodicidad,hoy)); }
-    const minimo=Math.round(lista*(1-descMax/100)*100)/100;
+    const concepto=o.concepto||'', hoy=todayLocal(), fecha=o.pagoFecha||hoy;
+    const general=(t)=>solMatchTienda(t,o.tipoServ,o.nivel)||solMatchPoliza(t,fecha)||solMatchServidor(t)||solMatchLicencia(t)||solMatchSuscripcion(t);
+    // Jp, 2026-12-22: un combo con póliza (ej. "Elite + Resguardo INN3") se valora pieza por
+    // pieza. Antes solo se reconocía una, y las demás pasaban sin revisar.
+    const piezas=concepto.split(/\s\+\s/).map(t=>({t,m:solMatchPoliza(t,fecha)}));
+    const conPol=piezas.filter(x=>x.m);
+    let grupos,completo=true;
+    if(piezas.length>1&&conPol.length){
+      grupos=conPol.map(x=>({m:x.m,t:x.t}));
+      const resto=piezas.filter(x=>!x.m).map(x=>x.t).join(' + ');
+      if(resto){ const mr=general(resto); if(mr) grupos.push({m:mr,t:resto}); completo=false; }
+    } else {
+      const m=general(concepto);
+      if(!m) return {nivel:'sin_precio'};
+      grupos=[{m,t:concepto}];
+    }
+    const ctx={haySoporte:grupos.some(g=>g.m.tipoPol==='soporte'),renovAnticipada:false};
+    if(grupos.some(g=>g.m.tipoPol==='soporte'&&g.m.grande&&g.m.anio>=2027)) ctx.renovAnticipada=await solEsRenovacionAnticipada(o.clienteId,fecha);
+    const ev=grupos.map(g=>solEvaluarMatch(g.m,g.t,o,ctx));
+    const suma=c=>Math.round(ev.reduce((a,e)=>a+e[c],0)*100)/100;
+    const k=ev.reduce((a,e)=>a+e.k,0), lista=suma('lista'), listaMax=suma('listaMax'), minimo=suma('minimo');
+    const hayMax=completo&&ev.every(e=>e.hayMax);
+    const descMax=ev.length===1?ev[0].descMax:(lista>0?Math.round((1-minimo/lista)*1000)/10:0);
     const pagado=(o.pagoMonto>0&&o.total>0)?Math.min(o.total,o.pagoMonto):o.total;
     const tol=1*k;
-    const detalle=m.items.map(i=>`${i.nombre}: ${fmt(i.lista)}${i.listaMax!==i.lista&&i.listaMax!=null?' a '+fmt(i.listaMax):''}`).join(' + ')+(k>1?` × ${k}`:'');
-    const base={fuente:m.fuente,lista,minimo,descMax,pagado,k,detalle,fecha:hoy};
+    const detalle=ev.map(e=>e.detalle).join(' + ');
+    const base={fuente:[...new Set(ev.map(e=>e.fuente))].join(' + '),lista,minimo,descMax,pagado,k,detalle,fecha:hoy};
     if(pagado<minimo-tol){
       const dReal=lista>0?Math.round((1-pagado/lista)*1000)/10:0;
-      const resumen=`Cobrado ${fmt(pagado)}; precio de lista ${fmt(lista)} (${detalle}). Descuento máximo vigente: ${descMax}% → mínimo permitido ${fmt(minimo)}. El descuento aplicado fue ${dReal}%.`;
+      const resumen=`Cobrado ${fmt(pagado)}; precio de lista ${fmt(lista)} (${detalle}). Descuento máximo permitido: ${descMax}% → precio mínimo ${fmt(minimo)}. El descuento aplicado fue ${dReal}%.`;
       return {...base,nivel:'bloqueo',descReal:dReal,resumen};
     }
     if(hayMax&&o.total>listaMax+tol){
@@ -45123,6 +45435,18 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'cotizacion-polizas-2026-12-22',
+    titulo:'Nuevo: cotización de pólizas en PDF',
+    roles:['vendedor','telemarketing','director','administracion'],
+    texto:{
+      vendedor:'En 🧮 Cotizador hay una pestaña nueva: Pólizas. Eliges la póliza, dices si el descuento es por renovación o por promoción, y sale un PDF de una hoja con beneficios, precio y fechas. La app te dice el descuento máximo. Si pones más, no te deja seguir: pídele autorización a Dirección.',
+      telemarketing:'En 🧮 Cotizador hay una pestaña nueva: Pólizas. Eliges la póliza, dices si el descuento es por renovación o por promoción, y sale un PDF de una hoja con beneficios, precio y fechas. La app te dice el descuento máximo. Si pones más, no te deja seguir: pídele autorización a Dirección.',
+      director:'El Cotizador ya hace pólizas 2026 y 2027 en PDF. Toma los textos del Catálogo, los descuentos de Promociones y respeta el precio mínimo. Solo tú puedes generar una cotización con más descuento del permitido.',
+      administracion:'El Cotizador ya hace pólizas en PDF. Al pedir la factura, si el precio es menor al permitido, la solicitud se detiene hasta que Dirección la autorice.',
+    },
+    doc:'b7d2e4f6-1a3c-4e58-9c70-2d4f6a8b0c12',
+  },
   {
     id:'compras-proveedor-2026-12-09',
     titulo:'Nuevo: solicitudes de compra a proveedor',
