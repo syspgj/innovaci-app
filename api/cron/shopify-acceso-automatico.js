@@ -26,6 +26,13 @@
 //   En todos esos casos se escribe revision_motivo y NADIE pierde la venta:
 //   el pedido se queda en la pantalla de Ventas como siempre.
 //
+// Jp, 2026-12-22 (caso #1844): también procede si un vendedor YA LO TOMÓ, siempre
+// que todavía no haya mandado la solicitud de factura. Antes sólo miraba los que
+// nadie había tomado, y Ventas ganaba la carrera por segundos: el alumno se
+// quedaba sin curso y nadie se enteraba. El vendedor conserva su pedido.
+// Además, un pedido pagado que a los MIN_ALERTA minutos siga sin inscripción se
+// avisa UNA vez a Capacitación (columna alerta_sin_acceso_at).
+//
 // DESPUÉS DEL ACCESO el pedido NO se da por cerrado: queda marcado con
 // acceso_auto_at para que Ventas lo "adopte" y haga la factura. Sin ese paso
 // serían ventas huérfanas, sin factura y sin comisión.
@@ -49,6 +56,7 @@ const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const BOT = process.env.TELEGRAM_BOT_TOKEN;
 const CHAT = process.env.TELEGRAM_CAPACITACION_CHAT_ID;
 const DOMINIO = 'https://os.innovaci.com.mx';
+const MIN_ALERTA = 30;                    // minutos sin inscripción antes de avisar
 const LIMITE = 25;                       // pedidos por corrida
 const DESDE = process.env.SHOPIFY_AUTO_DESDE || '2026-12-03';  // no toca el historial
 
@@ -122,10 +130,11 @@ export default async function handler(req, res) {
 
     // 1) Pedidos pagados, sin cancelar, que todavía no se procesan.
     const pedidos = await sbGet(
-      // estado=nuevo: si Ventas ya lo tomó o lo descartó, hay una persona
-      // encima y el automático no tiene nada que hacer ahí. Sin este filtro,
-      // un pedido descartado por duplicado o por prueba recibiría acceso.
-      'shopify_pedidos?estado_pago=eq.paid&cancelado=is.false&acceso_auto_at=is.null&estado=eq.nuevo'
+      // Nuevo o ya tomado por un vendedor, pero SIN solicitud de factura: con
+      // solicitud, la inscripción sale por Facturación. Un descartado nunca
+      // entra (duplicados y pruebas no deben recibir acceso).
+      'shopify_pedidos?estado_pago=eq.paid&cancelado=is.false&acceso_auto_at=is.null'
+      + '&estado=in.(nuevo,atendiendo)&solicitud_id=is.null'
       + `&creado_shopify=gte.${desde}`
       + '&select=id,numero,cliente_nombre,email,telefono,pasarela,lineas,estado,creado_shopify,revision_motivo'
       + `&order=creado_shopify.asc&limit=${LIMITE}`);
@@ -140,7 +149,8 @@ export default async function handler(req, res) {
     for (const p of pedidos) {
       const motivo = motivoRevision(p);
       if (motivo) {
-        aRevisar.push({ pedido: p.numero, motivo });
+        // Se avisa sólo cuando el motivo es nuevo, no en cada corrida.
+        if (dryRun || p.revision_motivo !== motivo) aRevisar.push({ pedido: p.numero, motivo });
         if (!dryRun && p.revision_motivo !== motivo) await sbPatch(`shopify_pedidos?id=eq.${p.id}`, { revision_motivo: motivo });
         continue;
       }
@@ -159,7 +169,7 @@ export default async function handler(req, res) {
         gens.forEach((gid) => plan.push({ idx, generacion_id: gid, nivel: m.nivel || 'esencial', clave, titulo: l.titulo }));
       });
       if (bloqueo) {
-        aRevisar.push({ pedido: p.numero, motivo: bloqueo });
+        if (dryRun || p.revision_motivo !== bloqueo) aRevisar.push({ pedido: p.numero, motivo: bloqueo });
         if (!dryRun && p.revision_motivo !== bloqueo) await sbPatch(`shopify_pedidos?id=eq.${p.id}`, { revision_motivo: bloqueo });
         continue;
       }
@@ -180,9 +190,20 @@ export default async function handler(req, res) {
       } catch (e) { errores.push({ pedido: p.numero, error: 'participante: ' + e.message }); continue; }
       if (!pid) { errores.push({ pedido: p.numero, error: 'no se pudo resolver el participante' }); continue; }
 
+      // Con un vendedor encima, puede que lo haya mandado a facturar o descartado
+      // mientras corría esto, o que ya lo hayan inscrito a mano. Se vuelve a mirar.
+      let yaAMano = new Set();
+      try {
+        const ahora = (await sbGet(`shopify_pedidos?id=eq.${p.id}&select=estado,solicitud_id,cancelado,estado_pago`))[0];
+        if (!ahora || ahora.solicitud_id || ahora.cancelado || ahora.estado_pago !== 'paid' || !['nuevo', 'atendiendo'].includes(ahora.estado)) continue;
+        yaAMano = new Set((await sbGet(`academia_inscripciones?participante_id=eq.${pid}&shopify_pedido_id=is.null&acceso_revocado_at=is.null`
+          + `&created_at=gte.${encodeURIComponent(p.creado_shopify)}&select=generacion_id`)).map((x) => x.generacion_id));
+      } catch (e) { errores.push({ pedido: p.numero, error: 'revisión previa: ' + e.message }); continue; }
+
       const nuevas = [], yaEstaban = [];
       let fallo = null;
       for (const it of plan) {
+        if (yaAMano.has(it.generacion_id)) { yaEstaban.push(it.generacion_id); continue; }
         try {
           const gen = (await sbGet(`academia_generaciones?id=eq.${it.generacion_id}&select=clave,curso:curso_id(nombre,sistema:sistema_id(clave,codigo_clave))`))[0];
           if (!gen) { fallo = 'generación inexistente'; break; }
@@ -264,6 +285,41 @@ export default async function handler(req, res) {
       }
     } catch (e) { errores.push({ pedido: '(reembolsos)', error: String(e.message || e) }); }
 
+    // 4.6) Pagados que siguen sin inscripción. Es la red de seguridad: pase lo
+    // que pase arriba (o en Facturación), alguien se entera. Una vez por pedido.
+    const sinAcceso = [];
+    try {
+      const antes = new Date(Date.now() - MIN_ALERTA * 60000).toISOString();
+      const cand = await sbGet(
+        'shopify_pedidos?estado_pago=eq.paid&cancelado=is.false&acceso_auto_at=is.null&alerta_sin_acceso_at=is.null'
+        // Los que tienen revision_motivo ya se avisaron con su razón.
+        + '&revision_motivo=is.null&estado=in.(nuevo,atendiendo,enviado_facturar)'
+        + `&creado_shopify=gte.${desde}&updated_at=lte.${encodeURIComponent(antes)}&recibido_at=lte.${encodeURIComponent(antes)}`
+        + '&select=id,numero,cliente_nombre,email,pasarela,lineas,estado,atiende_nombre,solicitud_id,creado_shopify&order=creado_shopify.asc&limit=30');
+      for (const p of cand) {
+        if (esDeposito(p.pasarela)) continue;            // ese pago lo valida Ventas
+        // Sólo cursos: una membresía o un servicio no lleva generación.
+        const gens = (Array.isArray(p.lineas) ? p.lineas : [])
+          .flatMap((l) => ((mapa[l.sku || ('var-' + (l.variante_id || ''))] || {}).generacion_ids || []).filter(Boolean));
+        if (!gens.length) continue;
+        const o = [`shopify_pedido_id.eq.${p.id}`];
+        if (p.solicitud_id) o.push(`origen_solicitud_id.eq.${p.solicitud_id}`);
+        let ins = await sbGet(`academia_inscripciones?or=(${o.join(',')})&select=id&limit=1`);
+        if (!ins.length && p.email) {                    // inscrito a mano, sin ligar al pedido
+          ins = await sbGet(`academia_inscripciones?generacion_id=in.(${gens.join(',')})&created_at=gte.${encodeURIComponent(p.creado_shopify)}`
+            + `&select=id,participante:participante_id!inner(mail)&participante.mail=ilike.${encodeURIComponent(p.email.trim())}&limit=1`);
+        }
+        if (!ins.length) sinAcceso.push(p);
+      }
+      if (!dryRun && sinAcceso.length) {
+        const ok = await telegram(`⏰ <b>Pagaron y siguen sin curso (${sinAcceso.length})</b>\n`
+          + sinAcceso.slice(0, 10).map((p) => `• ${esc(p.numero)} — ${esc(p.cliente_nombre || '')} · `
+            + (p.estado === 'enviado_facturar' ? 'ya está en Facturación, falta inscribirlo' : p.atiende_nombre ? 'lo atiende ' + esc(p.atiende_nombre) : 'nadie lo ha tomado')).join('\n')
+          + '\n\nInscríbanlo en Academia para que pueda entrar.');
+        if (ok) for (const p of sinAcceso.slice(0, 10)) await sbPatch(`shopify_pedidos?id=eq.${p.id}`, { alerta_sin_acceso_at: new Date().toISOString() });
+      }
+    } catch (e) { errores.push({ pedido: '(sin acceso)', error: String(e.message || e) }); }
+
     // 5) Aviso. El silencio significa que todo salió bien.
     if (!dryRun && (hechos.length || aRevisar.length || errores.length)) {
       const L = [];
@@ -284,7 +340,7 @@ export default async function handler(req, res) {
       await telegram(L.join('\n'));
     }
 
-    return res.status(200).json({ ok: true, dryRun, desde, revisados: pedidos.length, procederian: hechos.length, hechos, a_revisar: aRevisar, reembolsos: reembolsos.map((r) => r.numero), errores });
+    return res.status(200).json({ ok: true, dryRun, desde, revisados: pedidos.length, procederian: hechos.length, hechos, a_revisar: aRevisar, reembolsos: reembolsos.map((r) => r.numero), sin_acceso: sinAcceso.map((p) => p.numero), errores });
   } catch (e) {
     return res.status(500).json({ ok: false, error: String((e && e.message) || e) });
   }
