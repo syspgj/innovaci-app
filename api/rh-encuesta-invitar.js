@@ -6,20 +6,25 @@
 //
 // Dos modos, por query string:
 //   ?tipo=invitacion    → a todos los activos con correo (es el default)
-//   ?tipo=recordatorio  → solo a quien NO tenga respuesta registrada
+//   ?tipo=recordatorio  → solo a quien NO haya contestado (se consulta en Typeform
+//                         con TYPEFORM_TOKEN; sin esa clave le llega a todos, con
+//                         un texto que también le queda bien a quien ya contestó)
+//   ?simular=1          → enseña a quién le tocaría, sin mandar nada
 //
 // Cada persona recibe su propia liga con el campo oculto "empleado" = su id de
 // nomina_empleados, para poder cruzar la respuesta sin depender de cómo escriba
 // su nombre.
 //
-// Es idempotente: si ya hay un envío de ese tipo para esa persona y esa encuesta,
-// no se repite. Así un cron que se dispare dos veces no manda el correo dos veces.
+// Si ya hay un envío EXITOSO de ese tipo para esa persona, no se repite. Uno que
+// falló sí se vuelve a intentar: tres veces en la misma corrida, y otra vez cada
+// que se llame al endpoint.
 //
 // Lo llama el cron de Vercel (Authorization: Bearer CRON_SECRET) o Dirección
-// desde la app con su sesión.
+// con su sesión. Ningún otro usuario de la app puede dispararlo.
 //
 // Variables: SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY, CRON_SECRET,
-//            RH_ENCUESTA_FROM (opcional), RH_ENCUESTA_URL (opcional).
+//            TYPEFORM_TOKEN (opcional, para el recordatorio), RH_ENCUESTA_FROM (opcional),
+//            RH_ENCUESTA_URL (opcional), RH_ENCUESTA_ANIO (opcional).
 
 const SURL = process.env.SUPABASE_URL || 'https://ydwouspzneacxfixlmmv.supabase.co';
 const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -33,6 +38,13 @@ const FORM_URL = String(process.env.RH_ENCUESTA_URL || 'https://grupoinnovaci.ty
 
 // Año de la encuesta que se está levantando.
 const ANIO = Number(process.env.RH_ENCUESTA_ANIO || 2026);
+
+// Solo Dirección: el usuario de Josué. No se usa el campo "rol" porque hoy
+// cualquier usuario puede modificarlo.
+const DIRECCION_ID = process.env.RH_DIRECCION_USER_ID || '8fc06d18-a74a-49f5-a5ad-ff9068b6f304';
+const TYPEFORM = process.env.TYPEFORM_TOKEN;
+const FORM_ID = FORM_URL.split('/').pop();
+const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 const FECHA_CIERRE = process.env.RH_ENCUESTA_CIERRE || 'el domingo 10 de enero';
 
@@ -90,36 +102,60 @@ function correoInvitacion(nombrePila, liga) {
   return { asunto, html };
 }
 
-function correoRecordatorio(nombrePila, liga) {
-  const asunto = 'Te faltan 15 minutos';
+// Personas que ya contestaron, según Typeform. null = no se puede saber (falta la clave).
+async function yaContestaron() {
+  if (!TYPEFORM) return null;
+  const r = await fetch(`https://api.typeform.com/forms/${FORM_ID}/responses?page_size=1000`, { headers: { Authorization: `Bearer ${TYPEFORM}` } });
+  if (!r.ok) throw new Error(`Typeform ${r.status}: no se pudo leer quién ya contestó; no se mandó ningún recordatorio`);
+  const data = await r.json();
+  return new Set((data.items || []).map((i) => i.hidden && i.hidden.empleado).filter(Boolean));
+}
+
+function correoRecordatorio(nombrePila, liga, seguroQueFalta) {
+  const asunto = seguroQueFalta ? 'Te faltan 15 minutos' : 'La encuesta cierra este domingo';
+  const entrada = seguroQueFalta
+    ? 'Todavía no me llega tu encuesta de cierre y me interesa que esté la de todos, no solo la de los que contestan rápido.'
+    : 'Si ya contestaste la encuesta de cierre, gracias: ignora este correo. Si todavía no, me interesa que esté la de todos.';
   const html = `
 <div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#1d2b36;max-width:560px">
   <p>Hola ${esc(nombrePila)},</p>
-  <p>Todavía no me llega tu encuesta de cierre y me interesa que esté la de todos, no solo la de los que contestan rápido.</p>
+  <p>${entrada}</p>
   <p style="margin:28px 0">
     <a href="${esc(liga)}" style="background:#0F6FA3;color:#fff;text-decoration:none;padding:13px 26px;border-radius:7px;font-weight:600;display:inline-block">Contestar la encuesta</a>
   </p>
-  <p>Cierra ${esc(FECHA_CIERRE)}. Si ya la contestaste, ignora este correo. Y si algo te está impidiendo contestarla, dime y lo vemos.</p>
+  <p>Cierra ${esc(FECHA_CIERRE)}. Si algo te está impidiendo contestarla, dime y lo vemos.</p>
   <p>Josué</p>
   <p style="color:#7b8794;font-size:12px;margin-top:26px">Si el botón no abre, copia esta dirección:<br>${esc(liga)}</p>
 </div>`.trim();
   return { asunto, html };
 }
 
-async function enviarResend({ para, asunto, html }) {
-  const r = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${RESEND}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: FROM, to: [para], reply_to: RESPONDER_A, subject: asunto, html }),
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`Resend ${r.status}: ${JSON.stringify(data)}`);
-  return data.id || null;
+// Tres intentos. La Idempotency-Key hace que Resend no duplique el correo si el
+// primer intento sí salió pero la respuesta se perdió en el camino.
+async function enviarResend({ para, asunto, html, clave }) {
+  let ultimo;
+  for (let intento = 1; intento <= 3; intento++) {
+    try {
+      const r = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${RESEND}`, 'Content-Type': 'application/json', 'Idempotency-Key': clave },
+        body: JSON.stringify({ from: FROM, to: [para], reply_to: RESPONDER_A, subject: asunto, html }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok) return data.id || null;
+      ultimo = new Error(`Resend ${r.status}: ${JSON.stringify(data)}`);
+      if (r.status < 500 && r.status !== 429) break; // datos mal: reintentar no ayuda
+    } catch (e) { ultimo = e; }
+    if (intento < 3) await espera(1500 * intento);
+  }
+  throw ultimo;
 }
 
 // ---------- Handler ----------
 
-module.exports = async (req, res) => {
+export const config = { maxDuration: 60 };
+
+export default async function handler(req, res) {
   try {
     if (!SKEY || !RESEND) return res.status(500).json({ error: 'Faltan SUPABASE_SERVICE_ROLE_KEY o RESEND_API_KEY' });
 
@@ -127,6 +163,7 @@ module.exports = async (req, res) => {
     if (!interna) {
       const u = await usuarioDeSesion(req);
       if (!u) return res.status(401).json({ error: 'Sesión no válida' });
+      if (u.id !== DIRECCION_ID) return res.status(403).json({ error: 'Solo Dirección puede mandar la encuesta' });
     }
 
     const tipo = String((req.query && req.query.tipo) || 'invitacion').toLowerCase();
@@ -135,6 +172,11 @@ module.exports = async (req, res) => {
     }
     // Permite revisar a quién le tocaría sin mandar nada: ?simular=1
     const simular = String((req.query && req.query.simular) || '') === '1';
+
+    // El cron se repite cada enero. Si nadie ha preparado la encuesta nueva, no manda la vieja.
+    if (interna && !simular && new Date().getUTCFullYear() !== ANIO + 1) {
+      return res.status(200).json({ ok: true, enviados: 0, motivo: `La encuesta configurada es la de ${ANIO}; no se manda este año` });
+    }
 
     // 1. La encuesta de clima del año en curso.
     const encuestas = await sbGet(`rh_encuestas?anio=eq.${ANIO}&tipo=eq.clima&select=id,nombre&limit=1`);
@@ -145,14 +187,15 @@ module.exports = async (req, res) => {
     const empleados = await sbGet('nomina_empleados?activo=eq.true&correo=not.is.null&select=id,nombre,correo&order=orden');
 
     // 3. A quién ya se le mandó este mismo correo, para no repetirlo.
-    const yaEnviados = await sbGet(`rh_encuesta_envios?encuesta_id=eq.${encuesta.id}&tipo=eq.${tipo}&select=empleado_id`);
+    const yaEnviados = await sbGet(`rh_encuesta_envios?encuesta_id=eq.${encuesta.id}&tipo=eq.${tipo}&error=is.null&select=empleado_id`);
     const conEnvio = new Set(yaEnviados.map((e) => e.empleado_id));
 
     // 4. En el recordatorio, fuera quien ya contestó.
     let conRespuesta = new Set();
+    let seguroQueFalta = false;
     if (tipo === 'recordatorio') {
-      const resp = await sbGet(`rh_encuesta_respuestas?encuesta_id=eq.${encuesta.id}&select=empleado_id`);
-      conRespuesta = new Set(resp.map((r) => r.empleado_id).filter(Boolean));
+      const lista = await yaContestaron();
+      if (lista) { conRespuesta = lista; seguroQueFalta = true; }
     }
 
     const destinatarios = empleados.filter((e) => !conEnvio.has(e.id) && !conRespuesta.has(e.id));
@@ -163,41 +206,41 @@ module.exports = async (req, res) => {
         enviaria_a: destinatarios.map((e) => ({ nombre: e.nombre, correo: e.correo })),
         omitidos_por_envio_previo: conEnvio.size,
         omitidos_por_ya_contestar: conRespuesta.size,
+        consulta_typeform: tipo === 'recordatorio' ? seguroQueFalta : undefined,
       });
     }
 
     // 5. Uno por uno, para que el fallo de un correo no tumbe los demás.
     const enviados = [];
     const fallidos = [];
+    const sinRegistrar = [];
     for (const emp of destinatarios) {
       const nombrePila = String(emp.nombre || '').trim().split(/\s+/)[0] || 'hola';
       const liga = `${FORM_URL}?empleado=${encodeURIComponent(emp.id)}`;
       const { asunto, html } = tipo === 'invitacion'
         ? correoInvitacion(nombrePila, liga)
-        : correoRecordatorio(nombrePila, liga);
+        : correoRecordatorio(nombrePila, liga, seguroQueFalta);
+      const registro = { encuesta_id: encuesta.id, empleado_id: emp.id, tipo, correo: emp.correo };
+      let fallo = null;
+      let proveedorId = null;
       try {
-        const proveedorId = await enviarResend({ para: emp.correo, asunto, html });
-        await sbPost('rh_encuesta_envios', [{
-          encuesta_id: encuesta.id, empleado_id: emp.id, tipo,
-          correo: emp.correo, proveedor_id: proveedorId,
-        }]);
+        proveedorId = await enviarResend({ para: emp.correo, asunto, html, clave: `rh-${encuesta.id}-${tipo}-${emp.id}` });
         enviados.push(emp.nombre);
       } catch (err) {
-        fallidos.push({ nombre: emp.nombre, error: String(err.message || err) });
-        // Se deja constancia del fallo para poder reintentar sólo esos.
-        try {
-          await sbPost('rh_encuesta_envios', [{
-            encuesta_id: encuesta.id, empleado_id: emp.id, tipo,
-            correo: emp.correo, error: String(err.message || err).slice(0, 500),
-          }]);
-        } catch (_) { /* si ni el registro se puede guardar, el resultado ya lo reporta */ }
+        fallo = String((err && err.message) || err).slice(0, 500);
+        fallidos.push({ nombre: emp.nombre, error: fallo });
       }
+      // El registro va aparte: que falle la bitácora no convierte en fallido un correo que sí salió.
+      try {
+        await sbPost('rh_encuesta_envios', [{ ...registro, proveedor_id: proveedorId, error: fallo }]);
+      } catch (err) { sinRegistrar.push({ nombre: emp.nombre, error: String((err && err.message) || err) }); }
+      await espera(600); // Resend limita los envíos por segundo
     }
 
     return res.status(200).json({
-      ok: true, tipo, encuesta: encuesta.nombre,
+      ok: fallidos.length === 0, tipo, encuesta: encuesta.nombre,
       enviados: enviados.length, fallidos: fallidos.length,
-      detalle: { enviados, fallidos },
+      detalle: { enviados, fallidos, sinRegistrar },
     });
   } catch (e) {
     return res.status(500).json({ error: String(e.message || e) });
