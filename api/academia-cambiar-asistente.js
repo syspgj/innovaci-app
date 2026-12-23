@@ -174,6 +174,12 @@ const SEL_INSC = 'id,folio,generacion_id,participante_id,odoo_inscrito_at,odoo_p
   + 'participante:participante_id(id,nombre,mail,telefono,cliente_cartera_id,cliente:cliente_cartera_id(razon_social)),'
   + 'generacion:generacion_id(clave,curso:curso_id(nombre))';
 
+async function esDireccion(userId) {
+  if (!uuidRe.test(String(userId || ''))) return false;
+  const f = await sbGet(`usuarios?id=eq.${userId}&select=rol,activo&limit=1`);
+  return !!(f && f[0] && f[0].rol === 'director' && f[0].activo !== false);
+}
+
 async function candados(inscripcionId) {
   const [asis, cons] = await Promise.all([
     sbGet(`academia_asistencias?inscripcion_id=eq.${inscripcionId}&select=id`),
@@ -250,7 +256,7 @@ export default async function handler(req, res) {
         + `Motivo: ${esc(motivo)}\n`
         + (c.asistencias ? `\n⚠️ Ya hay ${c.asistencias} asistencia(s) capturada(s) del asistente actual.\n` : '')
         + `\n<b>No emitan constancia de esta inscripción hasta que se resuelva.</b>\n`
-        + `\nLo pidió: ${esc(quien)} · Lo autoriza Dirección en la ficha de la inscripción.`);
+        + `\nLo pidió: ${esc(quien)} · Lo autoriza Dirección, en su pantalla General.`);
 
       // 2) Ventas, por correo al vendedor de la inscripción — salvo que sea
       //    quien lo está pidiendo, para no mandarle su propio aviso.
@@ -280,6 +286,13 @@ export default async function handler(req, res) {
 
       return res.status(200).json({ ok: true, cambio_id: cambio && cambio.id, estado: 'pendiente',
         avisos: { telegram_capacitacion: tg, correo_vendedor: mailVend }, candados: c });
+    }
+
+    // Candado (Jp, 2026-12-23): autorizar y rechazar es sólo de Dirección. La
+    // pantalla ya escondía los botones, pero eso no basta: aquí se revisa el rol
+    // en la base. Si no se puede comprobar, no se deja pasar.
+    if ((accion === 'autorizar' || accion === 'rechazar') && !(await esDireccion(quienId))) {
+      return res.status(403).json({ ok: false, error: 'Sólo Dirección puede autorizar o rechazar un cambio de asistente.' });
     }
 
     // ---------------------------------------------------------------- RECHAZAR
@@ -456,7 +469,7 @@ export default async function handler(req, res) {
       + `${esc(anterior.nombre || '—')} → <b>${esc(nuevo.nombre)}</b>\n`
       + `${esc(mail)}${cam.telefono_nuevo ? ' · ' + esc(cam.telefono_nuevo) : ''}\n`
       + `\nYa se le mandó acceso y bienvenida a su nombre, y la constancia sale con este nombre.\n`
-      + (cambioDePersona ? `El anterior quedó fuera de este curso en Nodo (sus otros cursos no se tocaron).\n` : '')
+      + (cambioDePersona ? `El anterior quedó fuera de este curso en Odoo (sus otros cursos no se tocaron).\n` : '')
       + (fallas.length ? `\n⚠️ Quedó por revisar: ${esc(fallas.map((x) => x.paso).join(', '))}\n` : '')
       + `\nAutorizó: ${esc(quien)}`);
 

@@ -5971,6 +5971,16 @@ async function academiaGuardarEditarParticipante(participanteId,inscripcionId){
 // bienvenida a su nombre) y deja bitácora en academia_cambios_asistente.
 // ============================================================================
 
+// "Dulce → Dulce" no dice nada cuando es la misma persona con otro correo
+// (Jp, 2026-12-23): se muestra qué cambia de verdad.
+function academiaCambioResumen(c){
+  const n=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+  const tel=c.telefono_nuevo?' · '+solEsc(c.telefono_nuevo):'';
+  if(n(c.nombre_antes)&&n(c.nombre_antes)===n(c.nombre_nuevo))
+    return `<b>${solEsc(c.nombre_nuevo)}</b> (misma persona, otro correo)<br>${solEsc(c.mail_antes||'sin correo')} → <b>${solEsc(c.mail_nuevo)}</b>${tel}`;
+  return `<b>${solEsc(c.nombre_antes||'—')}</b> → <b>${solEsc(c.nombre_nuevo)}</b><br>${solEsc(c.mail_nuevo)}${tel}`;
+}
+
 async function academiaCambioAsistentePend(inscripcionId){
   const cont=document.getElementById('cambioAsistBanner');
   if(!cont) return;
@@ -5984,8 +5994,7 @@ async function academiaCambioAsistentePend(inscripcionId){
   <div style="background:#fff4e5;border:1px solid #f0c48c;border-radius:8px;padding:11px 13px;margin-top:10px;max-width:640px;">
     <div style="font-size:12px;font-weight:700;color:#8a4b00;">🔁 Cambio de asistente pendiente de autorización</div>
     <div style="font-size:11px;color:#8a4b00;margin-top:5px;line-height:1.6;">
-      <b>${solEsc(c.nombre_antes||'—')}</b> → <b>${solEsc(c.nombre_nuevo)}</b><br>
-      ${solEsc(c.mail_nuevo)}${c.telefono_nuevo?' · '+solEsc(c.telefono_nuevo):''}<br>
+      ${academiaCambioResumen(c)}<br>
       Motivo: ${solEsc(c.motivo)}<br>
       Lo pidió ${solEsc(c.solicitado_por_nombre||'—')} · ${new Date(c.solicitado_at).toLocaleString('es-MX')}
       ${c.tenia_asistencias?`<br><b>⚠ Ya hay ${c.tenia_asistencias} asistencia(s) capturada(s)</b> del asistente actual.`:''}
@@ -6048,11 +6057,13 @@ async function academiaSolicitarCambioAsistente(inscripcionId){
   }catch(e){ alert('No se pudo enviar la solicitud: '+(e?.message||e)); }
 }
 
-async function academiaResolverCambioAsistente(cambioId,inscripcionId,autorizar,btn){
+async function academiaResolverCambioAsistente(cambioId,inscripcionId,autorizar,btn,desde){
+  const volver=()=>desde==='general'?renderDirectorGeneral():academiaVerFicha(inscripcionId);
   if(autorizar){
     if(!confirm('Al autorizar, el sistema repunta la inscripción al asistente correcto, quita al anterior del curso en Odoo, inscribe al nuevo y le manda acceso y bienvenida a su nombre.\n\n¿Autorizar?')) return;
   }else{
-    var motivo=prompt('Motivo del rechazo (opcional):')||'';
+    var motivo=prompt('Motivo del rechazo (opcional):');
+    if(motivo===null) return; // Cancelar no rechaza
   }
   const t=btn?btn.textContent:''; if(btn){btn.disabled=true;btn.textContent='Aplicando…';}
   try{
@@ -6067,7 +6078,7 @@ async function academiaResolverCambioAsistente(cambioId,inscripcionId,autorizar,
     }else{
       alert('Solicitud rechazada.');
     }
-    academiaVerFicha(inscripcionId);
+    volver();
   }catch(e){ alert('Error: '+(e?.message||e)); if(btn){btn.disabled=false;btn.textContent=t;} }
 }
 
@@ -21508,6 +21519,29 @@ async function gSafe(p,def){ try{ return await p; }catch(e){ console.warn('dashb
 function gDiasEntre(a,b){ return Math.floor((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/86400000); }
 function gSumaDias(f,n){ const d=new Date(f+'T00:00:00'); d.setDate(d.getDate()+n); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 
+// Lo que espera la autorización de Dirección, para resolverlo sin buscar la ficha.
+function dirGenAutorizaciones(lista){
+  if(lista===null) return `<div class="dg-atn" style="border-left:4px solid ${GEN_COL.warn};"><h2>🔐 Por autorizar</h2><div style="font-size:12px;color:var(--text2);">No se pudo revisar si hay cambios de asistente por autorizar. Pulsa 🔄 Actualizar.</div></div>`;
+  if(!lista.length) return '';
+  const b='border-radius:7px;padding:6px 13px;font-size:11px;font-weight:700;cursor:pointer;';
+  return `<div class="dg-atn" id="dgAutoriz" style="border-left:4px solid ${GEN_COL.warn};">
+    <h2>🔐 Por autorizar <span class="dg-chip" style="background:${GEN_COL.warn}22;color:${GEN_COL.warn};">${lista.length} cambio${lista.length>1?'s':''} de asistente</span></h2>
+    ${lista.map(c=>`<div class="dg-fila" style="align-items:flex-start;flex-wrap:wrap;">
+      <span class="txt" style="font-size:12px;line-height:1.6;min-width:260px;">
+        ${academiaCambioResumen(c)}<br>
+        <span style="color:var(--text2);">${solEsc(c.inscripcion?.generacion?.curso?.nombre||'Curso')} · Folio ${solEsc(c.inscripcion?.folio||'—')}</span><br>
+        Motivo: ${solEsc(c.motivo||'—')}<br>
+        <span style="color:var(--text3);">Lo pidió ${solEsc(c.solicitado_por_nombre||'—')} · ${new Date(c.solicitado_at).toLocaleString('es-MX')}</span>
+        ${c.tenia_asistencias?`<br><b style="color:${GEN_COL.bad};">⚠ Ya tiene ${c.tenia_asistencias} asistencia(s) capturada(s).</b>`:''}
+      </span>
+      <span style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button onclick="academiaResolverCambioAsistente('${c.id}','${c.inscripcion_id}',true,this,'general')" style="background:#1e8449;color:#fff;border:none;${b}">✓ Autorizar y aplicar</button>
+        <button onclick="academiaResolverCambioAsistente('${c.id}','${c.inscripcion_id}',false,this,'general')" style="background:none;border:1px solid #c0392b;color:#c0392b;${b}">✕ Rechazar</button>
+        <button class="dg-ir" onclick="academiaVerFicha('${c.inscripcion_id}')">Ver ficha →</button>
+      </span></div>`).join('')}
+  </div>`;
+}
+
 async function renderDirectorGeneral(){
   const mc=document.getElementById('mainContent');
   mc.innerHTML='<div class="loading"><div class="spinner"></div> Armando el tablero general…</div>';
@@ -21515,7 +21549,7 @@ async function renderDirectorGeneral(){
   const mesIni=hoy.slice(0,8)+'01';
   const en30=gSumaDias(hoy,30), hace3=gSumaDias(hoy,-3), hace7=gSumaDias(hoy,-7);
 
-  const [factAnio,pipeAb,pipeGan,sols,pols,susc,gens,nuevos,circ,regs,asig,tg,srv,evt,metas,metaAspel,cloud,bitHoy]=await Promise.all([
+  const [factAnio,pipeAb,pipeGan,sols,pols,susc,gens,nuevos,circ,regs,asig,tg,srv,evt,metas,metaAspel,cloud,bitHoy,cambiosPend]=await Promise.all([
     gSafe(gAll('fact_ingresos','anio,mes,fecha,subtotal_final,total,estatus,cobrado',q=>q.eq('anio',y)),[]),
     gSafe(gAll('pipeline_vendedor','estatus,monto_total,subtotal,probabilidad,fecha_prevista,anio,mes',q=>q.not('estatus','like','Cerrad%')),[]),
     gSafe(gAll('pipeline_vendedor','estatus,monto_total,subtotal',q=>q.eq('anio',y).eq('mes',m).in('estatus',['Cerrada-Ganada','Cerrado-Ganado'])),[]),
@@ -21534,6 +21568,9 @@ async function renderDirectorGeneral(){
     gSafe(gAll('meta_aspel_mensual','mes,cuota_acv,real_acv,cuota_renov,real_renov',q=>q.eq('anio',y)),[]),
     gSafe(gAll('clientes_servidores_cloud','id,estado,fecha_ultima_factura,fecha_ultimo_pago',q=>q.neq('estado','cancelado')),[]),
     gSafe(gAll('servidores_bitacora','servidor_cloud_id,creado_en',q=>q.gte('creado_en',hoy)),[]),
+    // Cambios de asistente por autorizar (Jp, 2026-12-23): antes sólo se veían
+    // entrando a la ficha de cada alumno.
+    gSafe(gAll('academia_cambios_asistente','id,inscripcion_id,nombre_antes,mail_antes,nombre_nuevo,mail_nuevo,telefono_nuevo,motivo,solicitado_por_nombre,solicitado_at,tenia_asistencias,inscripcion:inscripcion_id(folio,generacion:generacion_id(clave,curso:curso_id(nombre)))',q=>q.eq('estado','pendiente').order('solicitado_at',{ascending:true})),null),
   ]);
 
   // ── Evidencias de resguardo
@@ -21737,6 +21774,7 @@ async function renderDirectorGeneral(){
     </div>
   </div>
 
+  ${dirGenAutorizaciones(cambiosPend)}
   <div class="dg-atn" style="border-left:4px solid ${nBad?GEN_COL.bad:atn.length?GEN_COL.warn:GEN_COL.ok};">
     <h2>🚨 Requiere tu atención hoy ${nBad?chip('bad',nBad+' urgente'+(nBad>1?'s':'')):''}${nWarn?chip('warn',nWarn+' por atender'):''}</h2>
     ${atn.length?atn.map(a=>`<div class="dg-fila">${chipDep(a.depCol,a.dep)}<span class="txt">${dot(a.col)}${a.txt}</span>${a.nav?`<button class="dg-ir" onclick="${a.nav}">Ver →</button>`:''}</div>`).join('')
@@ -45511,6 +45549,15 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'autorizar-cambio-asistente-2026-12-23',
+    titulo:'Nuevo: autoriza los cambios de asistente desde tu pantalla General',
+    roles:['director'],
+    texto:{
+      director:'Cuando alguien pida cambiar al asistente de un curso, te aparece en 🏢 General, en el cuadro "Por autorizar". Ahí ves qué cambia y por qué, y lo autorizas o rechazas sin buscar la ficha. Además, el sistema ya revisa que quien autoriza sea de Dirección.',
+    },
+    doc:'e5f60718-2930-4a41-b52c-63748596a0b1',
+  },
   {
     id:'academia-dos-correos-2026-12-23',
     titulo:'Nuevo: la app pregunta con cuál correo va a entrar el alumno',
