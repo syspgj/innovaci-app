@@ -1940,6 +1940,7 @@ async function academiaNuevosAsistentesHtml(){
         ${at.bienvenida_at?`<span title="Bienvenida enviada" style="font-size:11px;color:var(--teal);font-weight:700;">✉ Enviada ${new Date(at.bienvenida_at).toLocaleDateString('es-MX',{day:'2-digit',month:'short'}).replace('.','')}</span>`:`<button onclick="academiaEnviarBienvenida('${r.id}',this)" style="background:#fff;color:var(--navy);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;">✉ Enviar bienvenida</button>`}
         ${at.acceso_enviado_at
           ? `<span title="Datos de acceso enviados el ${new Date(at.acceso_enviado_at).toLocaleString('es-MX')}" style="font-size:11px;color:var(--teal);font-weight:700;">🔑 Accesos ${new Date(at.acceso_enviado_at).toLocaleDateString('es-MX',{day:'2-digit',month:'short'}).replace('.','')}</span>`
+          : acadYaTeniaCuenta(at)?`<span title="Ya había entrado antes a la Academia: usa su misma contraseña" style="font-size:11px;color:var(--teal);font-weight:700;">🔑 Ya tenía cuenta</span>`
           : `<button onclick="academiaEnviarAccesoOdoo('${r.id}',this)" title="Le manda su usuario y una contraseña temporal de la Academia" style="background:#fff;color:#5b3fa0;border:1px solid #c9b6ea;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;">🔑 Enviar accesos</button>`}
         ${!r.odoo_inscrito_at?`<button onclick="academiaInscribirOdooUno('${r.id}',this)" title="Inscribir a este alumno en su curso de Odoo" style="background:#5b3fa0;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;">🎓 Inscribir en Odoo</button>`:''}
         ${r.contactado_at
@@ -1978,6 +1979,7 @@ async function academiaNuevosAsistentesHtml(){
 // Así el correo dice lo que de verdad le pasó —le creamos usuario y le llega
 // contraseña, se la repusimos, o entra con la suya— en vez de un "si... si...".
 // Si no tenía cuenta, el endpoint de acceso ya le mandó su contraseña aparte.
+function acadYaTeniaCuenta(at){ return !!(at&&!at.acceso_enviado_at&&(at.acceso_caso==='activa'||/ya tiene cuenta activa/i.test(at.acceso_cadena_error||''))); }
 async function academiaResolverCuenta(id){
   try{
     const {data:sess}=await sb.auth.getSession();
@@ -2006,10 +2008,10 @@ async function academiaEnviarBienvenida(id,btn){
     // distintas además del envío normal — que este curso ya venía en un correo
     // anterior (ya_cubierto), que solo se le avisó del curso nuevo sin tocar su
     // contraseña (curso_agregado), o que ya tenía cuenta activa.
-    const detalleAcc=!ac.ok?(ac.error?' · accesos: '+ac.error:'')
+    const detalleAcc=ac.ya_activo?' · ya tenía cuenta: el correo le dice que entre con su misma contraseña'
+      :!ac.ok?(ac.error?' · accesos: '+ac.error:'')
       :ac.ya_cubierto?' · sus accesos ya se habían enviado'
       :ac.curso_agregado?' · ya tenía acceso, se le avisó del curso nuevo'
-      :ac.ya_activo?' · ya tenía cuenta activa'
       :(ac.cursos&&ac.cursos.length>1?' · accesos enviados ('+ac.cursos.length+' cursos en un solo correo)':' · accesos enviados');
     uiToast('Bienvenida enviada a '+j.enviado_a+detalleAcc,true);
     academiaRefrescarNuevos();
@@ -4779,10 +4781,64 @@ async function acadBeneficioNoiGeneracionesDelGrupo(generacionId){
   return [generacionId, ...ids.filter(x=>x!==generacionId)];
 }
 
+// ── ¿Con cuál correo va a entrar? (Jp, 2026-12-23, caso DULCE MARIA CAMPOS) ──
+// La app reconocía al alumno por su teléfono e ignoraba el correo nuevo sin avisar.
+// Ahora, si el teléfono ya es de una cuenta con OTRO correo, no se asigna nada solo:
+// se pregunta. Puede ser a propósito (quiere otra cuenta) o un correo mal escrito, y
+// crearla sin preguntar lo dejaría sin ver sus cursos anteriores.
+function acadElegirCuenta(cta,a){
+  return new Promise(resolve=>{
+    const e=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    document.getElementById('modalCuentaAlumno')?.remove();
+    const m=document.createElement('div'); m.id='modalCuentaAlumno';
+    m.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:100000;display:flex;align-items:flex-start;justify-content:center;padding:24px;overflow-y:auto;font-family:Inter,Arial,sans-serif;';
+    const tiene=[cta.cursos?`${cta.cursos} curso${cta.cursos===1?'':'s'}`:'',cta.circulo?'Círculo Innovaci':''].filter(Boolean).join(' y ');
+    const op=(k,t,d,c)=>`<button type="button" data-k="${k}" style="display:block;width:100%;text-align:left;background:#fff;border:1.5px solid ${c};border-radius:10px;padding:12px 14px;margin-top:9px;cursor:pointer;font-family:inherit;"><span style="display:block;font-size:13px;font-weight:700;color:#0D2240;">${t}</span><span style="display:block;font-size:12px;color:#4a5b6d;margin-top:3px;line-height:1.45;">${d}</span></button>`;
+    m.innerHTML=`<div role="dialog" aria-modal="true" aria-labelledby="ctaTit" style="background:#fff;border-radius:16px;padding:22px 24px;width:520px;max-width:98vw;margin:auto;">
+      <div id="ctaTit" style="font-size:16px;font-weight:800;color:#0D2240;">¿Con cuál correo va a entrar ${e(a.nombre||'el alumno')}?</div>
+      <div style="font-size:13px;color:#33465a;line-height:1.55;margin:8px 0 10px;">Su teléfono <b>${e(a.telefono||a.tel||'')}</b> ya tiene una cuenta en la Academia con otro correo. <b>Pregúntale al cliente</b> antes de elegir.</div>
+      <div style="background:#fff6e5;border-radius:10px;padding:10px 13px;font-size:12.5px;color:#5c4300;line-height:1.6;">
+        <div>Ya tiene: <b>${e(cta.mail)}</b> · ${e(cta.nombre)}${tiene?` · con ${tiene}`:''}</div><div>Viene en esta solicitud: <b>${e(a.correo||a.mail||'')}</b></div></div>
+      ${op('existente','Usar la cuenta que ya tiene',`Entra con ${e(cta.mail)} y ve todos sus cursos juntos.`,'#00A99D')}
+      ${op('nueva','Crear otra cuenta con el correo nuevo',`Entra con ${e(a.correo||a.mail||'')} y ahí solo ve este curso. Lo demás se queda en la otra cuenta.`,'#c9d3dd')}
+      ${op('despues','Todavía no sé','No se inscribe hasta que alguien lo confirme.','#c9d3dd')}
+    </div>`;
+    m.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{ m.remove(); resolve(b.dataset.k); });
+    document.body.appendChild(m); const dl=m.querySelector('[role=dialog]'); dl.tabIndex=-1; dl.style.outline='none'; dl.focus();
+  });
+}
+// Revisa y, si hace falta, pregunta. Devuelve null (sin duda) o {que,cta}. No escribe nada.
+async function acadDecidirCuenta(a){
+  const {data:cta,error}=await sb.rpc('academia_cuenta_mismo_telefono',{p_mail:a.correo||a.mail||null,p_telefono:a.telefono||a.tel||null});
+  if(error) throw new Error('No se pudo revisar si el alumno ya tiene cuenta: '+error.message);
+  if(!cta) return null;
+  return {que:await acadElegirCuenta(cta,a),cta};
+}
+// Para dar de alta: devuelve {pid,mail}, {pendiente:true} o {error}. Si ya se decidió al
+// enviar la solicitud (a.cuenta_id / a.cuenta_nueva) no vuelve a preguntar.
+async function acadResolverParticipante(a,clienteId){
+  const mail=a.correo||a.mail||null, tel=a.telefono||a.tel||null;
+  try{
+    if(a.cuenta_id) return {pid:a.cuenta_id,mail};
+    let nueva=!!a.cuenta_nueva;
+    if(!nueva){
+      const d=await acadDecidirCuenta(a);
+      if(d&&d.que==='despues') return {pendiente:true};
+      if(d&&d.que==='existente') return {pid:d.cta.id,mail:d.cta.mail,usoExistente:true};
+      nueva=!!(d&&d.que==='nueva');
+    }
+    const {data:pid,error}=await sb.rpc(nueva?'academia_crear_participante_aparte':'academia_find_or_create_participante',{p_nombre:a.nombre,p_mail:mail,p_telefono:tel,p_cliente_id:clienteId||null});
+    if(error||!pid) return {error:error?.message||'sin id'};
+    return {pid,mail};
+  }catch(e){ return {error:e.message||String(e)}; }
+}
+const ACAD_CTA_PENDIENTE='Falta confirmar con el cliente con cuál correo va a entrar. No se inscribió.';
 async function acadBeneficioNoiInscribir({generacionId,nombre,mail,tel,serie,clienteCarteraId,serieFuente,serieCliente,respaldoSolicitudId,respaldoTexto}){
   try{
-    const {data:pid,error:ep}=await sb.rpc('academia_find_or_create_participante',{p_nombre:nombre,p_mail:mail||null,p_telefono:tel||null,p_cliente_id:clienteCarteraId||null});
-    if(ep||!pid) return {ok:false,error:'No se pudo crear el participante: '+(ep?.message||'sin id')};
+    const rp=await acadResolverParticipante({nombre,correo:mail,telefono:tel},clienteCarteraId);
+    if(rp.pendiente) return {ok:false,error:ACAD_CTA_PENDIENTE};
+    if(rp.error) return {ok:false,error:'No se pudo crear el participante: '+rp.error};
+    const pid=rp.pid;
 
     const generaciones=await acadBeneficioNoiGeneracionesDelGrupo(generacionId);
     const obs = respaldoSolicitudId
@@ -5287,13 +5343,10 @@ async function academiaGuardarNuevoAsistente(generacionId){
     }
   }
 
-  const {data:participanteId,error:errPart}=await sb.rpc('academia_find_or_create_participante',{
-    p_nombre:nombre,
-    p_mail:document.getElementById('naMail')?.value?.trim()||null,
-    p_telefono:document.getElementById('naTelefono')?.value?.trim()||null,
-    p_cliente_id:clienteId,
-  });
-  if(errPart){alert('Error al buscar/crear el participante: '+errPart.message);return;}
+  const rpNA=await acadResolverParticipante({nombre,correo:document.getElementById('naMail')?.value?.trim()||null,telefono:document.getElementById('naTelefono')?.value?.trim()||null},clienteId);
+  if(rpNA.pendiente){alert(ACAD_CTA_PENDIENTE);return;}
+  if(rpNA.error){alert('Error al buscar/crear el participante: '+rpNA.error);return;}
+  const participanteId=rpNA.pid;
 
   // Verificación de correo/teléfono ya registrado (Jp, 2026-09-30): el
   // participante se busca por correo o teléfono (nunca por nombre), así que
@@ -5532,7 +5585,7 @@ async function academiaVerFicha(inscripcionId){
           <div style="margin-top:6px;">${insc.atencion&&insc.atencion.acceso_enviado_at
             ? `<span style="font-size:10px;color:#1e8449;">🔑 Acceso enviado ${new Date(insc.atencion.acceso_enviado_at).toLocaleDateString('es-MX')}</span> · <a href="#" onclick="academiaEnviarAccesoOdoo('${inscripcionId}',this);return false;" style="font-size:10px;color:#5b3fa0;">reenviar</a>`
             : `<button onclick="academiaEnviarAccesoOdoo('${inscripcionId}',this)" title="Crea su acceso de portal y le manda su usuario y contraseña temporal por nuestro correo" style="background:#0f8b8d;color:#fff;border:none;border-radius:7px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">🔑 Enviar acceso</button>`}</div>
-          ${(insc.atencion&&insc.atencion.acceso_cadena_error&&!insc.atencion.acceso_enviado_at)?`<div style="margin-top:5px;max-width:240px;font-size:10px;color:#c0392b;background:#fdecea;border:1px solid #f5b7b1;border-radius:6px;padding:5px 7px;text-align:left;" title="${solEsc(insc.atencion.acceso_cadena_error)}">⚠️ El correo de accesos no salió al mandar la bienvenida: ${solEsc(String(insc.atencion.acceso_cadena_error).slice(0,160))}</div>`:''}
+          ${acadYaTeniaCuenta(insc.atencion)?`<div style="margin-top:5px;font-size:10px;color:#1e8449;">✓ Ya tenía cuenta: entra con su misma contraseña</div>`:(insc.atencion&&insc.atencion.acceso_cadena_error&&!insc.atencion.acceso_enviado_at)?`<div style="margin-top:5px;max-width:240px;font-size:10px;color:#c0392b;background:#fdecea;border:1px solid #f5b7b1;border-radius:6px;padding:5px 7px;text-align:left;" title="${solEsc(insc.atencion.acceso_cadena_error)}">⚠️ El correo de accesos no salió al mandar la bienvenida: ${solEsc(String(insc.atencion.acceso_cadena_error).slice(0,160))}</div>`:''}
           <div style="margin-top:6px;"><button onclick="academiaResetPassOdoo('${inscripcionId}',this)" title="Regenera su contraseña y se la reenvía por correo" style="background:#fff;color:#c0392b;border:1px solid #c0392b;border-radius:7px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">🔄 Resetear contraseña</button></div>
           ${esDirector?`<div style="margin-top:5px;"><button onclick="academiaDiagnosticoOdoo('${inscripcionId}',this)" title="Solo mira qué hay en Odoo con ese correo. No cambia nada." style="background:none;border:1px dashed var(--border);border-radius:6px;padding:3px 9px;font-size:10px;color:var(--text3);cursor:pointer;">🔎 Diagnóstico Odoo</button></div>`:''}
           ${insc.odoo_inscrito_at?`<div style="margin-top:6px;"><button onclick="academiaQuitarAccesoOdoo('${inscripcionId}',this)" title="Le quita el curso en Odoo. Pierde su avance; se puede deshacer volviéndolo a inscribir." style="background:#fff;color:#7f8c8d;border:1px solid var(--border);border-radius:7px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;">⛔ Quitar acceso en Odoo</button></div>`:''}
@@ -37463,12 +37516,8 @@ async function guardarFactIngreso(){
   let academia_participante_id=document.getElementById('fiAlumnoParticipanteId')?.value||null;
   const alumnoNombreNuevo=document.getElementById('fiAlumnoNombre')?.value?.trim();
   if(!academia_participante_id && alumnoNombreNuevo){
-    const {data:pid,error:errAlum}=await sb.rpc('academia_find_or_create_participante',{
-      p_nombre:alumnoNombreNuevo,
-      p_mail:document.getElementById('fiAlumnoMail')?.value?.trim()||null,
-      p_telefono:document.getElementById('fiAlumnoTel')?.value?.trim()||null,
-      p_cliente_id:cliente_cartera_id,
-    });
+    const rpA=await acadResolverParticipante({nombre:alumnoNombreNuevo,correo:document.getElementById('fiAlumnoMail')?.value?.trim()||null,telefono:document.getElementById('fiAlumnoTel')?.value?.trim()||null},cliente_cartera_id);
+    const pid=rpA.pid, errAlum=rpA.pendiente?{message:'falta confirmar con cuál correo va a entrar'}:(rpA.error?{message:rpA.error}:null);
     if(errAlum){alert('La factura se va a guardar, pero no se pudo dar de alta al alumno nuevo: '+errAlum.message+'. Puedes ligarlo después editando la factura.');}
     else academia_participante_id=pid;
   }
@@ -38469,12 +38518,8 @@ async function guardarEdicionIngreso(){
   let academia_participante_id=document.getElementById('eiiAlumnoParticipanteId')?.value||null;
   const alumnoNombreNuevo=document.getElementById('eiiAlumnoNombre')?.value?.trim();
   if(!academia_participante_id && alumnoNombreNuevo){
-    const {data:pid,error:errAlum}=await sb.rpc('academia_find_or_create_participante',{
-      p_nombre:alumnoNombreNuevo,
-      p_mail:document.getElementById('eiiAlumnoMail')?.value?.trim()||null,
-      p_telefono:document.getElementById('eiiAlumnoTel')?.value?.trim()||null,
-      p_cliente_id:cliente_cartera_id,
-    });
+    const rpA=await acadResolverParticipante({nombre:alumnoNombreNuevo,correo:document.getElementById('eiiAlumnoMail')?.value?.trim()||null,telefono:document.getElementById('eiiAlumnoTel')?.value?.trim()||null},cliente_cartera_id);
+    const pid=rpA.pid, errAlum=rpA.pendiente?{message:'falta confirmar con cuál correo va a entrar'}:(rpA.error?{message:rpA.error}:null);
     if(errAlum){alert('Se va a guardar la factura, pero no se pudo dar de alta al alumno nuevo: '+errAlum.message);}
     else academia_participante_id=pid;
   }
@@ -42358,8 +42403,12 @@ async function solInscribirAcademia(r,silencioso){
   const {data:gens}=await sb.from('academia_generaciones').select('id,clave,curso:curso_id(nombre,sistema:sistema_id(clave,codigo_clave))').in('id',ids);
   const out=[];let ok=0,fallos=0,pidPrimero=null;const nuevosIdsInsc=[];
   for(const a of ac.asistentes){
-    const {data:pid,error:ep}=await sb.rpc('academia_find_or_create_participante',{p_nombre:a.nombre,p_mail:a.correo||null,p_telefono:a.telefono||null,p_cliente_id:r.cliente_cartera_id||null});
-    if(ep||!pid){fallos++;out.push(`✖ ${a.nombre}: no se pudo crear el participante (${ep?.message||'sin id'})`);continue;}
+    const rp=await acadResolverParticipante(a,r.cliente_cartera_id);
+    if(rp.pendiente){fallos++;out.push(`⏳ ${a.nombre}: ${ACAD_CTA_PENDIENTE}`);continue;}
+    if(rp.error){fallos++;out.push(`✖ ${a.nombre}: no se pudo crear el participante (${rp.error})`);continue;}
+    const pid=rp.pid;
+    // La tarjeta debe enseñar el correo con el que de verdad va a entrar.
+    if(rp.usoExistente){ a.correo_solicitado=a.correo; a.correo=rp.mail; a.cuenta_id=pid; }
     if(!pidPrimero) pidPrimero=pid;
     for(const g0 of ac.generaciones){
       const gen=(gens||[]).find(x=>x.id===g0.id);if(!gen) continue;
@@ -43067,6 +43116,17 @@ async function solEnviarInt(){
         precioCampos={...precioCampos,pedido_alerta:'requiere_autorizacion',pedido_detalle:{pedido_total:mi.pedidoTotal,pedido_concepto:mi.pedidoConcepto,enviado_total:total,motivos:mi.motivos}};
       }
     }
+  }
+  // Jp, 2026-12-23: mismo teléfono con otro correo → lo confirma quien habló con el cliente.
+  if(!acad.no_aplica){
+    try{
+      for(const a of (acad.asistentes||[])){
+        const d=await acadDecidirCuenta(a); if(!d) continue;
+        if(d.que==='existente'){ a.correo_solicitado=a.correo; a.correo=d.cta.mail; a.cuenta_id=d.cta.id; }
+        else if(d.que==='nueva') a.cuenta_nueva=true;
+        else a.cuenta_pendiente=true;
+      }
+    }catch(e){ return err(e.message||String(e)); }
   }
   const btn=document.getElementById('sfEnviar');btn.disabled=true;msg.style.color='var(--teal)';msg.textContent='Enviando...';
   try{
@@ -45451,6 +45511,19 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'academia-dos-correos-2026-12-23',
+    titulo:'Nuevo: la app pregunta con cuál correo va a entrar el alumno',
+    roles:['vendedor','telemarketing','academia','director','administracion'],
+    texto:{
+      vendedor:'Si el teléfono de un alumno ya tiene cuenta en la Academia con otro correo, la app te pregunta cuál usar antes de enviar la solicitud. Pregúntale al cliente: con su cuenta de siempre ve todos sus cursos juntos; con una cuenta nueva solo ve el que acaba de comprar.',
+      telemarketing:'Si el teléfono de un alumno ya tiene cuenta en la Academia con otro correo, la app te pregunta cuál usar antes de enviar la solicitud. Pregúntale al cliente: con su cuenta de siempre ve todos sus cursos juntos; con una cuenta nueva solo ve el que acaba de comprar.',
+      academia:'Si el teléfono de un alumno ya tiene cuenta con otro correo, la app te pregunta cuál usar antes de inscribirlo. Además, a quien ya tenía cuenta la bienvenida le dice que entre con su misma contraseña.',
+      director:'La app ya no junta cuentas de la Academia por teléfono sin avisar: pregunta cuál correo usar. La bienvenida vuelve a decirle "entra con tu misma contraseña" a quien ya tenía cuenta.',
+      administracion:'Si el teléfono de un alumno ya tiene cuenta en la Academia con otro correo, la app te pregunta cuál usar antes de inscribirlo.',
+    },
+    doc:'e5f60718-2930-4a41-b52c-63748596a0b1',
+  },
   {
     id:'cotizacion-polizas-2026-12-22',
     titulo:'Nuevo: cotización de pólizas en PDF',

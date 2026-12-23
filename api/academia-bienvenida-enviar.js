@@ -62,7 +62,7 @@ const urlOk = (u) => /^https?:\/\/\S+$/i.test(String(u || '').trim());
 //  · Laboratorio virtual (escritorio remoto): solo nivel plus/premium (esencial no lo incluye).
 //  · Grupo de WhatsApp: solo en_vivo (los 24/7 no tienen grupo); con el enlace si la generación lo tiene.
 //  · Empresariales: mismo esquema con introducción propia (menciona a la empresa).
-function armarHtml({ nombre, curso, nivel, modalidad, tipo, empresa, waUrl, zoomUrl }) {
+function armarHtml({ caso, mail, nombre, curso, nivel, modalidad, tipo, empresa, waUrl, zoomUrl }) {
   // Jp, 2026-12-09: el nombre va COMPLETO. Antes se cortaba al primer token y a
   // "C. MARIA CIRILA PEREZ PEREZ" le decía "¡Bienvenido, C.!" — el tratamiento
   // (C., Lic., Ing.) se comía el saludo entero.
@@ -76,10 +76,22 @@ function armarHtml({ nombre, curso, nivel, modalidad, tipo, empresa, waUrl, zoom
   // Jp, 2026-12-09: ya NO se le pide al alumno que cree su usuario. Nosotros se
   // lo creamos y le llega su contraseña temporal en el correo siguiente.
   const pasos = [];
-  pasos.push(['Tu acceso a la Academia',
-    `En breve vas a recibir <b>otro correo con tu usuario y tu contraseña temporal</b> para entrar a Academia Innovaci. `
-    + `Ahí consultas la grabación y el material del curso que adquiriste.`
-    + `<br><span style="color:#6b7280;">No tienes que registrarte: nosotros te damos de alta.</span>`]);
+  // Jp, 2026-12-23 (DULCE MARIA CAMPOS, JOAO LEON): los casos existían desde el
+  // 2 de diciembre y se perdieron al rehacer el correo el día 9; desde entonces a
+  // quien ya tenía cuenta se le prometía una contraseña que nunca llegaba.
+  const usuario = mail ? `Tu usuario es <b>${esc(mail)}</b>. ` : '';
+  const entrar = `<br>${boton(ACADEMIA_URL + '/web/login', 'Entrar a la Academia')}`;
+  const contenido = 'Ahí consultas la grabación y el material del curso que adquiriste.';
+  const ayuda = '<br><span style="color:#6b7280;">¿No recuerdas tu contraseña? Responde a este correo y te ayudamos.</span>';
+  const ACCESO = {
+    activa: `Tu curso ya está en la cuenta que ya tienes. <b>Entra con tu mismo usuario y tu misma contraseña.</b> ${usuario}${contenido}${entrar}${ayuda}`,
+    ya_enviado: `Tu curso ya está en tu cuenta. ${usuario}<b>Entra con la contraseña que te enviamos en otro correo</b>, o con la tuya si ya la cambiaste. ${contenido}${entrar}${ayuda}`,
+    nueva: `En breve vas a recibir <b>otro correo con tu usuario y tu contraseña temporal</b> para entrar a Academia Innovaci. ${contenido}`
+      + `<br><span style="color:#6b7280;">No tienes que registrarte: nosotros te damos de alta.</span>`,
+    neutro: `${usuario}Si es tu primera vez, en breve te llega <b>otro correo con tu contraseña temporal</b>. Si ya tenías cuenta, <b>entra con tu misma contraseña</b>. ${contenido}${ayuda}`,
+  };
+  ACCESO.sin_estrenar = ACCESO.nueva;
+  pasos.push(['Tu acceso a la Academia', ACCESO[caso] || ACCESO.neutro]);
   if (enVivo) pasos.push(['Tus clases en vivo por Zoom',
     `Tus sesiones se imparten en vivo por Zoom. El enlace de cada sesión se manda por el grupo de WhatsApp. `
     + `Antes de tu primera clase revisa esta guía para conectarte sin problemas — entra con tu nombre completo para que quede tu asistencia.`
@@ -160,6 +172,8 @@ function armarHtml({ nombre, curso, nivel, modalidad, tipo, empresa, waUrl, zoom
   </td></tr></table>`;
 }
 
+export const config = { maxDuration: 60 };
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Método no permitido' });
   try {
@@ -180,7 +194,21 @@ export default async function handler(req, res) {
     const nombre = (insc.participante && insc.participante.nombre) || '';
     const curso = insc.generacion && insc.generacion.curso && insc.generacion.curso.nombre;
     const gen = insc.generacion || {};
-    const html = armarHtml({ nombre, curso, nivel: insc.nivel_acceso, modalidad: gen.curso && gen.curso.modalidad, tipo: gen.curso && gen.curso.tipo, empresa: gen.cliente_nombre, waUrl: gen.whatsapp_grupo_url, zoomUrl: gen.zoom_url });
+    // Se pregunta el caso ANTES de escribir el correo. Si no se puede saber, sale el
+    // texto neutro: nunca se promete una contraseña que quizá no llegue.
+    let caso = null;
+    try {
+      const sec = process.env.CRON_SECRET || process.env.SYNC_SECRET;
+      if (sec) {
+        const rc = await fetch(`${baseUrl()}/api/odoo-acceso-alumno`, {
+          method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${sec}` },
+          body: JSON.stringify({ inscripcion_id: id, solo_caso: true }),
+        });
+        const jc = await rc.json().catch(() => ({}));
+        if (jc && jc.ok && jc.caso) caso = jc.caso;
+      }
+    } catch (e) {}
+    const html = armarHtml({ caso, mail, nombre, curso, nivel: insc.nivel_acceso, modalidad: gen.curso && gen.curso.modalidad, tipo: gen.curso && gen.curso.tipo, empresa: gen.cliente_nombre, waUrl: gen.whatsapp_grupo_url, zoomUrl: gen.zoom_url });
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${RESEND}`, 'Content-Type': 'application/json' },
@@ -224,16 +252,20 @@ export default async function handler(req, res) {
     // respuesta y nadie lo miraba. Ahora se GUARDA en la inscripción, así que la
     // ficha puede enseñarlo y se puede consultar después qué pasó.
     try {
-      const marca = (acceso && acceso.ok)
-        ? { acceso_cadena_at: ahora, acceso_cadena_error: null }
+      const marca = (acceso && (acceso.ok || acceso.ya_activo))
+        ? { acceso_cadena_at: ahora, acceso_cadena_error: null, acceso_caso: acceso.caso || (acceso.ya_activo ? 'activa' : null) }
         : { acceso_cadena_at: ahora, acceso_cadena_error: String((acceso && (acceso.error || (acceso.ya_activo ? 'El alumno ya tenía cuenta activa; no se le cambió la contraseña.' : ''))) || 'sin respuesta').slice(0, 400) };
+      // Se relee: el correo de accesos acaba de guardar aquí que ya salió, y con la
+      // copia de antes se borraba esa marca (y la siguiente compra regeneraba la clave).
+      const act = (await sbGet(`academia_inscripciones?id=eq.${id}&select=atencion`))[0];
+      const actual = (act && act.atencion) || insc.atencion || {};
       await fetch(`${SURL}/rest/v1/academia_inscripciones?id=eq.${id}`, {
         method: 'PATCH', headers: { ...H(), Prefer: 'return=minimal' },
-        body: JSON.stringify({ atencion: { ...(insc.atencion || {}), bienvenida_at: ahora, bienvenida_por: quien, ...marca } }),
+        body: JSON.stringify({ atencion: { ...actual, bienvenida_at: ahora, bienvenida_por: quien, ...marca } }),
       });
     } catch (e) {}
 
-    return res.status(200).json({ ok: true, enviado_a: mail, bienvenida_at: ahora, acceso });
+    return res.status(200).json({ ok: true, enviado_a: mail, caso, bienvenida_at: ahora, acceso });
   } catch (e) {
     return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
   }

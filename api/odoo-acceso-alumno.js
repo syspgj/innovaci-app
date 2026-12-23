@@ -235,9 +235,16 @@ export default async function handler(req, res) {
     // el alumno ya recibió un correo que lista este curso. Se corta aquí, antes
     // de tocar Odoo, para no gastar la llamada ni mandarle un correo repetido.
     const forzarYa = body.forzar === true || body.forzar === 'true';
+    // Jp, 2026-12-23: solo_caso = "dime en qué caso está", sin mandar correos ni
+    // tocar nada en Odoo. La bienvenida lo pregunta ANTES de escribirse, para no
+    // prometerle una contraseña a quien ya tiene cuenta. Casos: 'nueva' (sin
+    // usuario), 'sin_estrenar' (nunca ha entrado), 'ya_enviado' (ya le mandamos
+    // sus datos) y 'activa' (ya entra con su contraseña).
+    const soloCaso = body.solo_caso === true;
+    if (soloCaso && insc.atencion && insc.atencion.acceso_enviado_at) return res.status(200).json({ ok: true, caso: 'ya_enviado', email });
     if (!forzarYa && insc.atencion && insc.atencion.acceso_enviado_at) {
       return res.status(200).json({
-        ok: true, ya_cubierto: true, enviado_a: email,
+        ok: true, ya_cubierto: true, caso: 'ya_enviado', enviado_a: email,
         acceso_enviado_at: insc.atencion.acceso_enviado_at,
         mensaje: 'Los datos de acceso de este alumno ya se enviaron; este curso venía incluido en ese correo.',
       });
@@ -264,7 +271,7 @@ export default async function handler(req, res) {
     if (!pid) {
       const found = await call('res.partner', 'search_read', [[['email', '=ilike', email]]], { fields: ['id'], limit: 1 });
       pid = found && found.length ? found[0].id : null;
-      if (!pid) pid = await call('res.partner', 'create', [{ name: nombre || email, email, ...(tel ? { phone: tel } : {}) }]);
+      if (!pid && !soloCaso) pid = await call('res.partner', 'create', [{ name: nombre || email, email, ...(tel ? { phone: tel } : {}) }]);
     }
 
     // 2) Grupo de portal (usuario EXTERNO, gratis) de ESTE Odoo.
@@ -287,7 +294,7 @@ export default async function handler(req, res) {
     const CAMPOS_USR = ['id', 'login', 'active', 'login_date', 'partner_id'];
     async function buscarUsuario() {
       const intentos = [
-        ['|', ['login', '=ilike', email], ['partner_id', '=', pid]],
+        pid ? ['|', ['login', '=ilike', email], ['partner_id', '=', pid]] : [['login', '=ilike', email]],
         [['login', 'ilike', email]],                       // espacios o variantes
       ];
       for (const dom of intentos) {
@@ -341,12 +348,14 @@ export default async function handler(req, res) {
     const yaTeniaUsuario = !!usr;
     const yaSeConecto = !!(usr && usr.login_date);
     const forzar = body.forzar === true || body.forzar === 'true';
+    const caso = !usr ? 'nueva' : (yaSeConecto ? 'activa' : (yaEnviadoAntes ? 'ya_enviado' : 'sin_estrenar'));
+    if (soloCaso) return res.status(200).json({ ok: true, caso, email });
 
     // Si YA se conectó y no se fuerza, no le pisamos su contraseña: avisamos.
     // (Se deja igual: desde la ficha, la app pregunta si quiere regenerarla.)
     if (usr && yaSeConecto && !forzar) {
       return res.status(200).json({
-        ok: false, ya_activo: true, enviado_a: email, partner_id: pid,
+        ok: false, ya_activo: true, caso, enviado_a: email, partner_id: pid,
         error: 'Este alumno ya tiene cuenta activa en la Academia (ya inició sesión antes), así que no le cambié su contraseña. Si la perdió, puedo regenerársela y reenviarla.',
       });
     }
@@ -384,7 +393,7 @@ export default async function handler(req, res) {
         }).catch(() => {});
       }
       return res.status(200).json({
-        ok: true, curso_agregado: true, sin_password: true, enviado_a: email, copia_a: cc0,
+        ok: true, curso_agregado: true, caso, sin_password: true, enviado_a: email, copia_a: cc0,
         cursos: cursosLote, inscripciones: idsLote, partner_id: pid, user_id: usr.id,
       });
     }
@@ -501,7 +510,7 @@ export default async function handler(req, res) {
     }
 
     return res.status(200).json({
-      ok: true, enviado_a: email, copia_a: cc, ya_tenia_usuario: yaTeniaUsuario,
+      ok: true, caso, enviado_a: email, copia_a: cc, ya_tenia_usuario: yaTeniaUsuario,
       regenerada: yaSeConecto, cursos: cursosLote, inscripciones: idsLote,
       partner_id: pid, user_id: usr.id,
     });

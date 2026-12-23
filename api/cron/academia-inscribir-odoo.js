@@ -59,7 +59,7 @@ const DESDE = process.env.ACADEMIA_ODOO_CRON_DESDE || '2026-11-01';
 // correo de "tus siguientes pasos" sería peor que no mandarlo. Esas se siguen
 // mandando a mano con el botón de Capacitación.
 const BIENVENIDA_DIAS = Number(process.env.ACADEMIA_BIENVENIDA_DIAS || 3);
-const BIENVENIDA_MAX = 10;   // cuántas manda por corrida
+const BIENVENIDA_MAX = 6;    // cuántas manda por corrida
 
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const baseUrl = () => String(process.env.APP_BASE_URL || DOMINIO).replace(/\/+$/, '');

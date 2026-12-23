@@ -813,13 +813,9 @@ async function crearMembresia(){
   // Best-effort: si falla, el alta del socio en Círculo de todas formas ya
   // quedó bien — se puede volver a intentar el vínculo a mano después.
   try{
-    const {data:participanteId,error:errPart}=await sb.rpc('academia_find_or_create_participante',{
-      p_nombre: data.nombre,
-      p_mail: data.email,
-      p_telefono: data.telefono||null,
-      p_cliente_id: data.cliente_cartera_id||null,
-    });
-    if(!errPart && participanteId){
+    const rp=await acadResolverParticipante({nombre:data.nombre,correo:data.email,telefono:data.telefono},data.cliente_cartera_id);
+    const participanteId=rp.pid;
+    if(participanteId){
       await sb.from('circulo_membresias').update({academia_participante_id:participanteId}).eq('id',data.id);
       data.academia_participante_id=participanteId;
     }
@@ -1724,6 +1720,58 @@ async function pintarUnClicEvento(beneficioId){
   </div>`;
 }
 function letraAcceso(n){return n==='premium'?'PM':n==='plus'?'P':'E';}
+// ── ¿Con cuál correo va a entrar? (Jp, 2026-12-23, caso DULCE MARIA CAMPOS) ──
+// La app reconocía al alumno por su teléfono e ignoraba el correo nuevo sin avisar.
+// Ahora, si el teléfono ya es de una cuenta con OTRO correo, no se asigna nada solo:
+// se pregunta. Puede ser a propósito (quiere otra cuenta) o un correo mal escrito, y
+// crearla sin preguntar lo dejaría sin ver sus cursos anteriores.
+function acadElegirCuenta(cta,a){
+  return new Promise(resolve=>{
+    const e=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    document.getElementById('modalCuentaAlumno')?.remove();
+    const m=document.createElement('div'); m.id='modalCuentaAlumno';
+    m.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:100000;display:flex;align-items:flex-start;justify-content:center;padding:24px;overflow-y:auto;font-family:Inter,Arial,sans-serif;';
+    const tiene=[cta.cursos?`${cta.cursos} curso${cta.cursos===1?'':'s'}`:'',cta.circulo?'Círculo Innovaci':''].filter(Boolean).join(' y ');
+    const op=(k,t,d,c)=>`<button type="button" data-k="${k}" style="display:block;width:100%;text-align:left;background:#fff;border:1.5px solid ${c};border-radius:10px;padding:12px 14px;margin-top:9px;cursor:pointer;font-family:inherit;"><span style="display:block;font-size:13px;font-weight:700;color:#0D2240;">${t}</span><span style="display:block;font-size:12px;color:#4a5b6d;margin-top:3px;line-height:1.45;">${d}</span></button>`;
+    m.innerHTML=`<div role="dialog" aria-modal="true" aria-labelledby="ctaTit" style="background:#fff;border-radius:16px;padding:22px 24px;width:520px;max-width:98vw;margin:auto;">
+      <div id="ctaTit" style="font-size:16px;font-weight:800;color:#0D2240;">¿Con cuál correo va a entrar ${e(a.nombre||'el alumno')}?</div>
+      <div style="font-size:13px;color:#33465a;line-height:1.55;margin:8px 0 10px;">Su teléfono <b>${e(a.telefono||a.tel||'')}</b> ya tiene una cuenta en la Academia con otro correo. <b>Pregúntale al cliente</b> antes de elegir.</div>
+      <div style="background:#fff6e5;border-radius:10px;padding:10px 13px;font-size:12.5px;color:#5c4300;line-height:1.6;">
+        <div>Ya tiene: <b>${e(cta.mail)}</b> · ${e(cta.nombre)}${tiene?` · con ${tiene}`:''}</div><div>Viene en esta solicitud: <b>${e(a.correo||a.mail||'')}</b></div></div>
+      ${op('existente','Usar la cuenta que ya tiene',`Entra con ${e(cta.mail)} y ve todos sus cursos juntos.`,'#00A99D')}
+      ${op('nueva','Crear otra cuenta con el correo nuevo',`Entra con ${e(a.correo||a.mail||'')} y ahí solo ve este curso. Lo demás se queda en la otra cuenta.`,'#c9d3dd')}
+      ${op('despues','Todavía no sé','No se inscribe hasta que alguien lo confirme.','#c9d3dd')}
+    </div>`;
+    m.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{ m.remove(); resolve(b.dataset.k); });
+    document.body.appendChild(m); const dl=m.querySelector('[role=dialog]'); dl.tabIndex=-1; dl.style.outline='none'; dl.focus();
+  });
+}
+// Revisa y, si hace falta, pregunta. Devuelve null (sin duda) o {que,cta}. No escribe nada.
+async function acadDecidirCuenta(a){
+  const {data:cta,error}=await sb.rpc('academia_cuenta_mismo_telefono',{p_mail:a.correo||a.mail||null,p_telefono:a.telefono||a.tel||null});
+  if(error) throw new Error('No se pudo revisar si el alumno ya tiene cuenta: '+error.message);
+  if(!cta) return null;
+  return {que:await acadElegirCuenta(cta,a),cta};
+}
+// Para dar de alta: devuelve {pid,mail}, {pendiente:true} o {error}. Si ya se decidió al
+// enviar la solicitud (a.cuenta_id / a.cuenta_nueva) no vuelve a preguntar.
+async function acadResolverParticipante(a,clienteId){
+  const mail=a.correo||a.mail||null, tel=a.telefono||a.tel||null;
+  try{
+    if(a.cuenta_id) return {pid:a.cuenta_id,mail};
+    let nueva=!!a.cuenta_nueva;
+    if(!nueva){
+      const d=await acadDecidirCuenta(a);
+      if(d&&d.que==='despues') return {pendiente:true};
+      if(d&&d.que==='existente') return {pid:d.cta.id,mail:d.cta.mail,usoExistente:true};
+      nueva=!!(d&&d.que==='nueva');
+    }
+    const {data:pid,error}=await sb.rpc(nueva?'academia_crear_participante_aparte':'academia_find_or_create_participante',{p_nombre:a.nombre,p_mail:mail,p_telefono:tel,p_cliente_id:clienteId||null});
+    if(error||!pid) return {error:error?.message||'sin id'};
+    return {pid,mail};
+  }catch(e){ return {error:e.message||String(e)}; }
+}
+const ACAD_CTA_PENDIENTE='Falta confirmar con el cliente con cuál correo va a entrar. No se inscribió.';
 async function inscribirYRegistrar(beneficioId){
   const btn=event?.target; if(btn){ btn.disabled=true; btn.textContent='Inscribiendo…'; }
   const fallar=(msg)=>{ if(btn){btn.disabled=false;btn.textContent='Reintentar';} document.getElementById('modalMsg').innerHTML=`<div class="msg err">${msg}</div>`; };
@@ -1741,10 +1789,10 @@ async function inscribirYRegistrar(beneficioId){
     // teléfono o crear un duplicado del mismo socio.
     let pid=m.academia_participante_id||null;
     if(!pid){
-      const {data:nuevo,error:ep}=await sb.rpc('academia_find_or_create_participante',
-        {p_nombre:m.nombre,p_mail:m.email||null,p_telefono:m.telefono||null,p_cliente_id:m.cliente_cartera_id||null});
-      if(ep||!nuevo) return fallar('No se pudo crear el alumno: '+(ep?.message||'sin id'));
-      pid=nuevo;
+      const rp=await acadResolverParticipante({nombre:m.nombre,correo:m.email,telefono:m.telefono},m.cliente_cartera_id);
+      if(rp.pendiente) return fallar(ACAD_CTA_PENDIENTE);
+      if(rp.error) return fallar('No se pudo crear el alumno: '+rp.error);
+      pid=rp.pid;
     }
 
     // Si ya estaba inscrito a esa generación, se reutiliza — nunca se duplica.

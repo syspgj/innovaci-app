@@ -182,6 +182,16 @@ export default async function handler(req, res) {
       //    pagó y quiere entrar— y se deja escrito en las observaciones para
       //    que Ventas lo confirme al adoptar la compra.
       let pid;
+      // Jp, 2026-12-23: mismo teléfono con OTRO correo → no se adivina. Se detiene y
+      // una persona le pregunta al cliente con cuál cuenta quiere el curso.
+      try {
+        const cta = await sbRpc('academia_cuenta_mismo_telefono', { p_mail: p.email || null, p_telefono: p.telefono || null });
+        if (cta && cta.id) {
+          const m = `Compró con ${p.email}, pero su teléfono ya tiene cuenta en la Academia con ${cta.mail} (${cta.nombre}). Pregúntenle con cuál correo quiere entrar; al enviar la solicitud la app les pide elegir.`;
+          if (p.revision_motivo !== m) { aRevisar.push({ pedido: p.numero, motivo: m }); await sbPatch(`shopify_pedidos?id=eq.${p.id}`, { revision_motivo: m }); }
+          continue;
+        }
+      } catch (e) { errores.push({ pedido: p.numero, error: 'cuenta: ' + e.message }); continue; }
       try {
         pid = await sbRpc('academia_find_or_create_participante', {
           p_nombre: (p.cliente_nombre || p.email || 'Sin nombre').trim(),
