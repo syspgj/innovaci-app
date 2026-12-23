@@ -18,7 +18,9 @@
 export const config = { maxDuration: 60 };
 const SURL = process.env.SUPABASE_URL || 'https://ydwouspzneacxfixlmmv.supabase.co';
 const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const RESEND = process.env.RESEND_API_KEY;
+// Los comunicados necesitan una clave con permiso completo (contactos y
+// Broadcasts). Va aparte para no tocar la que usan los correos de accesos.
+const RESEND = process.env.RESEND_COMUNICADOS_KEY || process.env.RESEND_API_KEY;
 const SEGMENTOS = { polizas: 'OS Polizas vigentes', cursos: 'OS Cursos 2026' };
 const LOTE = 40;
 const mailRe = /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
@@ -73,7 +75,10 @@ async function resend(metodo, ruta, cuerpo) {
   }
 }
 function errorResend(r) {
-  if (r.nombre === 'restricted_api_key') return 'La clave de Resend que usa la app solo permite mandar correos sueltos. Para comunicados hay que crear en Resend una clave con permiso "Full access" y ponerla en Vercel (RESEND_API_KEY).';
+  if (r.nombre === 'restricted_api_key') return process.env.RESEND_COMUNICADOS_KEY
+    ? 'La clave RESEND_COMUNICADOS_KEY que está en Vercel no tiene permiso completo. En Resend debe decir "Full access".'
+    : 'Falta la clave para comunicados. Crea en Resend una clave con permiso "Full access" y ponla en Vercel con el nombre RESEND_COMUNICADOS_KEY. Después hay que volver a desplegar.';
+  if (/invalid/i.test(r.mensaje) && /api key/i.test(r.mensaje)) return 'Resend no reconoce la clave que está en Vercel. Revisa que se haya copiado completa.';
   if (/quota/.test(r.nombre)) return 'Resend dice que se llegó al límite de tu plan. ' + r.mensaje;
   return 'Resend: ' + r.mensaje;
 }
@@ -90,6 +95,8 @@ const P = (t, extra) => `<p style="margin:0 0 18px;font-size:16px;line-height:1.
 const DE = {
   polizas: { from: 'Grupo Innovaci <avisos@os.innovaci.com.mx>', replyTo: 'joss@innovaci.com.mx', firma: 'Tu equipo de Grupo Innovaci', motivo: 'Recibes este correo porque eres cliente de Grupo Innovaci.' },
   cursos: { from: 'Academia Innovaci <academia@os.innovaci.com.mx>', replyTo: 'capacitacion@innovaci.com.mx', firma: 'Tu equipo de Academia Innovaci', motivo: 'Recibes este correo porque tomaste un curso con Academia Innovaci.' },
+  // Interno: lo firma Josué y no lleva liga de baja.
+  equipo: { from: 'Josué Peña <direccion@os.innovaci.com.mx>', replyTo: 'joss@innovaci.com.mx', firma: 'Con cariño, Josué', motivo: '' },
 };
 // Cada comunicado: párrafos, y opcionalmente lista (con palomitas), más
 // (párrafos después de la lista) y frase (la grande del final).
@@ -149,12 +156,42 @@ const PLANTILLAS = {
     frase: ['¡Feliz Día de Reyes!', ''],
   },
 };
+Object.assign(PLANTILLAS, {
+  'navidad-2026-equipo': {
+    ...DE.equipo, imagen: '/img/navidad-2026-equipo.jpg', alt: 'Feliz Navidad, equipo. Hoy el correo es para ti',
+    previo: 'Un minuto, sin pendientes.',
+    parrafos: [
+      'Durante el año hablamos de clientes, de pendientes y de metas. Muy pocas veces nos detenemos a decir lo importante: <strong style="color:#03202C;">gracias</strong>.',
+      'Gracias por los días buenos y también por los difíciles. Por contestar una llamada más cuando ya querías irte. Por explicar lo mismo por tercera vez con paciencia. Por lo que hiciste cuando nadie te estaba viendo.',
+    ],
+    mas: [
+      'Hoy deja el trabajo para después. Abraza a los tuyos, ríete mucho, come rico y descansa. Te lo ganaste.',
+    ],
+    frase: ['Innovaci no son los sistemas.', 'Es su gente.'],
+  },
+  'fin-de-ano-2026-equipo': {
+    ...DE.equipo, imagen: '/img/fin-de-ano-2026-equipo.jpg', alt: 'Gracias por este 2026. Esto lo hicimos juntos', conVideo: true,
+    previo: 'Yo sí lo veo, y te lo agradezco.',
+    parrafos: [
+      'Se acaba el 2026 y hay algo que quiero decirte antes de que termine.',
+      'Este año tuvo de todo: días en que las cosas salieron a la primera y días en que hubo que volver a empezar. En todos hubo alguien de este equipo sacándolas adelante. <strong style="color:#03202C;">Una de esas personas fuiste tú.</strong>',
+      'Detrás de cada cliente que hoy confía en nosotros hay un pedacito de tu trabajo. A veces no se nota, y a veces no lo decimos. Hoy sí: yo lo veo, y te lo agradezco.',
+    ],
+    mas: [
+      'Para 2027 te deseo salud, tiempo con la gente que quieres y muchos motivos para sentir orgullo de ti.',
+    ],
+    frase: ['Gracias por este año.', 'Vamos juntos por el que sigue.'],
+  },
+});
+const escH = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const VIDEO = (u) => `<a href="${escH(u)}" style="display:block;margin:4px 0 24px;text-decoration:none;"><img src="${BASE}/img/video-equipo.jpg" width="528" alt="&#9654; Mira el video" style="display:block;width:100%;height:auto;border:0;border-radius:12px;background:#063042;color:#ffffff;font-size:20px;font-weight:700;"></a>`;
 const LISTA = (l) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 22px;background:#FBF6EA;border:1px solid #EBDDBB;border-radius:12px;"><tr><td style="padding:12px 22px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${l.map((t) => `<tr><td width="34" valign="top" style="padding:9px 0;font-size:18px;line-height:1.4;font-weight:700;color:#B07A1E;">&#10003;</td><td style="padding:9px 0;font-size:16px;line-height:1.5;font-weight:600;color:#03202C;">${t}</td></tr>`).join('')}</table></td></tr></table>`;
 const FRASE = ([a, b]) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 0;background:#03202C;border-radius:12px;"><tr><td align="center" style="padding:24px 18px;font-size:22px;line-height:1.35;font-weight:700;color:#ffffff;">${a}${b ? `<br><span style="color:#F1C76B;">${b}</span>` : ''}</td></tr></table>`;
 
-function htmlDe(clave) {
+function htmlDe(clave, x = {}) {
   const p = PLANTILLAS[clave];
   if (!p) return null;
+  const interno = !p.motivo;
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background:#E9F1F5;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${p.previo}</div>
@@ -164,17 +201,17 @@ function htmlDe(clave) {
 <tr><td style="padding:34px 36px 26px;">
 ${P(SALUDO, 'font-size:18px;font-weight:700;color:#03202C;')}
 ${p.parrafos.map((t) => P(t)).join('\n')}
-${p.lista ? LISTA(p.lista) : ''}${(p.mas || []).map((t) => P(t)).join('\n')}
+${p.lista ? LISTA(p.lista) : ''}${p.conVideo && x.video ? VIDEO(x.video) : ''}${(p.mas || []).map((t) => P(t)).join('\n')}
 ${p.frase ? FRASE(p.frase) : ''}
 ${P(`<em>${p.firma}</em>`, 'margin:26px 0 0;color:#126F9B;font-weight:600;')}
 </td></tr>
 <tr><td style="padding:18px 36px 26px;border-top:1px solid #E3EDF2;font-size:12px;line-height:1.6;color:#5E7986;">
-${p.motivo}<br>Si prefieres no recibir nuestros comunicados, <a href="${BAJA}" style="color:#126F9B;">date de baja aquí</a>. Tus accesos y tu servicio no cambian.
+${interno ? 'Correo interno del equipo de Grupo Innovaci.' : `${p.motivo}<br>Si prefieres no recibir nuestros comunicados, <a href="${BAJA}" style="color:#126F9B;">date de baja aquí</a>. Tus accesos y tu servicio no cambian.`}
 </td></tr></table></td></tr></table></body></html>`;
 }
 
-function htmlMuestra(clave, nombre) {
-  const h = htmlDe(clave);
+function htmlMuestra(clave, nombre, x) {
+  const h = htmlDe(clave, x);
   return h && h.replace(SALUDO, `Hola, ${nombre || 'qué gusto saludarte'}:`).replace(BAJA, '#');
 }
 
@@ -239,6 +276,24 @@ async function listaCursos() {
   }
   return { filas: [...m.values()], sinCorreo };
 }
+// El equipo: activos en nómina con correo, menos quien manda el mensaje.
+async function listaEquipo(com, yo) {
+  const e = await sbGet('nomina_empleados?activo=is.true&select=id,nombre,puesto,correo&order=orden');
+  const fuera = new Set(com.excluidos || []); let sinCorreo = 0; const filas = [];
+  for (const p of e) {
+    const correo = correoDe(p.correo);
+    if (!correo) { sinCorreo++; continue; }
+    if (correo === String(yo).toLowerCase()) continue;
+    filas.push({ id: p.id, correo, nombre: primerNombre(p.nombre) || String(p.nombre).split(' ')[0], quien: p.nombre, puesto: p.puesto || '', excluido: fuera.has(correo) });
+  }
+  return { filas, van: filas.filter((f) => !f.excluido), repetidos: 0, sinCorreo };
+}
+function videoValido(t) {
+  const v = String(t || '').trim();
+  if (!v) return '';
+  try { const u = new URL(v); return u.protocol === 'https:' && u.hostname.includes('.') && v.length < 500 ? u.href : null; } catch (e) { return null; }
+}
+
 async function calcular(com) {
   const [pol, cur, noCta, noPros] = await Promise.all([
     listaPolizas(), com.grupo === 'cursos' ? listaCursos() : null,
@@ -307,10 +362,27 @@ export default async function handler(req, res) {
     const f = `id=eq.${com.id}`;
     const editable = com.estado === 'borrador';
 
-    if (b.accion === 'ver') return res.status(200).json({ ok: true, html: htmlMuestra(clave, 'Laura') });
+    const equipo = com.grupo === 'equipo';
+
+    if (b.accion === 'ver') {
+      if (!equipo) return res.status(200).json({ ok: true, html: htmlMuestra(clave, 'Laura') });
+      const l = await listaEquipo(com, u.email);
+      const q = l.van[0] || {};
+      return res.status(200).json({ ok: true, html: htmlMuestra(clave, q.nombre, { video: com.video_url }) });
+    }
+
+    if (b.accion === 'guardar_video') {
+      if (!p.conVideo) return mal('Este correo no lleva video.', 400);
+      if (!editable) return mal('Ya está programado o enviado. Cancélalo primero para cambiarlo.');
+      const v = videoValido(b.video);
+      if (v === null) return mal('La liga del video no es válida. Debe empezar con https://');
+      // Si cambia el video hay que volver a probar que la liga abra.
+      await sbPatch(f, { video_url: v || null, ...((v || null) !== (com.video_url || null) ? { prueba_at: null, prueba_a: null } : {}) });
+      return res.status(200).json({ ok: true });
+    }
 
     if (b.accion === 'lista') {
-      const c = await calcular(com);
+      const c = equipo ? await listaEquipo(com, u.email) : await calcular(com);
       return res.status(200).json({ ok: true, filas: c.filas, van: c.van.length, repetidos: c.repetidos, sin_correo: c.sinCorreo });
     }
 
@@ -332,11 +404,13 @@ export default async function handler(req, res) {
     if (!RESEND) return mal('Falta la clave de Resend en Vercel.');
 
     if (b.accion === 'prueba') {
-      const r = await resend('POST', '/emails', { from: p.from, to: [u.email], reply_to: p.replyTo, subject: `[PRUEBA] ${com.asunto}`, html: htmlMuestra(clave, primerNombre(u.nombre)) });
+      const r = await resend('POST', '/emails', { from: p.from, to: [u.email], reply_to: p.replyTo, subject: `[PRUEBA] ${com.asunto}`, html: htmlMuestra(clave, primerNombre(u.nombre), equipo ? { video: com.video_url } : undefined) });
       if (!r.ok) return mal(errorResend(r));
       await sbPatch(f, { prueba_at: new Date().toISOString(), prueba_a: u.email });
       return res.status(200).json({ ok: true, a: u.email });
     }
+
+    if (equipo && ['revisar', 'cargar'].includes(b.accion)) return mal('Los correos del equipo no usan lista en Resend.', 400);
 
     if (b.accion === 'revisar') {
       if (!editable) return mal('Este comunicado ya está programado o enviado.');
@@ -386,6 +460,25 @@ export default async function handler(req, res) {
       const falta = para.getTime() - Date.now();
       if (!(falta > 4 * 60000)) return mal('Elige una hora que sea al menos 5 minutos después de ahora.');
       if (falta > 30 * 86400000) return mal('Elige una fecha dentro de los próximos 30 días.');
+      if (equipo) {
+        const { van } = await listaEquipo(com, u.email);
+        if (!van.length) return mal('La lista está vacía.');
+        const t = await sbPatch(`${f}&estado=eq.borrador`, { estado: 'programando', ultimo_error: null });
+        if (!t.length) return mal('Este comunicado ya se está programando.');
+        let r;
+        try {
+          // Un solo pedido con todos: o entran todos o no entra ninguno.
+          r = await resend('POST', '/emails/batch', van.map((x) => ({ from: p.from, to: [x.correo], reply_to: p.replyTo, subject: com.asunto, html: htmlMuestra(clave, x.nombre, { video: com.video_url }), scheduled_at: para.toISOString() })));
+        } catch (e) { r = null; }
+        const ids = r && r.ok ? (r.j.data || []).map((x) => x.id).filter(Boolean) : [];
+        if (!r || r.status >= 500 || (r.ok && ids.length !== van.length)) {
+          await sbPatch(f, { estado: 'revisar', envio_ids: ids, ultimo_error: 'Resend no confirmó si quedaron programados todos.' });
+          return mal('Resend no confirmó. Revisa en Resend, sección Emails, antes de intentarlo otra vez.');
+        }
+        if (!r.ok) { await sbPatch(f, { estado: 'borrador', ultimo_error: r.mensaje }); return mal(errorResend(r)); }
+        await sbPatch(f, { estado: 'programado', envio_ids: ids, destinatarios: van.length, programado_para: para.toISOString(), programado_por: u.nombre, programado_at: new Date().toISOString() });
+        return res.status(200).json({ ok: true, destinatarios: van.length, no_cargados: [], bajas: 0 });
+      }
       const seg = await segmentoDe(com.grupo);
       const d = await comparar(com, seg);
       if (!d.van.length) return mal('La lista está vacía.');
@@ -412,11 +505,33 @@ export default async function handler(req, res) {
     }
 
     if (b.accion === 'estado') {
+      if (equipo) {
+        const ya = com.estado === 'programado' && new Date(com.programado_para) < new Date();
+        if (ya) await sbPatch(f, { estado: 'enviado' });
+        return res.status(200).json({ ok: true, estado: ya ? 'enviado' : com.estado });
+      }
       if (!com.broadcast_id) return res.status(200).json({ ok: true, estado: com.estado });
       const r = await resend('GET', `/broadcasts/${com.broadcast_id}`);
       if (!r.ok) return mal(errorResend(r));
       if (r.j.status === 'sent' && com.estado === 'programado') await sbPatch(f, { estado: 'enviado' });
       return res.status(200).json({ ok: true, estado: r.j.status === 'sent' ? 'enviado' : com.estado, resend: r.j.status, enviado_at: r.j.sent_at || null });
+    }
+
+    if (equipo && b.accion === 'cancelar') {
+      if (com.estado !== 'programado') return mal('No hay un envío programado que cancelar.');
+      if (new Date(com.programado_para) - Date.now() < 60000) return mal('Ya empezó a enviarse. No se puede cancelar.');
+      const quedan = []; let err = null;
+      for (const id of com.envio_ids || []) {
+        const r = await resend('POST', `/emails/${id}/cancel`);
+        if (!r.ok) { quedan.push(id); err = r; }
+        await espera(200);
+      }
+      if (quedan.length) {
+        await sbPatch(f, { envio_ids: quedan, ultimo_error: `No se pudieron cancelar ${quedan.length}.` });
+        return mal(`No se pudieron cancelar ${quedan.length} de ${(com.envio_ids || []).length} correos. Vuelve a intentarlo. ${errorResend(err)}`);
+      }
+      await sbPatch(f, { estado: 'borrador', envio_ids: null, programado_para: null, destinatarios: null, cancelado_por: u.nombre, cancelado_at: new Date().toISOString() });
+      return res.status(200).json({ ok: true });
     }
 
     if (b.accion === 'cancelar') {
