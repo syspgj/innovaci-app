@@ -8623,7 +8623,7 @@ function cotizadorTarjetaPlan(plan,producto){
 const LSW_SLUGS=['antivirus','office'];
 const lswEs=slug=>LSW_SLUGS.includes(slug);
 let _lsw=[],_lswTs=0;
-let lswF={antivirus:{uso:'negocio',n:5,serv:0,nube:false},office:{uso:'negocio',n:1,correo:false}}, lswSel=null, lswDesc=0;
+let lswF={antivirus:{uso:'negocio',n:5,serv:0,nube:false,anios:1},office:{uso:'negocio',n:1,correo:false}}, lswSel=null, lswDesc=0;
 async function lswCargar(forzar){
   if(!forzar&&_lsw.length&&Date.now()-_lswTs<120000) return _lsw;
   const {data,error}=await sb.from('catalogo_items').select('id,codigo,nombre,precio_con_iva,incluye,requisitos_cliente,activo,atributos').not('atributos->licencia','is',null).order('codigo');
@@ -8632,12 +8632,15 @@ async function lswCargar(forzar){
   _lswTs=Date.now();
   return _lsw;
 }
+const lswAnios=x=>Number(x.L.anios)||1, lswAnTxt=a=>a+' año'+(a>1?'s':'');
 const lswEnt=(v,min)=>Math.max(min,Math.min(500,parseInt(v,10)||0));
 // Opciones que SÍ le sirven al cliente, con cuántos paquetes necesita de cada una.
 function lswOpciones(fam){
   const f=lswF[fam], n=lswEnt(f.n,fam==='antivirus'?0:1), serv=fam==='antivirus'?lswEnt(f.serv,0):0;
   const nube=serv>0&&f.nube;
   let its=_lsw.filter(x=>x.activo&&x.precio>0&&x.L.familia===fam&&x.L.uso===(serv>0?'negocio':f.uso));
+  const anios=fam==='antivirus'&&f.uso==='casa'?(Number(f.anios)||1):1; // solo Kaspersky Plus se vende también a 2 años
+  its=its.filter(x=>lswAnios(x)===anios);
   if(serv>0) its=its.filter(x=>Number(x.L.servidores)>0);
   if(nube) its=its.filter(x=>x.L.nube);
   if(fam==='office'&&f.uso==='negocio'&&f.correo) its=its.filter(x=>/ESTANDAR/.test(x.codigo));
@@ -8654,7 +8657,7 @@ function lswPorQue(o,fam,i){
   const f=lswF[fam];
   if(i>0) return '';
   if(fam==='antivirus'){
-    if(lswEnt(f.serv,0)>0&&f.nube) return 'Es la opción que usamos en servidores en la nube.';
+    if(lswEnt(f.serv,0)>0&&f.nube) return 'Es la más económica que protege servidores en la nube (Windows Server 2019 o más reciente).';
     return 'Es la opción más económica que cubre todo lo que pidió el cliente.';
   }
   if(f.uso==='negocio'&&f.correo) return 'Incluye correo con el nombre de su empresa.';
@@ -8671,10 +8674,10 @@ function lswCalcular(){
   const R=v=>Math.round(v*100)/100;
   const con=R(o.total*(1-d/100)), listaSin=R(o.total/1.16), subtotal=R(con/1.16), iva=R(con-subtotal);
   const nom=o.x.nombre, titulo=(o.cant>1?o.cant+' × ':'')+nom;
-  const costo=Number(L.costo||0)*o.cant;
+  const costo=Number(L.costo||0)*o.cant, an=lswAnios(o.x);
   return {error:null,o,titulo,productoTxt:Array(o.cant).fill(nom).join(' + '),nombre:nom,cant:o.cant,descPct:d,
-    periodicidadDb:'1a',periodoLabel:'1 año',mensualRef:R(con/12),subtotal,total:con,costo,
-    detalle:{producto:'licencia-software',familia:fam,codigo:o.x.codigo,nombre:nom,marca:L.marca,cantidad:o.cant,precio_unitario_con_iva:o.x.precio,descuento_pct:d,
+    periodicidadDb:an+'a',periodoLabel:lswAnTxt(an),mensualRef:R(con/(12*an)),subtotal,total:con,costo,
+    detalle:{producto:'licencia-software',familia:fam,codigo:o.x.codigo,nombre:nom,marca:L.marca,anios:an,cantidad:o.cant,precio_unitario_con_iva:o.x.precio,descuento_pct:d,
       lista_sin_iva:listaSin,subtotal_sin_iva:subtotal,iva_monto:iva,total:con,con_iva:!!cotizConIva,entrega:L.entrega||'',incluye:String(o.x.incluye||'').split('\n').filter(Boolean),
       requisitos:o.x.requisitos_cliente||'',filtros:{...lswF[fam]},titulo,productoTxt:titulo}};
 }
@@ -8690,6 +8693,7 @@ function lswControlesHtml(){
       <div>${et(av?'¿Cuántas computadoras?':'¿Cuántas personas lo van a usar?')}${num('n',f.n,av?0:1)}</div>
       ${av&&f.uso==='negocio'?`<div>${et('¿Cuántos servidores?')}${num('serv',f.serv,0)}</div>
       <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;padding-bottom:8px;"><input type="checkbox" id="lsw_nube" ${f.nube?'checked':''} onchange="lswF.antivirus.nube=this.checked;if(this.checked&&!(parseInt(lswF.antivirus.serv)>0))lswF.antivirus.serv=1;lswSel=null;cotizadorPintar();"> ☁️ Es un servidor en la nube</label>`:''}
+      ${av&&f.uso==='casa'?`<div>${et('¿Por cuánto tiempo?')}<div style="display:flex;gap:6px;">${[1,2].map(a=>btn((Number(f.anios)||1)===a,lswAnTxt(a),`lswF.antivirus.anios=${a};lswSel=null;cotizadorPintar();`)).join('')}</div></div>`:''}
       ${!av&&f.uso==='negocio'?`<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;padding-bottom:8px;"><input type="checkbox" ${f.correo?'checked':''} onchange="lswF.office.correo=this.checked;lswSel=null;cotizadorPintar();"> ✉️ Quiere correo con el nombre de su empresa</label>`:''}
       <div>${et('Descuento %')}<input type="number" min="0" max="100" step="0.5" value="${lswDesc||0}" style="width:80px;padding:7px 10px;border:1px solid var(--border);border-radius:var(--radsm);font-size:13px;" oninput="lswDesc=this.value;lswRepintar();"></div>
     </div>
@@ -8712,7 +8716,7 @@ function lswFichasHtml(){
       ${on||i===0?`<div style="background:${on?'var(--navy)':'var(--teal)'};color:#fff;font-size:10px;font-weight:700;text-align:center;padding:3px 0;border-radius:4px;margin:-16px -16px 10px -16px;">${on?'✓ OPCIÓN A COTIZAR':''}${on&&i===0?' · ':''}${i===0?'RECOMENDADA':''}</div>`:''}
       <div style="font-weight:700;font-size:14px;color:var(--text);">${o.cant>1?o.cant+' × ':''}${solEsc(o.x.nombre)}</div>
       ${por?`<div style="font-size:11.5px;color:var(--teal);font-weight:600;margin-top:3px;">${por}</div>`:''}
-      <div style="font-size:22px;font-weight:800;color:var(--navy);margin-top:8px;">${fmt(o.total)}<span style="font-size:11px;font-weight:600;color:var(--text3);"> por 1 año, con IVA</span></div>
+      <div style="font-size:22px;font-weight:800;color:var(--navy);margin-top:8px;">${fmt(o.total)}<span style="font-size:11px;font-weight:600;color:var(--text3);"> por ${lswAnTxt(lswAnios(o.x))}, con IVA</span></div>
       ${o.cant>1?`<div style="font-size:11px;color:var(--text3);">${o.cant} licencias de ${fmt(o.x.precio)}</div>`:''}
       <ul style="margin:10px 0 0;padding-left:18px;font-size:11.5px;color:var(--text2);line-height:1.5;">${String(o.x.incluye||'').split('\n').filter(Boolean).map(b=>`<li>${solEsc(b)}</li>`).join('')}</ul>
       <div style="font-size:11px;color:var(--text3);margin-top:8px;">🚚 Entrega: ${solEsc(L.entrega||'por confirmar')}${Number(L.desc_max)>0?` · Descuento máximo ${L.desc_max}%`:' · Sin descuento'}</div>
@@ -8725,7 +8729,7 @@ function _lswPropDeDetalle(d){
     lineas:[{concepto:d.nombre,cant:d.cantidad,pu:d.lista_sin_iva/d.cantidad,importe:d.lista_sin_iva}],
     descuento:Math.max(0,Math.round((d.lista_sin_iva-d.subtotal_sin_iva)*100)/100),descuentoPct:d.descuento_pct||0,sinVigDesc:true,
     iva:d.con_iva?d.iva_monto:0,total:d.con_iva?d.total:d.subtotal_sin_iva,conIva:!!d.con_iva,planBeneficios:d.incluye||[],
-    resumen:[['Licencias',d.cantidad],['Vigencia','1 año'],['Entrega',d.entrega||'Por confirmar']]};
+    resumen:[['Licencias',d.cantidad],['Vigencia',lswAnTxt(Number(d.anios)||1)],['Entrega',d.entrega||'Por confirmar']]};
 }
 // Pasa la cotización a Negocios: tipo IT y una partida por licencia (así cuenta la app las cantidades).
 async function lswAplicarANegocio(d){
@@ -8746,7 +8750,7 @@ async function lswAdmin(){
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:4px;">⚙️ Costos y precios de licencias</div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">Todo con IVA. El costo cambia seguido: revísalo en la liga antes de una cotización grande. Si la ganancia baja de 10%, la app te sugiere subir el precio a costo más 15%.</div>
     <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="background:var(--bg2,#f5f6f8);text-align:left;"><th style="padding:6px;">Licencia</th><th>Costo</th><th>Precio público</th><th>Desc. máx. %</th><th>Ganancia</th><th>Se vende</th></tr></thead><tbody>
-    ${_lsw.map(x=>`<tr style="border-top:1px solid var(--border);"><td style="padding:6px;"><b>${solEsc(x.nombre)}</b><div style="font-size:10.5px;color:var(--text3);">Costo del ${cotizFechaCorta(x.L.costo_fecha)}${/^https:\/\//.test(x.L.url||'')?` · <a href="${solEsc(x.L.url)}" target="_blank" rel="noopener">ver en Cyberpuerta</a>`:''}</div></td>
+    ${_lsw.map(x=>`<tr style="border-top:1px solid var(--border);"><td style="padding:6px;"><b>${solEsc(x.nombre)}</b><div style="font-size:10.5px;color:var(--text3);">Costo del ${cotizFechaCorta(x.L.costo_fecha)}${/^https:\/\//.test(x.L.url||'')?` · <a href="${solEsc(x.L.url)}" target="_blank" rel="noopener">ver costo</a>`:''}${/^https:\/\//.test(x.L.url_publico||'')?` · <a href="${solEsc(x.L.url_publico)}" target="_blank" rel="noopener">ver precio público</a>`:''}</div></td>
       <td>${inp(x.codigo,'costo',x.L.costo||0,85)}</td><td>${inp(x.codigo,'precio',x.precio,85)}</td><td>${inp(x.codigo,'desc_max',x.L.desc_max||0,60)}</td><td id="lswG_${x.codigo}" style="min-width:120px;"></td>
       <td style="text-align:center;"><input type="checkbox" data-lsw="${x.codigo}" data-k="activo" ${x.activo?'checked':''}></td></tr>`).join('')}</tbody></table></div>
     <div style="display:flex;gap:8px;margin-top:12px;"><button onclick="uiUnSoloGuardado(this,lswAdminGuardar)" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Guardar</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cerrar</button></div>`,900);
@@ -8799,10 +8803,11 @@ async function lswCrearCompra(r){
   const {data:ya,error:eY}=await sb.from('compras_solicitudes').select('folio').eq('solicitud_factura_id',r.id).eq('es_licencia',true).neq('estado','cancelada').limit(1);
   if(eY) throw eY;
   if(ya&&ya.length) return `🛒 La compra de la licencia ya existía: ${ya[0].folio}.`;
-  const {data:pv}=await sb.from('proveedores').select('id').ilike('nombre','cyberpuerta%').eq('activo',true).limit(1);
-  const partidas=its.map(l=>({cantidad:l.cant,descripcion:l.x.nombre,codigo:l.x.codigo,sku:l.x.L.sku||null,url:l.x.L.url||null,costo_unitario:Number(l.x.L.costo)||0,familia:l.x.L.familia}));
+  const provs=[...new Set(its.map(l=>l.x.L.proveedor||'Cyberpuerta'))];
+  const {data:pv}=await sb.from('proveedores').select('id').eq('nombre',provs[0]).eq('activo',true).limit(1);
+  const partidas=its.map(l=>({cantidad:l.cant,descripcion:l.x.nombre,codigo:l.x.codigo,sku:l.x.L.sku||null,url:l.x.L.url||null,costo_unitario:Number(l.x.L.costo)||0,familia:l.x.L.familia,anios:lswAnios(l.x)}));
   const monto=Math.round(partidas.reduce((a,p)=>a+p.costo_unitario*p.cantidad,0)*100)/100;
-  const notas=['Se creó sola al facturar. El costo es estimado: confírmalo al comprar.',r.pago_validado?'':'⚠️ El pago del cliente todavía no está validado.',...its.map(l=>l.x.L.aviso||'')].filter(Boolean).join(' ');
+  const notas=['Se creó sola al facturar. El costo es estimado: confírmalo al comprar.',r.pago_validado?'':'⚠️ El pago del cliente todavía no está validado.',provs.length>1?'Se compra en dos lugares: '+its.map(l=>l.x.L.marca+' en '+(l.x.L.proveedor||'Cyberpuerta')).join(', ')+'.':'',...new Set(its.map(l=>l.x.L.aviso||''))].filter(Boolean).join(' ');
   const {data,error}=await sb.from('compras_solicitudes').insert({solicitud_factura_id:r.id,pipeline_vendedor_id:r.pipeline_vendedor_id||null,cliente_cartera_id:r.cliente_cartera_id||null,cliente_nombre:r.cliente_nombre,
     vendedor_id:r.vendedor_id,vendedor_nombre:r.vendedor_nombre,proveedor_id:pv&&pv[0]?pv[0].id:null,partidas,monto,es_licencia:true,crm_link:r.crm_link||null,notas,
     created_by:userProfile?.id||currentUser?.id,created_por_nombre:userProfile?.nombre||''}).select('*, proveedor:proveedor_id(nombre)').single();
@@ -8814,7 +8819,7 @@ async function lswCrearCompra(r){
 function lswClaveModal(id){
   const c=_comRows.find(x=>x.id===id); if(!c) return;
   const n=(c.partidas||[]).reduce((a,p)=>a+(Number(p.cantidad)||1),0), L=c.licencias||{};
-  const v=new Date(todayLocal()+'T12:00:00'); v.setFullYear(v.getFullYear()+1);
+  const v=new Date(todayLocal()+'T12:00:00'); v.setFullYear(v.getFullYear()+Math.min(...(c.partidas||[]).map(p=>Number(p.anios)||1),3));
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">🔑 Clave de la licencia</div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">${solEsc(c.cliente_nombre||'')} · ${solEsc(c.folio||'')}<br>${(c.partidas||[]).map(p=>`${p.cantidad} × ${solEsc(p.descripcion)}`).join('<br>')}</div>
     ${solFld(n>1?`Claves (${n}, una por línea)`:'Clave o liga de activación',`<textarea id="lcClaves" rows="${Math.min(6,Math.max(2,n))}" style="${SOL_INPUT_STYLE}">${solEsc((L.claves||[]).join('\n'))}</textarea>`)}
