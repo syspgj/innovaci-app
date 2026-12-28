@@ -280,6 +280,24 @@ function soloDigitos(v) {
   return (v || '').match(/\d+/)?.[0] || null;
 }
 
+// Jp, 2026-12-28: el tipo y las horas de la póliza nueva salen de SU proyecto del
+// CRM, no de la póliza anterior. Al copiarlos, quien cambiaba de tipo al renovar
+// quedaba mal en la app (10 casos: GOGA renovó como Mi Empresa y salía con 8 h).
+// Si el tipo y el nombre del proyecto no coinciden, gana el que cuadre con las
+// horas capturadas (ASPID: tipo "Infinito", nombre "ELITE", 26 horas = Elite).
+function catalogoDeProyecto(p, catalogo) {
+  const aspel = catalogo.filter((c) => c.categoria === 'ASPEL' && c.activo !== false);
+  const limpio = (t) => normalizarTipoProyecto(t || '').replace(/^poliza /, '').replace(/\+/g, '').trim();
+  const porTipo = aspel.find((c) => limpio(c.nombre) === limpio(p.tipo_proyecto)) || null;
+  const nombre = normalizarTipoProyecto(p.nombre_proyecto || '');
+  const porNombre = aspel.find((c) => nombre.includes(`poliza ${limpio(c.nombre)}`)) || null;
+  if (porTipo && porNombre && porTipo.id !== porNombre.id) {
+    const horas = Number((String(p.horas_remotas_disponibles || '').match(/\d+/) || [])[0]);
+    if (horas && Number(porNombre.horas_incluidas) === horas && Number(porTipo.horas_incluidas) !== horas) return porNombre;
+  }
+  return porTipo;
+}
+
 async function sincronizarRenovacionesPolizas(proyectosPayload) {
   const proyectosValidos = proyectosPayload.filter(
     (p) => p.cliente_cartera_id && p.tipo_proyecto && p.estatus_proyecto && p.fecha_inicio && p.crm_project_no
@@ -289,9 +307,9 @@ async function sincronizarRenovacionesPolizas(proyectosPayload) {
   const [polizas, catalogo] = await Promise.all([
     fetchTodo(
       'clientes_polizas',
-      'id,cliente_cartera_id,cliente_nombre,numero_proyecto_crm,estatus,fecha_inicio,seccion_manual,poliza_catalogo_id,horas_totales,vendedor,servidor_cloud_id,resguardo_periodicidad_dias_override,resguardo_plazo_cliente_dias,resguardo_dropbox_folder,tipo_resguardo_texto,contacto_telefono,contacto_correo,credenciales_aspel,personas_autorizadas'
+      'id,cliente_cartera_id,cliente_nombre,numero_proyecto_crm,estatus,fecha_inicio,fecha_vencimiento,seccion_manual,poliza_catalogo_id,horas_totales,vendedor,servidor_cloud_id,resguardo_periodicidad_dias_override,resguardo_plazo_cliente_dias,resguardo_dropbox_folder,tipo_resguardo_texto,contacto_telefono,contacto_correo,credenciales_aspel,personas_autorizadas'
     ),
-    fetchTodo('polizas_catalogo', 'id,categoria'),
+    fetchTodo('polizas_catalogo', 'id,categoria,nombre,horas_incluidas,activo'),
   ]);
 
   // Jp, 2026-11-18 — RADIACION Y DOSIMETRIA: la póliza vieja ya estaba CERRADA
@@ -311,7 +329,6 @@ async function sincronizarRenovacionesPolizas(proyectosPayload) {
       if (abiertaA !== abiertaB) return abiertaA - abiertaB;
       return String(b.fecha_inicio || '').localeCompare(String(a.fecha_inicio || ''));
     });
-  if (!polizasConProyecto.length) return { revisadas: 0, cerradas: 0, creadas: 0, detalle: [] };
 
   const categoriaPorCatalogoId = new Map(catalogo.map((c) => [c.id, c.categoria]));
   const numerosYaEnApp = new Set(polizas.map((c) => soloDigitos(c.numero_proyecto_crm)).filter(Boolean));
@@ -365,13 +382,14 @@ async function sincronizarRenovacionesPolizas(proyectosPayload) {
       }
 
       const numeroNuevo = soloDigitos(proyectoNuevo.crm_project_no);
+      const tipoNuevo = categoria === 'SOPORTE' ? catalogoDeProyecto(proyectoNuevo, catalogo) : null;
       await sbPost('clientes_polizas', {
         cliente_nombre: poliza.cliente_nombre,
         cliente_cartera_id: poliza.cliente_cartera_id,
-        poliza_catalogo_id: poliza.poliza_catalogo_id,
+        poliza_catalogo_id: tipoNuevo ? tipoNuevo.id : poliza.poliza_catalogo_id,
         fecha_inicio: proyectoNuevo.fecha_inicio,
         fecha_vencimiento: proyectoNuevo.fecha_fin_prevista || proyectoNuevo.fecha_inicio,
-        horas_totales: poliza.horas_totales || 0,
+        horas_totales: (tipoNuevo ? tipoNuevo.horas_incluidas : poliza.horas_totales) || 0,
         horas_consumidas: 0,
         vendedor: poliza.vendedor,
         personas_autorizadas: poliza.personas_autorizadas,
@@ -401,7 +419,80 @@ async function sincronizarRenovacionesPolizas(proyectosPayload) {
     }
   }
 
-  return { revisadas: polizasConProyecto.length, cerradas, creadas, detalle };
+  // Jp, 2026-12-28: pólizas de soporte activas en el CRM que no existían en la app.
+  // Lo de arriba solo ve renovaciones; un cliente NUEVO, o uno que renovó antes de
+  // que terminara su póliza, nunca entraba (había 30 así). Resguardos no: necesitan
+  // que se les configure servidor y carpeta a mano.
+  const hoy = new Date().toISOString().slice(0, 10);
+  const faltantes = proyectosValidos.filter(
+    (p) => p.activo && p.fecha_fin_prevista >= hoy && TIPOS_SOPORTE_CRM.has(normalizarTipoProyecto(p.tipo_proyecto)) && !numerosYaEnApp.has(soloDigitos(p.crm_project_no))
+  );
+  if (faltantes.length) {
+    const [cuentas, usuarios] = await Promise.all([fetchTodo('clientes_cartera', 'id,razon_social'), fetchTodo('usuarios', 'id,nombre')]);
+    const cuentaPorId = new Map(cuentas.map((x) => [x.id, x.razon_social]));
+    const usuarioPorId = new Map(usuarios.map((x) => [x.id, x.nombre]));
+    for (const p of faltantes) {
+      const numero = soloDigitos(p.crm_project_no);
+      const tipo = catalogoDeProyecto(p, catalogo);
+      const cliente = cuentaPorId.get(p.cliente_cartera_id);
+      if (!tipo || !cliente || numerosYaEnApp.has(numero)) continue; // Aliado y similares: se dan de alta a mano
+      try {
+        await sbPost('clientes_polizas', {
+          cliente_nombre: cliente,
+          cliente_cartera_id: p.cliente_cartera_id,
+          poliza_catalogo_id: tipo.id,
+          fecha_inicio: p.fecha_inicio,
+          fecha_vencimiento: p.fecha_fin_prevista,
+          horas_totales: tipo.horas_incluidas || 0,
+          horas_consumidas: 0,
+          vendedor: usuarioPorId.get(p.vendedor_asignado) || null,
+          estatus: 'VIGENTE',
+          origen: 'CRM',
+          numero_proyecto_crm: `POL${numero}`,
+        });
+        creadas++;
+        numerosYaEnApp.add(numero);
+        detalle.push({ cliente, a: `POL${numero}`, nueva: true });
+      } catch (e) {
+        detalle.push({ cliente, a: `POL${numero}`, error: String(e?.message || e) });
+      }
+    }
+  }
+
+  // Y las que ya vencieron, su proyecto está concluido y el cliente YA tiene otra
+  // póliza posterior de la misma categoría en la app: se cierran. Las vencidas SIN
+  // renovación se quedan abiertas a propósito, para que Ventas las siga viendo.
+  const grupo = (c) => (categoriaPorCatalogoId.get(c.poliza_catalogo_id) === 'RESGUARDO' ? 'R' : 'S');
+  for (const vieja of polizas) {
+    if (vieja.estatus === 'CERRADA' || !vieja.cliente_cartera_id || !vieja.fecha_vencimiento || vieja.fecha_vencimiento >= hoy) continue;
+    const proy = proyectoPorNumero.get(soloDigitos(vieja.numero_proyecto_crm));
+    if (!proy || proy.activo) continue;
+    const tieneNueva = polizas.some(
+      (o) => o.id !== vieja.id && o.estatus !== 'CERRADA' && o.cliente_cartera_id === vieja.cliente_cartera_id && grupo(o) === grupo(vieja) && o.fecha_vencimiento >= hoy
+    );
+    if (!tieneNueva) continue;
+    try {
+      await sbPatch(`clientes_polizas?id=eq.${vieja.id}`, { estatus: 'CERRADA' });
+      cerradas++;
+    } catch (e) {
+      detalle.push({ cliente: vieja.cliente_nombre, de: vieja.numero_proyecto_crm, error: String(e?.message || e) });
+    }
+  }
+
+  // El precio se toma de su factura, solo cuando hay una y nada más una que cuadre.
+  let precios = null;
+  try {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/polizas_precio_de_factura`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` },
+      body: '{}',
+    });
+    precios = r.ok ? await r.json() : `error ${r.status}`;
+  } catch (e) {
+    precios = String(e?.message || e);
+  }
+
+  return { revisadas: polizasConProyecto.length, cerradas, creadas, precios, detalle };
 }
 
 export default async function handler(req, res) {

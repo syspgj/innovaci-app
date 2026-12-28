@@ -17149,6 +17149,8 @@ async function fcCargarExpediente(clienteId,subIds){
   const ids=[clienteId,...(subIds||[])];
   const esc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const f=d=>{if(!d)return '';const p=String(d).slice(0,10).split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:d;};
+  let srvCloud=[];
+  try{ const {data}=await sb.from('clientes_servidores_cloud').select('nombre_servidor,especificaciones,estado,productos_servidores(nombre,specs)').in('cliente_cartera_id',ids).neq('estado','cancelado'); srvCloud=data||[]; }catch(e){}
   try{
     const [rp,rs,rf,rpa,rpol,rproy]=await Promise.all([
       sb.from('pipeline_vendedor').select('id,created_at,anio,tipo_servicio,producto,monto_total,subtotal,estatus,motivo_estatus,usuario_id,cliente_cartera_id').in('cliente_cartera_id',ids).order('created_at',{ascending:false}),
@@ -17200,6 +17202,7 @@ async function fcCargarExpediente(clienteId,subIds){
       ${tit('Facturas')}
       ${tabla(['Fecha','Folio','Rubro / concepto','Subtotal','Cobro'],filasFact,'Sin facturas.')}
       ${solPend.length?tit('Solicitudes en proceso (aún sin factura)')+tabla(['Fecha','Concepto','Total','Estado'],filasSolPend,''):''}
+      ${(srvCloud||[]).length?tit('Servidor en la nube')+(srvCloud||[]).map(x=>`<div style="border:1px solid var(--border);border-radius:8px;padding:9px 12px;margin-bottom:8px;font-size:12px;"><b>🖥️ ${esc(x.nombre_servidor||x.productos_servidores?.nombre||'Servidor')}</b>${x.especificaciones?`<div style="white-space:pre-line;color:var(--text2);line-height:1.55;margin-top:4px;">${esc(x.especificaciones)}</div>`:(x.productos_servidores?.specs?`<div style="color:var(--text2);margin-top:4px;">${esc([].concat(x.productos_servidores.specs).join(' · '))}</div>`:'<div style="color:#B45309;margin-top:4px;">Falta capturar qué incluye.</div>')}</div>`).join(''):''}
       ${tit('Pólizas contratadas y proyectos')}
       ${tabla(['Póliza','Vigencia','Estatus','Horas','Precio','Proyecto CRM'],pols.map(x=>`<tr><td style="${td}">${esc(x.polizas_catalogo?.nombre||'')}</td><td style="${td}">${f(x.fecha_inicio)} – ${f(x.fecha_vencimiento)}</td><td style="${td}">${esc(x.estatus||'')}</td><td style="${td}">${x.horas_totales!=null?esc(x.horas_consumidas||0)+' / '+esc(x.horas_totales):''}</td><td style="${td}text-align:right;">${x.precio_contratado?fmt(x.precio_contratado):''}</td><td style="${td}">${esc(x.numero_proyecto_crm||'')}</td></tr>`),'Sin pólizas contratadas.')}
       ${proys.length?tit('Proyectos del CRM')+tabla(['Proyecto','Nombre','Tipo','Estatus','Inicio'],proys.map(x=>`<tr><td style="${td}">${esc(x.crm_project_no||'')}</td><td style="${td}">${esc(x.nombre_proyecto||'')}</td><td style="${td}">${esc(x.tipo_proyecto||'')}</td><td style="${td}">${esc(x.estatus_proyecto||'')}${x.activo?'':' (inactivo)'}</td><td style="${td}">${f(x.fecha_inicio)}</td></tr>`),''):''}
@@ -35270,7 +35273,7 @@ function renderAdminCloudContenido(){
       const est=CLOUD_ESTADO_LABEL[s.estado]||{l:s.estado,c:'#333',bg:'#eee'};
       return `<tr style="border-top:1px solid var(--border);cursor:${cloudPuedeAdministrar()?'pointer':'default'};" ${cloudPuedeAdministrar()?`onclick="abrirEdicionCloudServidor('${s.id}')"`:''}>
         <td style="padding:9px 8px;font-size:12.5px;">${cliente?cliente.razon_social:'—'}</td>
-        <td style="padding:9px 8px;font-size:12.5px;">${s.nombre_servidor||(prod?prod.nombre:'—')}</td>
+        <td style="padding:9px 8px;font-size:12.5px;">${s.nombre_servidor||(prod?prod.nombre:'—')}${s.especificaciones?`<div style="font-size:10.5px;color:var(--text3);margin-top:2px;max-width:340px;">${solEsc(String(s.especificaciones).split('\n').filter(Boolean).join(' · '))}</div>`:''}</td>
         <td style="padding:9px 8px;font-size:12.5px;text-align:right;">${fmt(s.monto_mensual)}</td>
         <td style="padding:9px 8px;font-size:11.5px;color:var(--text2);">Día ${s.dia_facturacion} / límite ${s.dia_limite_pago}</td>
         <td style="padding:9px 8px;font-size:11.5px;color:var(--text2);">${s.fecha_ultima_factura||'—'}</td>
@@ -35325,6 +35328,7 @@ function cloudFormularioServidor(s,facturas){
       ${fld('Fecha de inicio de contrato',inp('cFechaAlta','date','',s?.fecha_alta||new Date().toISOString().split('T')[0]))}
       ${fld('Proyecto del CRM de este servidor (opcional)',inp('cProyectoCrm','text','ej. POL2602 — si el servidor tiene proyecto propio en el CRM',s?.numero_proyecto_crm||'')+`<div style="font-size:10px;color:var(--text3);margin-top:3px;">Si lo capturas, cada resguardo validado de este cliente deja también su comentario en ese proyecto.</div>`)}
       ${s?fld('Estado',`<select id="cEstado" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;font-family:'Inter',sans-serif;">${Object.entries(CLOUD_ESTADO_LABEL).map(([k,v])=>`<option value="${k}" ${k===s.estado?'selected':''}>${v.l}</option>`).join('')}</select>`):''}
+      ${fld('Qué incluye este servidor',`<textarea id="cEspecificaciones" rows="7" placeholder="Copia aquí lo que dice la factura: procesador, memoria, disco, usuarios, backup..." style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;font-family:'Inter',sans-serif;">${solEsc(s?.especificaciones||'')}</textarea><div style="font-size:10px;color:var(--text3);margin-top:3px;">Se ve también en la ficha del cliente, en Cartera.</div>`)}
       ${fld('Notas',`<textarea id="cNotas" rows="2" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;font-family:'Inter',sans-serif;">${s?.notas||''}</textarea>`)}
       ${s?cloudFacturasHtml(facturas):''}
     </div>`;
@@ -35417,6 +35421,7 @@ async function guardarCloudServidor(id){
     dia_limite_pago: Number(document.getElementById('cDiaLimite').value)||27,
     fecha_alta: document.getElementById('cFechaAlta').value||new Date().toISOString().split('T')[0],
     notas: document.getElementById('cNotas').value.trim()||null,
+    especificaciones: document.getElementById('cEspecificaciones')?.value.trim()||null,
     numero_proyecto_crm: document.getElementById('cProyectoCrm')?.value.trim()||null,
   };
   const estadoSel=document.getElementById('cEstado');
@@ -39904,7 +39909,9 @@ async function subirPdfFacturaStorage(file,folio){
 }
 async function verPdfFacturaGuardado(path){
   if(!path){alert('Esta factura no tiene PDF guardado.');return;}
-  const {data,error}=await sb.storage.from('facturas-xml').createSignedUrl(path,300);
+  // Los recuperados del CRM (28/12/2026) viven en el otro almacén.
+  const almacen=/^(oportunidad|solicitudes-factura)\//.test(path)?'crm-documentos':'facturas-xml';
+  const {data,error}=await sb.storage.from(almacen).createSignedUrl(path,300);
   if(error||!data){alert('No se pudo abrir el PDF: '+(error?.message||''));return;}
   window.open(data.signedUrl,'_blank');
 }
@@ -43757,6 +43764,7 @@ function solTarjeta(r,modo){
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
       ${solCompBotones(r,btn)}
       ${r.cotizacion_pdf_path?btn('📄 Cotización',`solVerArchivo('${solEsc(r.cotizacion_pdf_path)}')`):''}
+      ${r.factura_pdf_path?btn('📕 PDF de la factura',`verPdfFacturaGuardado('${solEsc(r.factura_pdf_path)}')`):''}
       ${!cancel&&r.cotizacion_sae?btn('📋 Copiar cotización',`solCopiarCotiz('${r.id}')`):''}
       ${cancel?'<span style="font-size:11px;color:var(--text3);font-weight:600;align-self:center;">🚫 Solicitud cancelada — sin acciones</span>':''}
       ${!cancel&&esContrato&&esVend?'<span style="font-size:11px;color:var(--text3);align-self:center;">🔒 Servicio bajo contrato — solo Dirección puede cancelarla</span>':''}
@@ -45522,7 +45530,7 @@ function solFacturarModal(id){
   solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:4px;">🧾 Registrar factura</div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:12px;">${solEsc(r.cliente_nombre)} · ${solEsc(r.concepto)} · <b>${fmt(r.monto_total)}</b></div>
     ${solFld('XML de la factura (recomendado)','<input id="sfxXml" type="file" accept=".xml" onchange="solFacturarLeerXml(\''+id+'\',this)" style="font-size:12px;">','Se llenan serie, folio y UUID, y se verifica total y RFC.')}
-    ${solFld('PDF de la factura (opcional)','<input id="sfxPdf" type="file" accept=".pdf" onchange="solFactValidar(\''+id+'\')" style="font-size:12px;">','Se adjunta junto con el XML en la oportunidad del CRM.')}
+    ${solFld('PDF de la factura (opcional)','<input id="sfxPdf" type="file" accept=".pdf" onchange="solFactValidar(\''+id+'\')" style="font-size:12px;">','Se guarda en Ingresos y, si la venta tiene oportunidad, también en el CRM.')}
     <div id="sfxAviso" style="font-size:12px;margin-bottom:8px;"></div>
     <div id="sfxBloq" style="font-size:12px;margin-bottom:8px;"></div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 12px;">
@@ -45628,7 +45636,11 @@ async function solFacturarGuardar(id){
       const {error:ex}=await sb.storage.from('facturas-xml').upload(`solicitudes/${id}_${Date.now()}.xml`,window._solXmlFile,{upsert:false});
       if(ex) xmlAviso='\n\n⚠️ La factura quedó registrada, pero no se pudo guardar el archivo XML: '+ex.message;
     }
-    const upd={factura_serie:serie,factura_folio:folio,factura_uuid:window._solXml?.uuid||null,facturada_at:new Date().toISOString(),facturada_por:userProfile?.nombre||'Administración',estado:r.pago_validado?'cerrada':'facturada'};
+    // Jp, 2026-12-28: el PDF solo se mandaba al CRM y en Ingresos nunca se veía (y si
+    // la venta no tenía oportunidad, se perdía). Ahora se guarda aquí primero.
+    const pdfSel=document.getElementById('sfxPdf')?.files?.[0]||null;
+    const pdfPath=pdfSel?await subirPdfFacturaStorage(pdfSel,serie+folio):null;
+    const upd={...(pdfPath?{factura_pdf_path:pdfPath}:{}),factura_serie:serie,factura_folio:folio,factura_uuid:window._solXml?.uuid||null,facturada_at:new Date().toISOString(),facturada_por:userProfile?.nombre||'Administración',estado:r.pago_validado?'cerrada':'facturada'};
     const {error}=await sb.from('solicitudes_factura').update(upd).eq('id',id);
     if(error) throw error;
     if(r.pipeline_vendedor_id){
@@ -47305,11 +47317,21 @@ async function timImportarOk(){
 // Candado en memoria: llamadas simultáneas para la misma solicitud/folio comparten
 // la MISMA ejecución. La red de seguridad definitiva es el trigger de sql_ingresos_antiduplicado.sql.
 const _solIngEnCurso={};
+// El PDF de la solicitud pasa a todas las partidas de esa factura en Ingresos.
+async function solPdfAIngresos(r){
+  if(!r?.factura_pdf_path||!r.fact_ingreso_id) return;
+  try{
+    const {data:fi}=await sb.from('fact_ingresos').select('folio').eq('id',r.fact_ingreso_id).maybeSingle();
+    if(!fi?.folio) return;
+    const {error}=await sb.from('fact_ingresos').update({pdf_path:r.factura_pdf_path}).eq('folio',fi.folio).is('pdf_path',null);
+    if(error) console.error('pdf a ingresos',error);
+  }catch(e){console.error('pdf a ingresos',e);}
+}
 function solRegistrarIngresoFinanzas(r,xmlText){
   let folio='';try{folio=parsearCFDI(xmlText).folio||'';}catch(e){}
   const k=(r&&r.id||'')+'|'+folio;
   if(_solIngEnCurso[k]) return _solIngEnCurso[k];
-  const pr=solRegistrarIngresoFinanzasInt(r,xmlText).finally(()=>{setTimeout(()=>{delete _solIngEnCurso[k];},3000);});
+  const pr=solRegistrarIngresoFinanzasInt(r,xmlText).then(async z=>{if(z.ok) await solPdfAIngresos(r);return z;}).finally(()=>{setTimeout(()=>{delete _solIngEnCurso[k];},3000);});
   _solIngEnCurso[k]=pr;return pr;
 }
 async function solRegistrarIngresoFinanzasInt(r,xmlText){
