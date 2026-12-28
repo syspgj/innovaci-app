@@ -66,11 +66,11 @@ export default async function handler(req, res) {
       const L = [];
       L.push('🛒 SOLICITUD DE COMPRA ' + (c.folio || ''));
       L.push('');
-      partidas.forEach((x) => L.push(`${x.cantidad || 1} ${x.descripcion || ''}`));
+      partidas.forEach((x) => L.push(`${x.cantidad || 1} ${x.descripcion || ''}${x.sku ? ' · ' + x.sku : ''}${/^https:\/\//.test(x.url || '') ? '\n' + x.url : ''}`));
       L.push('');
       L.push(`Para el cliente: ${c.cliente_nombre || '—'}`);
       if (v.factura_folio) L.push(`Venta: ${(v.factura_serie || '') + v.factura_folio} · ${mxn(v.monto_total)}`);
-      L.push(`Monto a pagar: ${mxn(c.monto)}`);
+      L.push(`Monto a pagar${c.es_licencia ? ' (estimado)' : ''}: ${mxn(c.monto)}`);
       if (v.monto_total) {
         const u = Number(v.monto_total) - Number(c.monto);
         L.push(`Utilidad: ${mxn(u)} (${((u / Number(v.monto_total)) * 100).toFixed(1)}%)`);
@@ -101,7 +101,7 @@ export default async function handler(req, res) {
     const T = {
       autorizada: ['✅ COMPRA AUTORIZADA', `Autorizó: ${c.autorizada_por || '—'}. Ya se puede pagar.`],
       pagada: ['💳 PAGADA AL PROVEEDOR', `Pagó: ${c.pagada_por || '—'}${c.pago_referencia ? ' · ref ' + c.pago_referencia : ''}.${c.fact_egreso_id ? ' El egreso quedó registrado en Finanzas.' : ' ⚠️ El egreso NO se registró: captúralo a mano.'}${c.comprobante_pago_path ? '\nEl comprobante está en la app: Compras → esta solicitud → 📎 Comprobante de pago. Descárgalo de ahí para mandárselo al proveedor.' : '\n⚠️ Falta subir el comprobante de la transferencia.'}`],
-      recibida: ['📦 PRODUCTO RECIBIDO', `Ya llegó. Falta entregarlo a ${c.cliente_nombre || 'el cliente'} — ${c.vendedor_nombre || 'el vendedor'} lo confirma al entregarlo.`],
+      recibida: [c.es_licencia ? '🔑 LICENCIA RECIBIDA' : '📦 PRODUCTO RECIBIDO', `${c.es_licencia ? 'La clave ya está en Innovaci OS › Compras.' : 'Ya llegó.'} Falta entregarlo a ${c.cliente_nombre || 'el cliente'} — ${c.vendedor_nombre || 'el vendedor'} lo confirma al entregarlo.`],
       entregada: ['🚚 ENTREGADO AL CLIENTE', `Entregó: ${c.entregada_por || '—'}. Compra cerrada.`],
       cancelada: ['🚫 COMPRA CANCELADA', `Canceló: ${c.cancelada_por || '—'}${c.cancelada_motivo ? ' · ' + c.cancelada_motivo : ''}.`],
     }[estado];
