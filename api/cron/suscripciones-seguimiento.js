@@ -70,7 +70,7 @@ export function toca(s) {
 export function pendientes(todas, hoy, rfcDe = {}, nomDe = {}) {
   const n0 = (x) => String(x || '').toUpperCase().replace(/[^A-ZÑ&0-9]/g, '');
   const llaves = (s) => [...new Set([s.cliente_id, ...[n0(s.rfc_reportado), n0(rfcDe[s.cliente_id])].filter((x) => x.length >= 12 && !/^X[AE]XX/.test(x)), ((x) => (x.length >= 7 ? 'N:' + x : null))(n0(nomDe[s.cliente_id] || s.razon_social_reportada))].filter(Boolean))];
-  const vivas = todas.filter((s) => !s.historico && !s.sin_costo && s.numserie && s.tipo_producto !== 'diplomado');
+  const vivas = todas.filter((s) => !s.historico && !s.sin_costo && !s.interna && s.numserie && s.tipo_producto !== 'diplomado');
   const pc = {};
   vivas.forEach((s) => llaves(s).forEach((k) => (pc[k] = pc[k] || []).push(s)));
   const nueva = (s) => {
@@ -103,9 +103,24 @@ function htmlVendedor(nombre, L, cta, sis) {
   };
   return marco(`Hoy te toca hablarle a ${f.length} cliente${f.length === 1 ? '' : 's'}`, `${pesos(total)} por renovar`, `<p style="font-size:14px;line-height:1.55;margin:0 0 8px;">Hola ${esc((nombre || '').split(' ')[0])}. Estos clientes tienen que renovar y falta saber qué van a hacer. Háblales y anota en la app qué te dijeron.</p>${top.map(fila).join('')}${f.length > 15 ? `<p style="font-size:12.5px;color:#5b6b7a;">Y ${f.length - 15} más en la app.</p>` : ''}`);
 }
-function htmlResumen(g, viejo) {
+// Series de la empresa que vencen pronto o que toca revisar. Solo va a Dirección.
+function propiasPorVer(S, det, hoy) {
+  return S.filter((s) => s.interna && !s.historico && !s.sin_costo).map((s) => ({ s, d: det[s.id] || {} })).filter(({ s, d }) => {
+    const v = s.fecha_proxima_renovacion, n = v ? dif(v, hoy) : null;
+    if (d.plan === 'suspendida') return d.revisar_el && d.revisar_el <= hoy;
+    return (d.plan !== 'cancelar' && n !== null && n >= 0 && n <= 15 && d.plan !== 'renovar') || (d.hasta && d.hasta <= hoy);
+  });
+}
+const RES = { va_a_renovar: 'Sí va a renovar', ya_pago: 'Dice que ya pagó', vacaciones: 'De vacaciones', lo_piensa: 'Lo está pensando', no_contesta: 'No contestó', no_quiere: 'Ya no quiere' };
+function htmlExtra(seg, cta, propias) {
+  const li = (a) => `<div style="font-size:13px;padding:8px 0;border-bottom:1px solid #eee;">${a}</div>`;
+  const h = (t) => `<div style="font-size:14px;font-weight:700;margin:20px 0 4px;">${t}</div>`;
+  return h('Qué dijeron los clientes en 7 días') + (seg.length ? seg.slice(0, 25).map((x) => li(`<b>${esc((cta[x.cliente_id] || {}).razon_social || 'Cliente')}</b>: ${esc(RES[x.resultado] || x.resultado)}${x.nota ? ' — ' + esc(x.nota) : ''}<br><span style="color:#5b6b7a;font-size:12px;">${esc(x.usuario_nombre)}</span>`)).join('') + (seg.length > 25 ? li(`Y ${seg.length - 25} más en la app.`) : '') : li('Nadie anotó contactos esta semana.')) +
+    (propias.length ? h('🏢 Suscripciones de la empresa por decidir') + propias.map(({ s, d }) => li(`<b>${esc(s.producto || '')}</b> · ${esc(s.numserie)} · ${esc(s.razon_social_reportada || '')}<br><span style="color:#5b6b7a;font-size:12px;">Vence el ${fecha(s.fecha_proxima_renovacion)}${d.quien ? ' · la usa ' + esc(d.quien) : ''}</span>`)).join('') : '');
+}
+function htmlResumen(g, viejo, extra = '') {
   const td = 'padding:9px 6px;border-bottom:1px solid #eee;font-size:13.5px;';
-  return marco('Renovaciones de la semana', 'Cómo va cada vendedor', `${viejo ? `<p style="font-size:13px;background:#FFF4E0;border-radius:8px;padding:10px 12px;">📥 Hace ${viejo} días que no se sube el Excel del portal. Súbelo para saber quién ya pagó.</p>` : ''}<table style="width:100%;border-collapse:collapse;"><tr style="text-align:left;color:#5b6b7a;font-size:12px;"><th style="padding:6px;">Vendedor</th><th>Por atender</th><th>En juego</th><th>Sin hablarles</th></tr>${g.map((x) => `<tr><td style="${td}font-weight:700;">${esc(x.n)}</td><td style="${td}">${x.t}</td><td style="${td}">${pesos(x.m)}</td><td style="${td}color:${x.f ? '#C0392B' : '#1a7a4a'};font-weight:700;">${x.f}</td></tr>`).join('')}</table>`);
+  return marco('Renovaciones de la semana', 'Cómo va cada vendedor', `${viejo ? `<p style="font-size:13px;background:#FFF4E0;border-radius:8px;padding:10px 12px;">📥 Hace ${viejo} días que no se sube el Excel del portal. Súbelo para saber quién ya pagó.</p>` : ''}<table style="width:100%;border-collapse:collapse;"><tr style="text-align:left;color:#5b6b7a;font-size:12px;"><th style="padding:6px;">Vendedor</th><th>Por atender</th><th>En juego</th><th>Sin hablarles</th></tr>${g.map((x) => `<tr><td style="${td}font-weight:700;">${esc(x.n)}</td><td style="${td}">${x.t}</td><td style="${td}">${pesos(x.m)}</td><td style="${td}color:${x.f ? '#C0392B' : '#1a7a4a'};font-weight:700;">${x.f}</td></tr>`).join('')}</table>${extra}`);
 }
 
 export default async function handler(req, res) {
@@ -145,7 +160,11 @@ export default async function handler(req, res) {
       } catch (e) { errores.push(`${usr[k].nombre}: ${e.message}`); }
     }
     const tocaResumen = diaSem(hoy) === 1 || (diaSem(hoy) === 2 && esFestivo(mas(hoy, 0, -1)));
-    if (prueba || tocaResumen) { try { await correo(JP, `${prueba ? '[EJEMPLO] ' : ''}📊 Renovaciones: cómo va cada vendedor`, htmlResumen(g, avisoViejo)); } catch (e) { errores.push(e.message); } }
+    if (prueba || tocaResumen) { try {
+      const seg = await leer(`suscripciones_seguimiento?created_at=gte.${mas(hoy, 0, -7)}&select=cliente_id,resultado,nota,usuario_nombre,created_at&order=created_at.desc`);
+      const det = Object.fromEntries((await leer('suscripciones_internas?select=*')).map((x) => [x.suscripcion_id, x]));
+      const extra = htmlExtra(seg, cta, propiasPorVer(S, det, hoy));
+      await correo(JP, `${prueba ? '[EJEMPLO] ' : ''}📊 Renovaciones: cómo va cada vendedor`, htmlResumen(g, avisoViejo, extra)); } catch (e) { errores.push(e.message); } }
     return res.status(200).json({ ok: !errores.length, enviados, error: errores.join(' · ') || undefined });
   } catch (e) { return res.status(200).json({ ok: false, error: String((e && e.message) || e) }); }
 }
