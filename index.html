@@ -22405,6 +22405,32 @@ function dirGenAutorizaciones(lista){
   </div>`;
 }
 
+// Pólizas por nivel (Jp, 2026-12-29). Mismas reglas que "Clientes por póliza" en
+// Comunicados (listasPorNivel de api/comunicados.js): cada cliente cuenta una
+// vez, en su nivel más alto entre las que no han vencido.
+function dirPolizasPorNivel(pols,hoy){
+  const orden=['N1','N2','N3','N4','N5','OTRAS','RESG'], cli={}, pol={}, m=new Map();
+  for(const p of pols){
+    if(p.estatus!=='VIGENTE'||/cuenta de prueba/i.test(p.cliente_nombre||'')) continue;
+    const k=p.cliente_cartera_id||String(p.cliente_nombre||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase(), c=p.polizas_catalogo||{};
+    const g=c.categoria==='RESGUARDO'?'RESG':(orden.includes(c.prioridad_codigo)?c.prioridad_codigo:'OTRAS');
+    const viva=!p.fecha_vencimiento||p.fecha_vencimiento>=hoy;
+    pol[viva?g:'VENC']=(pol[viva?g:'VENC']||0)+1;
+    if(!m.has(k)) m.set(k,[]); if(viva) m.get(k).push(g);
+  }
+  for(const v of m.values()){ const g=v.length?v.sort((a,b)=>orden.indexOf(a)-orden.indexOf(b))[0]:'VENC'; cli[g]=(cli[g]||0)+1; }
+  return {cli,pol,activos:m.size-(cli.VENC||0)};
+}
+function dirPolizasNivelHTML(n){
+  const NOM={N1:['N1','Elite y Aliado'],N2:['N2','Infinito'],N3:['N3','Mi Empresa'],N4:['N4','Profesionista'],N5:['N5','Emprendedor'],OTRAS:['Otras','Sin nivel'],RESG:['Resguardo','solo resguardo'],VENC:['Vencidas','sin renovar']};
+  const ks=Object.keys(NOM).filter(k=>k!=='OTRAS'||n.pol.OTRAS), max=Math.max(1,...ks.map(k=>n.cli[k]||0));
+  const num="text-align:right;font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;";
+  return `<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="color:var(--text3);font-size:10.5px;"><th style="text-align:left;font-weight:600;padding:2px 0;">Póliza</th><th></th><th style="text-align:right;font-weight:600;padding:2px 0;">Clientes</th><th style="text-align:right;font-weight:600;padding:2px 0 2px 10px;">Pólizas</th></tr></thead><tbody>${ks.map(k=>{
+    const c=n.cli[k]||0, col=k==='VENC'?GEN_COL.bad:'#6D5BD0';
+    return `<tr style="border-top:1px solid var(--border);"><td style="padding:6px 10px 6px 0;white-space:nowrap;"><b>${NOM[k][0]}</b> <span style="color:var(--text3);">${NOM[k][1]}</span></td><td style="width:45%;"><div style="height:10px;width:${c?Math.max(2,Math.round(c*100/max)):0}%;background:${col};border-radius:0 4px 4px 0;"></div></td><td style="${num}font-weight:700;padding:6px 0;${k==='VENC'&&c?'color:'+col:''}">${c}</td><td style="${num}color:var(--text2);padding:6px 0 6px 10px;">${n.pol[k]||0}</td></tr>`; }).join('')}</tbody></table>
+    <div style="font-size:11px;color:var(--text3);padding-top:6px;border-top:1px solid var(--border);">Un cliente puede tener varias pólizas: aquí cuenta una sola vez, en la más alta.</div>`;
+}
+
 async function renderDirectorGeneral(){
   const mc=document.getElementById('mainContent');
   mc.innerHTML='<div class="loading"><div class="spinner"></div> Armando el tablero general…</div>';
@@ -22417,7 +22443,7 @@ async function renderDirectorGeneral(){
     gSafe(gAll('pipeline_vendedor','estatus,monto_total,subtotal,probabilidad,fecha_prevista,anio,mes',q=>q.not('estatus','like','Cerrad%')),[]),
     gSafe(gAll('pipeline_vendedor','estatus,monto_total,subtotal',q=>q.eq('anio',y).eq('mes',m).in('estatus',['Cerrada-Ganada','Cerrado-Ganado'])),[]),
     gSafe(gAll('solicitudes_factura','id,estado,devuelta_motivo,created_at,pago_validado,factura_folio',q=>q.in('estado',['solicitada','pendiente_pago','pago_validado'])),[]),
-    gSafe(gAll('clientes_polizas','id,estatus,fecha_inicio,fecha_vencimiento,horas_totales,horas_consumidas,resguardo_periodicidad_dias_override,polizas_catalogo(categoria,resguardo_periodicidad_dias)',q=>q.neq('estatus','CERRADA')),[]),
+    gSafe(gAll('clientes_polizas','id,cliente_nombre,cliente_cartera_id,estatus,fecha_inicio,fecha_vencimiento,horas_totales,horas_consumidas,resguardo_periodicidad_dias_override,polizas_catalogo(categoria,prioridad_codigo,resguardo_periodicidad_dias)',q=>q.neq('estatus','CERRADA')),[]),
     gSafe(gAll('suscripciones_cartera','estado,fecha_proxima_renovacion,alerta_posible_perdida,por_validar',q=>q.eq('historico',false).not('sin_costo','is',true)),[]),
     gSafe(gAll('academia_generaciones','id,clave,fecha_fin,archivado_manual,curso:curso_id(modalidad,tipo)'),[]),
     gSafe(gAll('academia_inscripciones','id,created_at,generacion_id,estatus_final,atendido_at,origen',q=>q.eq('origen','facturacion').is('atendido_at',null)),[]),
@@ -22556,6 +22582,7 @@ async function renderDirectorGeneral(){
     return [ok,pv,vn]; };
   const polSop=polPorEstado(pols.filter(p=>p.polizas_catalogo?.categoria!=='RESGUARDO'));
   const polRes=polPorEstado(resg);
+  const polNivel=dirPolizasPorNivel(pols,hoy);
   // Servidores cloud.
   const srvTot=(cloud||[]).length;
   const srvConResg=new Set((bitHoy||[]).map(b=>b.servidor_cloud_id)).size;
@@ -22696,6 +22723,7 @@ async function renderDirectorGeneral(){
         linea('Vigentes con fecha ya vencida',polVencidasVig,polVencidasVig?'bad':'ok')+
         linea('Con 80% o más de horas usadas',polHoras80,polHoras80?'warn':'ok'),
         "swDArea('operaciones')")}
+      ${panel('Clientes por póliza','',polNivel.activos,'clientes con póliza activa hoy',dirPolizasNivelHTML(polNivel),"window.open('mkt.html#clientes-poliza','_blank')",true)}
       ${panel('Resguardos',rgFalta?chip('bad',rgFalta+' sin respaldo'):chip('ok','al corriente'),`${rgOk} de ${rgOk+rgFalta+rgSinPer}`,'con evidencia del periodo',
         `<div class="dg-ch"><canvas id="dgResg"></canvas></div>`+
         linea('Al corriente',rgOk,'ok')+

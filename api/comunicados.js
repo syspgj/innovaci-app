@@ -15,6 +15,9 @@
 //   cancelar   { clave }                    -> cancela uno programado
 //   resultados { clave }                    -> a quién le llegó, rebotes, spam y bajas
 //   listas     {}                           -> clientes por nivel de atención y alumnos
+//   vista      { datos }                    -> muestra de un correo sin guardarlo
+//   guardar    { clave?, datos }            -> crea o cambia un correo escrito en la pantalla
+//   borrar     { clave }                    -> borra uno que no se ha enviado
 //   activar_resultados {}                   -> crea el aviso de Resend (una sola vez)
 // NUNCA devuelve ni imprime claves.
 
@@ -24,7 +27,7 @@ const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 // Los comunicados necesitan una clave con permiso completo (contactos y
 // Broadcasts). Va aparte para no tocar la que usan los correos de accesos.
 const RESEND = process.env.RESEND_COMUNICADOS_KEY || process.env.RESEND_API_KEY;
-const SEGMENTOS = { polizas: 'OS Polizas vigentes', cursos: 'OS Cursos 2026' };
+const SEGMENTOS = { polizas: 'OS Polizas vigentes', cursos: 'OS Cursos 2026', niveles: 'OS Comunicados por nivel' };
 const LOTE = 40;
 const mailRe = /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
 const H = () => ({ apikey: SKEY, Authorization: `Bearer ${SKEY}`, 'Content-Type': 'application/json' });
@@ -218,8 +221,47 @@ const VIDEO = (u) => `<a href="${escH(u)}" style="display:block;margin:4px 0 24p
 const LISTA = (l) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 22px;background:#FBF6EA;border:1px solid #EBDDBB;border-radius:12px;"><tr><td style="padding:12px 22px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${l.map((t) => `<tr><td width="34" valign="top" style="padding:9px 0;font-size:18px;line-height:1.4;font-weight:700;color:#B07A1E;">&#10003;</td><td style="padding:9px 0;font-size:16px;line-height:1.5;font-weight:600;color:#03202C;">${t}</td></tr>`).join('')}</table></td></tr></table>`;
 const FRASE = ([a, b]) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 0;background:#03202C;border-radius:12px;"><tr><td align="center" style="padding:24px 18px;font-size:22px;line-height:1.35;font-weight:700;color:#ffffff;">${a}${b ? `<br><span style="color:#F1C76B;">${b}</span>` : ''}</td></tr></table>`;
 
+// ------------------------------------------- correos escritos en la pantalla
+// Jp, 2026-12-29. Se guardan en la base (contenido + niveles) y salen con el
+// mismo diseño. Todo el texto se limpia: sólo **negritas** se convierte.
+const NIVELES = ['N1', 'N2', 'N3', 'N4', 'N5', 'OTRAS', 'RESG', 'VENC', 'CURSOS'];
+const LIMITES = { titulo: 90, asunto: 150, previo: 150, encabezado: 110, mensaje: 5000, lista: 2500, mas: 3000, boton: 50, liga: 500 };
+function limpiarDatos(d) {
+  const o = {};
+  for (const k of Object.keys(LIMITES)) {
+    o[k] = String((d && d[k]) || '').replace(/\r\n?/g, '\n').replace(/[{}]{2,}/g, '').trim();
+    if (o[k].length > LIMITES[k]) return { error: `Un texto es demasiado largo (máximo ${LIMITES[k]} letras).` };
+    if (!['mensaje', 'lista', 'mas'].includes(k)) o[k] = o[k].replace(/\s+/g, ' ');
+  }
+  o.sin_resguardo = !!(d && d.sin_resguardo);
+  o.niveles = NIVELES.filter((n) => Array.isArray(d && d.niveles) && d.niveles.includes(n));
+  if (o.liga) {
+    let u; try { u = new URL(o.liga); } catch (e) { u = null; }
+    if (!u || !['https:', 'mailto:'].includes(u.protocol)) return { error: 'La liga del botón no es válida. Debe empezar con https://' };
+    o.liga = u.href;
+  }
+  if (!!o.boton !== !!o.liga) return { error: o.boton ? 'Falta la liga del botón. Ponla, o borra el texto del botón.' : 'Falta el texto del botón. Ponlo, o borra la liga.' };
+  if (!o.mensaje) return { error: 'Falta el mensaje.' };
+  return { o };
+}
+function plantillaDe(c, niveles) {
+  const t = (v) => escH(v).replace(/\*\*([^*\n]+)\*\*/g, '<strong style="color:#03202C;">$1</strong>');
+  const parrafos = (v) => String(v || '').split(/\n\s*\n/).map((q) => t(q.trim()).replace(/\n/g, '<br>')).filter(Boolean);
+  const lista = String(c.lista || '').split('\n').map((q) => t(q.replace(/^\s*[•\-–✓]\s*/, '').trim())).filter(Boolean);
+  const alumnos = (niveles || []).length === 1 && niveles[0] === 'CURSOS';
+  return {
+    ...(alumnos ? DE.cursos : DE.polizas), encabezado: t(c.encabezado), previo: escH(c.previo || c.asunto),
+    parrafos: parrafos(c.mensaje), lista: lista.length ? lista : null, mas: parrafos(c.mas),
+    boton: c.boton ? [escH(c.boton), escH(c.liga)] : null, botonAlFinal: true,
+  };
+}
+const CABEZA = (p) => p.imagen
+  ? `<img src="${BASE}${p.imagen}" width="600" alt="${p.alt}" style="display:block;width:100%;max-width:600px;height:auto;border:0;color:#ffffff;font-size:22px;font-weight:700;">`
+  : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:30px 36px 28px;border-bottom:5px solid #00B5B0;"><img src="${BASE}/img/logo-correo-blanco.png" width="150" alt="Innovaci" style="display:block;width:150px;height:auto;border:0;color:#ffffff;font-size:20px;font-weight:700;">${p.encabezado ? `<div style="margin-top:22px;font-size:26px;line-height:1.3;font-weight:700;color:#ffffff;">${p.encabezado}</div>` : ''}</td></tr></table>`;
+
+// `clave` es la de una plantilla fija, o la plantilla ya armada.
 function htmlDe(clave, x = {}) {
-  const p = PLANTILLAS[clave];
+  const p = typeof clave === 'string' ? PLANTILLAS[clave] : clave;
   if (!p) return null;
   const interno = !p.motivo;
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -227,12 +269,12 @@ function htmlDe(clave, x = {}) {
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${p.previo}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#E9F1F5;"><tr><td align="center" style="padding:24px 12px;">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:14px;overflow:hidden;font-family:Montserrat,'Segoe UI',Arial,sans-serif;">
-<tr><td style="background:#03202C;"><img src="${BASE}${p.imagen}" width="600" alt="${p.alt}" style="display:block;width:100%;max-width:600px;height:auto;border:0;color:#ffffff;font-size:22px;font-weight:700;"></td></tr>
+<tr><td style="background:#03202C;">${CABEZA(p)}</td></tr>
 <tr><td style="padding:34px 36px 26px;">
 ${P(SALUDO, 'font-size:18px;font-weight:700;color:#03202C;')}
 ${p.parrafos.map((t) => P(t)).join('\n')}
-${p.boton ? BOTON(p.boton) : ''}${p.lista ? LISTA(p.lista) : ''}${p.conVideo && x.video ? (p.antesVideo ? P(p.antesVideo, 'margin:0 0 10px;') : '') + VIDEO(x.video) : ''}${(p.mas || []).map((t) => P(t)).join('\n')}
-${p.frase ? FRASE(p.frase) : ''}
+${p.boton && !p.botonAlFinal ? BOTON(p.boton) : ''}${p.lista ? LISTA(p.lista) : ''}${p.conVideo && x.video ? (p.antesVideo ? P(p.antesVideo, 'margin:0 0 10px;') : '') + VIDEO(x.video) : ''}${(p.mas || []).map((t) => P(t)).join('\n')}
+${p.boton && p.botonAlFinal ? BOTON(p.boton) : ''}${p.frase ? FRASE(p.frase) : ''}
 ${P(`<em>${p.firma}</em>`, 'margin:26px 0 0;color:#126F9B;font-weight:600;')}
 </td></tr>
 <tr><td style="padding:18px 36px 26px;border-top:1px solid #E3EDF2;font-size:12px;line-height:1.6;color:#5E7986;">
@@ -296,25 +338,30 @@ async function listaPolizas() {
 // Una fila por cliente, en el nivel más alto de sus pólizas vigentes.
 async function listasPorNivel() {
   const [pol, cur] = await Promise.all([
-    sbTodo('clientes_polizas?estatus=eq.VIGENTE&select=id,cliente_nombre,cliente_cartera_id,contacto_correo,contacto_telefono,vendedor,fecha_vencimiento,plan:polizas_catalogo!poliza_catalogo_id(nombre,categoria,prioridad_codigo),cuenta:clientes_cartera!cliente_cartera_id(razon_social,correo_principal,email,no_contactar)'),
+    sbTodo('clientes_polizas?estatus=eq.VIGENTE&select=id,cliente_nombre,cliente_cartera_id,contacto_correo,contacto_telefono,vendedor,fecha_vencimiento,plan:polizas_catalogo!poliza_catalogo_id(nombre,categoria,prioridad_codigo),cuenta:clientes_cartera!cliente_cartera_id(razon_social,contacto_principal,correo_principal,email,no_contactar)'),
     listaCursos(),
   ]);
   const hoy = hoyMx(), m = new Map();
   for (const p of pol) {
     const c = p.cuenta || {}, k = p.cliente_cartera_id || plano(p.cliente_nombre).toUpperCase(), plan = p.plan || {};
+    if (/cuenta de prueba/i.test(p.cliente_nombre || '')) continue;
     const x = m.get(k) || m.set(k, { quien: c.razon_social || p.cliente_nombre || '', correo: '', telefono: '', vendedor: '', no_contactar: !!c.no_contactar, pols: [] }).get(k);
-    x.correo = x.correo || correoDe(p.contacto_correo) || correoDe(c.correo_principal) || correoDe(c.email);
+    const deCuenta = correoDe(c.correo_principal) || correoDe(c.email), correo = correoDe(p.contacto_correo) || deCuenta;
     x.telefono = x.telefono || p.contacto_telefono || ''; x.vendedor = x.vendedor || p.vendedor || '';
-    x.pols.push({ nombre: plan.nombre || 'Sin plan', vence: p.fecha_vencimiento, viva: !p.fecha_vencimiento || p.fecha_vencimiento >= hoy, grupo: plan.categoria === 'RESGUARDO' ? 'RESG' : plan.prioridad_codigo || 'OTRAS' });
+    x.pols.push({ correo, contacto: correo && correo === deCuenta ? primerNombre(c.contacto_principal) : '', nombre: plan.nombre || 'Sin plan', vence: p.fecha_vencimiento, viva: !p.fecha_vencimiento || p.fecha_vencimiento >= hoy, grupo: plan.categoria === 'RESGUARDO' ? 'RESG' : plan.prioridad_codigo || 'OTRAS' });
   }
   const orden = ['N1', 'N2', 'N3', 'N4', 'N5', 'OTRAS', 'RESG'], g = {};
   for (const x of m.values()) {
     const vivas = x.pols.filter((p) => p.viva), usa = vivas.length ? vivas : x.pols;
     usa.sort((a, b) => orden.indexOf(a.grupo) - orden.indexOf(b.grupo));
+    // El correo es el de su póliza más alta; si ésa no tiene, el de otra.
+    const cc = usa.find((p) => p.correo) || x.pols.find((p) => p.correo) || {};
+    x.correo = cc.correo || ''; x.nombre = cc.contacto || '';
+    x.resguardo = vivas.some((p) => p.grupo === 'RESG');
     const { pols, ...d } = x;
     (g[vivas.length ? usa[0].grupo : 'VENC'] = g[vivas.length ? usa[0].grupo : 'VENC'] || []).push({ ...d, poliza: [...new Set(usa.map((p) => p.nombre))].join(' + '), vence: usa[0].vence });
   }
-  g.CURSOS = cur.filas.map((x) => ({ quien: x.quien, correo: x.correo, telefono: '', vendedor: '', poliza: '', vence: null }));
+  g.CURSOS = cur.filas.map((x) => ({ quien: x.quien, correo: x.correo, nombre: x.nombre, telefono: '', vendedor: '', poliza: '', vence: null }));
   for (const k of Object.keys(g)) g[k].sort((a, b) => a.quien.localeCompare(b.quien, 'es'));
   return g;
 }
@@ -400,9 +447,9 @@ async function activarResultados() {
 async function resultadosDe(com, yo) {
   const equipo = com.grupo === 'equipo';
   const leer = () => sbResultados(`comunicado_id=eq.${com.id}&select=correo,quien,entregado_at,rebote_at,rebote_tipo,rebote_motivo,spam_at,baja_at`);
-  const contactos = !equipo && com.segment_id ? await contactosDe(com.segment_id) : [];
+  const contactos = !equipo && !com.niveles && com.segment_id ? await contactosDe(com.segment_id) : [];
   let filas = await leer();
-  if (filas.length < (com.destinatarios || 0)) {
+  if (!com.niveles && filas.length < (com.destinatarios || 0)) {
     // Envíos de antes de guardar resultados: se arma con el grupo de Resend.
     const nom = new Map((equipo ? await listaEquipo(com, yo) : await calcular(com)).filas.map((x) => [x.correo, x.quien]));
     const cs = equipo ? [...nom.keys()] : contactos.map((c) => String(c.email).toLowerCase());
@@ -436,7 +483,7 @@ async function resultadosDe(com, yo) {
   // Bajas: se cuentan una sola vez, en el último comunicado que recibió el grupo.
   const bajas = contactos.filter((c) => c.unsubscribed).map((c) => String(c.email).toLowerCase()).filter((m) => por.has(m) && !por.get(m).baja_at);
   if (bajas.length) {
-    const otros = await sbGet(`comunicados?grupo=eq.${com.grupo}&estado=in.(programado,enviado)&programado_para=lte.${new Date().toISOString()}&select=id&order=programado_para.desc&limit=1`);
+    const otros = await sbGet(`comunicados?grupo=eq.${com.grupo}&niveles=is.null&estado=in.(programado,enviado)&programado_para=lte.${new Date().toISOString()}&select=id&order=programado_para.desc&limit=1`);
     if (otros[0] && otros[0].id === com.id) {
       const ya = new Set((await sbResultados('baja_at=not.is.null&select=correo')).map((x) => x.correo));
       for (const m of bajas) if (!ya.has(m)) { const x = por.get(m); x.baja_at = new Date().toISOString(); cambios.set(m, x); }
@@ -446,9 +493,32 @@ async function resultadosDe(com, yo) {
   return { filas: [...por.values()], detalle };
 }
 
+// A quién le toca un correo escrito en la pantalla: los niveles elegidos.
+async function filasDeNiveles(com) {
+  const g = await listasPorNivel(), m = new Map(); let sinCorreo = 0, repetidos = 0;
+  for (const n of NIVELES.filter((k) => (com.niveles || []).includes(k))) for (const x of g[n] || []) {
+    if (x.no_contactar || (com.contenido && com.contenido.sin_resguardo && x.resguardo)) continue;
+    if (!x.correo) { sinCorreo++; continue; }
+    const ya = m.get(x.correo);
+    if (!ya) m.set(x.correo, { correo: x.correo, nombre: x.nombre || '', quien: x.quien });
+    else { repetidos++; if (x.nombre && ya.nombre && ya.nombre !== x.nombre) ya.nombre = ''; }
+  }
+  return { filas: [...m.values()], sinCorreo, repetidos };
+}
+// Todos los correos por nivel usan el mismo grupo de Resend, que se vuelve a
+// cargar cada vez. Mientras uno esté por salir no se puede cargar otro: le
+// llegaría a la gente equivocada.
+async function otroPorSalir(com) {
+  const o = await sbGet(`comunicados?niveles=not.is.null&id=neq.${com.id}&estado=in.(programando,programado,revisar)&select=titulo,estado,programado_para`);
+  const v = o.find((x) => x.estado !== 'programado' || new Date(x.programado_para).getTime() > Date.now() - 30 * 60000);
+  return v ? (v.estado === 'programado'
+    ? `Primero tiene que salir "${v.titulo}". Los correos que escribes tú se programan de uno en uno. Espera media hora después de que salga, o cancélalo.`
+    : `"${v.titulo}" se quedó a medias. Hay que revisarlo en Resend antes de programar otro.`) : '';
+}
+
 async function calcular(com) {
   const [pol, cur, noCta, noPros] = await Promise.all([
-    listaPolizas(), com.grupo === 'cursos' ? listaCursos() : null,
+    com.niveles ? filasDeNiveles(com) : listaPolizas(), com.grupo === 'cursos' ? listaCursos() : null,
     sbTodo('clientes_cartera?no_contactar=is.true&select=id,correo_principal,email'),
     sbTodo('prospectos?no_contactar=is.true&select=id,email'),
   ]);
@@ -456,7 +526,7 @@ async function calcular(com) {
   const enPol = new Set(pol.filas.map((f) => f.correo));
   const base = com.grupo === 'cursos' ? cur : pol;
   const fuera = new Set(com.excluidos || []);
-  let repetidos = 0;
+  let repetidos = com.niveles ? base.repetidos : 0;
   const filas = base.filas.filter((f) => {
     if (vetados.has(f.correo) || /@(.+\.)?innovaci\.com\.mx$/.test(f.correo)) return false;
     // Quien está en los dos grupos recibe sólo el de pólizas.
@@ -483,6 +553,16 @@ async function segmentoDe(grupo) {
   const s = (l.j.data || []).find((x) => x.name === SEGMENTOS[grupo]);
   if (s) return s.id;
   const c = await resend('POST', '/segments', { name: SEGMENTOS[grupo] });
+  // El plan gratis deja 3 grupos. Si ya no cabe otro, se usa el que Resend trae
+  // de fábrica ("General"), sólo si está vacío o si ya lo veníamos usando.
+  if (!c.ok && grupo === 'niveles') {
+    const gen = (l.j.data || []).find((x) => x.name === 'General');
+    if (gen) {
+      const nuestro = (await sbGet(`comunicados?niveles=not.is.null&segment_id=eq.${gen.id}&select=id&limit=1`)).length > 0;
+      if (nuestro || !(await contactosDe(gen.id)).length) return gen.id;
+    }
+    throw new Error('Resend no dejó crear el grupo para estos correos. El plan gratis permite 3. ' + errorResend(c));
+  }
   if (!c.ok || !c.j.id) throw new Error(errorResend(c));
   return c.j.id;
 }
@@ -509,21 +589,58 @@ export default async function handler(req, res) {
     const b = req.body && typeof req.body === 'object' ? req.body : JSON.parse(req.body || '{}');
     if (b.accion === 'listas') return res.status(200).json({ ok: true, grupos: await listasPorNivel(), hoy: hoyMx(), gracia: GRACIA_DIAS });
     if (b.accion === 'activar_resultados') return RESEND ? res.status(200).json(await activarResultados()) : mal('Falta la clave de Resend en Vercel.');
+    if (b.accion === 'vista') {
+      const d = limpiarDatos(b.datos);
+      return d.error ? mal(d.error) : res.status(200).json({ ok: true, html: htmlMuestra(plantillaDe(d.o, d.o.niveles), 'Laura') });
+    }
+    if (b.accion === 'guardar') {
+      const d = limpiarDatos(b.datos);
+      if (d.error) return mal(d.error);
+      const { titulo, asunto, niveles, ...contenido } = d.o;
+      if (!titulo) return mal('Ponle un nombre para que lo reconozcas en la lista.');
+      if (!asunto) return mal('Falta el asunto.');
+      if (!niveles.length) return mal('Elige por lo menos una lista de clientes.');
+      if (b.clave) {
+        if (!/^propio-[a-z0-9-]{4,40}$/.test(b.clave)) return mal('Ese correo no se puede cambiar.', 400);
+        const ya = (await sbGet(`comunicados?clave=eq.${b.clave}&niveles=not.is.null&select=id,asunto,contenido`))[0];
+        if (!ya) return mal('Ese correo ya no existe.', 404);
+        const texto = (a, c) => JSON.stringify([a, ...['previo', 'encabezado', 'mensaje', 'lista', 'mas', 'boton', 'liga'].map((k) => (c || {})[k] || '')]);
+        const cambio = texto(ya.asunto, ya.contenido) !== texto(asunto, contenido);
+        const t = await sbPatch(`id=eq.${ya.id}&estado=eq.borrador`, { titulo, asunto, niveles, contenido, ...(cambio ? { prueba_at: null, prueba_a: null } : {}) });
+        if (!t.length) return mal('Ya está programado o enviado. Cancélalo primero para cambiarlo.');
+        return res.status(200).json({ ok: true, clave: b.clave });
+      }
+      // Quien ya se quitó a mano de las otras listas empieza fuera también aquí.
+      const previos = await sbGet('comunicados?niveles=is.null&grupo=in.(polizas,cursos)&select=excluidos');
+      const clave = `propio-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const r = await fetch(`${SURL}/rest/v1/comunicados`, { method: 'POST', headers: { ...H(), Prefer: 'return=minimal' },
+        body: JSON.stringify({ clave, titulo, asunto, grupo: 'polizas', niveles, contenido, excluidos: [...new Set(previos.flatMap((x) => x.excluidos || []))] }) });
+      return r.ok ? res.status(200).json({ ok: true, clave }) : mal(`No se pudo guardar (${r.status}).`);
+    }
     const clave = String(b.clave || '');
-    if (!Object.hasOwn(PLANTILLAS, clave)) return mal('Ese comunicado no existe.', 400);
-    const p = PLANTILLAS[clave];
+    if (!/^[a-z0-9-]{3,80}$/.test(clave)) return mal('Ese comunicado no existe.', 400);
     const com = (await sbGet(`comunicados?clave=eq.${clave}&select=*`))[0];
     if (!com) return mal('Ese comunicado no está registrado.', 404);
+    const propio = !!com.niveles;
+    if (!propio && !Object.hasOwn(PLANTILLAS, clave)) return mal('Ese comunicado no existe.', 400);
+    const p = propio ? plantillaDe({ ...com.contenido, asunto: com.asunto }, com.niveles) : PLANTILLAS[clave];
     const f = `id=eq.${com.id}`;
     const editable = com.estado === 'borrador';
 
     const equipo = com.grupo === 'equipo';
 
     if (b.accion === 'ver') {
-      if (!equipo) return res.status(200).json({ ok: true, html: htmlMuestra(clave, 'Laura', { video: com.video_url }) });
+      if (!equipo) return res.status(200).json({ ok: true, html: htmlMuestra(p, 'Laura', { video: com.video_url }) });
       const l = await listaEquipo(com, u.email);
       const q = l.van[0] || {};
-      return res.status(200).json({ ok: true, html: htmlMuestra(clave, q.nombre, { video: com.video_url }) });
+      return res.status(200).json({ ok: true, html: htmlMuestra(p, q.nombre, { video: com.video_url }) });
+    }
+
+    if (b.accion === 'borrar') {
+      if (!propio) return mal('Este correo no se puede borrar.', 400);
+      const r = await fetch(`${SURL}/rest/v1/comunicados?${f}&estado=eq.borrador&niveles=not.is.null`, { method: 'DELETE', headers: { ...H(), Prefer: 'return=representation' } });
+      const t = r.ok ? await r.json() : [];
+      return t.length ? res.status(200).json({ ok: true }) : mal('Sólo se puede borrar uno que no se ha programado ni enviado.');
     }
 
     if (b.accion === 'guardar_video') {
@@ -545,14 +662,15 @@ export default async function handler(req, res) {
       // Quitar a alguien vale para todos los comunicados de ese grupo: todos
       // comparten la misma lista en Resend. Si ya hay uno programado que aún no
       // sale, no se toca, para que no cambie a quién le llega.
-      const hermanos = await sbGet(`comunicados?grupo=eq.${com.grupo}&select=id,titulo,estado,programado_para`);
+      const donde = propio ? f : `grupo=eq.${com.grupo}&niveles=is.null`;
+      const hermanos = await sbGet(`comunicados?${donde}&select=id,titulo,estado,programado_para`);
       const vivo = hermanos.find((x) => x.estado === 'programando' || (x.estado === 'programado' && new Date(x.programado_para) > new Date()));
       if (vivo) return mal(`"${vivo.titulo}" ya está programado con esta lista. Cancélalo primero, haz el cambio y vuelve a programarlo.`);
       const correo = correoDe(b.correo);
       if (!correo) return mal('Correo no válido.', 400);
       const s = new Set(com.excluidos || []);
       if (b.quitar) s.add(correo); else s.delete(correo);
-      await sbPatch(`grupo=eq.${com.grupo}`, { excluidos: [...s] });
+      await sbPatch(donde, { excluidos: [...s] });
       return res.status(200).json({ ok: true });
     }
 
@@ -564,7 +682,7 @@ export default async function handler(req, res) {
     }
 
     if (b.accion === 'prueba') {
-      const r = await resend('POST', '/emails', { from: p.from, to: [u.email], reply_to: p.replyTo, subject: `[PRUEBA] ${com.asunto}`, html: htmlMuestra(clave, primerNombre(u.nombre), { video: com.video_url }) });
+      const r = await resend('POST', '/emails', { from: p.from, to: [u.email], reply_to: p.replyTo, subject: `[PRUEBA] ${com.asunto}`, html: htmlMuestra(p, primerNombre(u.nombre), { video: com.video_url }) });
       if (!r.ok) return mal(errorResend(r));
       await sbPatch(f, { prueba_at: new Date().toISOString(), prueba_a: u.email });
       return res.status(200).json({ ok: true, a: u.email });
@@ -572,16 +690,22 @@ export default async function handler(req, res) {
 
     if (equipo && ['revisar', 'cargar'].includes(b.accion)) return mal('Los correos del equipo no usan lista en Resend.', 400);
 
+    if (propio && ['revisar', 'cargar', 'programar'].includes(b.accion)) {
+      const o = await otroPorSalir(com);
+      if (o) return mal(o);
+    }
+
     if (b.accion === 'revisar') {
       if (!editable) return mal('Este comunicado ya está programado o enviado.');
-      const seg = await segmentoDe(com.grupo);
+      const seg = await segmentoDe(propio ? 'niveles' : com.grupo);
+      if (propio) await sbPatch(f, { segment_id: seg });
       const d = await comparar(com, seg);
       return res.status(200).json({ ok: true, segment_id: seg, van: d.van.length, agregar: d.agregar, quitar: d.quitar, bajas: d.bajas });
     }
 
     if (b.accion === 'cargar') {
       if (!editable) return mal('Este comunicado ya está programado o enviado.');
-      const seg = await segmentoDe(com.grupo);
+      const seg = await segmentoDe(propio ? 'niveles' : com.grupo);
       const pide = (Array.isArray(b.agregar) ? b.agregar : []).map(correoDe).filter(Boolean);
       const saca = (Array.isArray(b.quitar) ? b.quitar : []).map(correoDe).filter(Boolean);
       if (pide.length + saca.length > LOTE) return mal(`Máximo ${LOTE} por llamada.`, 400);
@@ -628,7 +752,7 @@ export default async function handler(req, res) {
         let r;
         try {
           // Un solo pedido con todos: o entran todos o no entra ninguno.
-          r = await resend('POST', '/emails/batch', van.map((x) => ({ from: p.from, to: [x.correo], reply_to: p.replyTo, subject: com.asunto, html: htmlMuestra(clave, x.nombre, { video: com.video_url }), scheduled_at: para.toISOString() })));
+          r = await resend('POST', '/emails/batch', van.map((x) => ({ from: p.from, to: [x.correo], reply_to: p.replyTo, subject: com.asunto, html: htmlMuestra(p, x.nombre, { video: com.video_url }), scheduled_at: para.toISOString() })));
         } catch (e) { r = null; }
         const ids = r && r.ok ? (r.j.data || []).map((x) => x.id).filter(Boolean) : [];
         if (!r || r.status >= 500 || (r.ok && ids.length !== van.length)) {
@@ -640,7 +764,7 @@ export default async function handler(req, res) {
         await apuntar(com, van).catch(() => {});
         return res.status(200).json({ ok: true, destinatarios: van.length, no_cargados: [], bajas: 0 });
       }
-      const seg = await segmentoDe(com.grupo);
+      const seg = await segmentoDe(propio ? 'niveles' : com.grupo);
       const d = await comparar(com, seg);
       if (!d.van.length) return mal('La lista está vacía.');
       if (d.quitar.length) return mal(`En Resend sobran ${d.quitar.length} correos que no van en esta lista. Vuelve a pulsar Programar para corregirlo.`);
@@ -651,7 +775,7 @@ export default async function handler(req, res) {
       if (!toma.length) return mal('Este comunicado ya se está programando.');
       let r;
       try {
-        r = await resend('POST', '/broadcasts', { segment_id: seg, from: p.from, reply_to: p.replyTo, subject: com.asunto, name: com.titulo, html: htmlDe(clave, { video: com.video_url }), send: true, scheduled_at: para.toISOString() });
+        r = await resend('POST', '/broadcasts', { segment_id: seg, from: p.from, reply_to: p.replyTo, subject: com.asunto, name: com.titulo, html: htmlDe(p, { video: com.video_url }), send: true, scheduled_at: para.toISOString() });
       } catch (e) { r = null; }
       if (!r || r.status >= 500 || (r.ok && !r.j.id)) {
         await sbPatch(f, { estado: 'revisar', ultimo_error: 'Resend no confirmó si quedó programado.' });
