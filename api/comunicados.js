@@ -13,6 +13,8 @@
 //   programar  { clave, segment_id, para }  -> crea el envío programado
 //   estado     { clave }                    -> estado real en Resend
 //   cancelar   { clave }                    -> cancela uno programado
+//   resultados { clave }                    -> a quién le llegó, rebotes, spam y bajas
+//   activar_resultados {}                   -> crea el aviso de Resend (una sola vez)
 // NUNCA devuelve ni imprime claves.
 
 export const config = { maxDuration: 60 };
@@ -120,7 +122,7 @@ const PLANTILLAS = {
     frase: ['Es tiempo de brindar,', 'no de timbrar.'],
   },
   'fin-de-ano-2026-polizas': {
-    ...DE.polizas, imagen: '/img/fin-de-ano-2026.jpg', alt: '¡Feliz Año Nuevo! Gracias por este 2026. Grupo Innovaci',
+    ...DE.polizas, imagen: '/img/fin-de-ano-2026.jpg', alt: '¡Feliz Año Nuevo! Gracias por este 2026. Grupo Innovaci', conVideo: true, antesVideo: 'Te preparamos este video:',
     previo: 'Y por cada factura que no quiso timbrar.',
     parrafos: [
       'Gracias por dejarnos estar ahí este año: en cada descuadre, en cada recibo de nómina mal timbrado y en cada factura que simplemente no quiso timbrar.',
@@ -130,7 +132,7 @@ const PLANTILLAS = {
     frase: ['El futuro no se espera.', 'Se construye.'],
   },
   'fin-de-ano-2026-cursos': {
-    ...DE.cursos, imagen: '/img/fin-de-ano-2026.jpg', alt: '¡Feliz Año Nuevo! Gracias por este 2026. Academia Innovaci',
+    ...DE.cursos, imagen: '/img/fin-de-ano-2026.jpg', alt: '¡Feliz Año Nuevo! Gracias por este 2026. Academia Innovaci', conVideo: true, antesVideo: 'Te preparamos este video:',
     previo: 'Por cada duda que dejó de serlo.',
     parrafos: [
       'Gracias por dejarnos acompañarte este año: en la póliza que por fin cuadró, en el recibo de nómina que ya no salió mal y en esa duda que dejó de serlo.',
@@ -228,7 +230,7 @@ function htmlDe(clave, x = {}) {
 <tr><td style="padding:34px 36px 26px;">
 ${P(SALUDO, 'font-size:18px;font-weight:700;color:#03202C;')}
 ${p.parrafos.map((t) => P(t)).join('\n')}
-${p.boton ? BOTON(p.boton) : ''}${p.lista ? LISTA(p.lista) : ''}${p.conVideo && x.video ? VIDEO(x.video) : ''}${(p.mas || []).map((t) => P(t)).join('\n')}
+${p.boton ? BOTON(p.boton) : ''}${p.lista ? LISTA(p.lista) : ''}${p.conVideo && x.video ? (p.antesVideo ? P(p.antesVideo, 'margin:0 0 10px;') : '') + VIDEO(x.video) : ''}${(p.mas || []).map((t) => P(t)).join('\n')}
 ${p.frase ? FRASE(p.frase) : ''}
 ${P(`<em>${p.firma}</em>`, 'margin:26px 0 0;color:#126F9B;font-weight:600;')}
 </td></tr>
@@ -321,6 +323,95 @@ function videoValido(t) {
   try { const u = new URL(v); return u.protocol === 'https:' && u.hostname.includes('.') && v.length < 500 ? u.href : null; } catch (e) { return null; }
 }
 
+// oEmbed de YouTube contesta con error cuando el video es privado o no existe.
+// Si YouTube no contesta, no se detiene nada.
+async function videoSeVe(url) {
+  if (!/(youtube\.com|youtu\.be)$/i.test(new URL(url).hostname)) return true;
+  try {
+    const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(6000) });
+    return ![400, 401, 403, 404].includes(r.status);
+  } catch (e) { return true; }
+}
+
+// ------------------------------------------------------------- resultados
+const EVENTOS = ['email.delivered', 'email.bounced', 'email.suppressed', 'email.failed', 'email.complained', 'contact.updated'];
+async function sbUpsert(tabla, conflicto, filas, modo = 'merge') {
+  for (let i = 0; i < filas.length; i += 500) {
+    const r = await fetch(`${SURL}/rest/v1/${tabla}?on_conflict=${conflicto}`, { method: 'POST', headers: { ...H(), Prefer: `resolution=${modo}-duplicates,return=minimal` }, body: JSON.stringify(filas.slice(i, i + 500)) });
+    if (!r.ok) throw new Error(`No se pudo guardar (${r.status}).`);
+  }
+}
+async function sbResultados(q) {
+  const out = [];
+  for (let i = 0; i < 10; i++) { const f = await sbGet(`comunicados_resultados?${q}&order=correo.asc&limit=1000&offset=${i * 1000}`); out.push(...f); if (f.length < 1000) break; }
+  return out;
+}
+const resultadosActivos = async () => (await sbGet('comunicados_config?clave=eq.webhook_secreto&select=clave')).length > 0;
+// Deja apuntado a quién se le mandó: así se sabe también de quién no hay noticia.
+const apuntar = (com, van) => sbUpsert('comunicados_resultados', 'comunicado_id,correo', van.map((x) => ({ comunicado_id: com.id, correo: x.correo, quien: x.quien || null })), 'ignore');
+
+async function activarResultados() {
+  const endpoint = `${BASE}/api/resend-eventos`;
+  if (await resultadosActivos()) return { ok: true, ya: true };
+  const l = await resend('GET', '/webhooks');
+  if (!l.ok) return { ok: false, error: errorResend(l) };
+  // Si quedó uno sin clave guardada, ya no sirve: se quita sólo ese.
+  for (const w of (l.j.data || []).filter((x) => x.endpoint === endpoint)) await resend('DELETE', `/webhooks/${w.id}`);
+  const c = await resend('POST', '/webhooks', { endpoint, events: EVENTOS });
+  if (!c.ok || !c.j.signing_secret) return { ok: false, error: c.ok ? 'Resend no devolvió la clave de firma. Vuelve a intentarlo.' : errorResend(c) };
+  await sbUpsert('comunicados_config', 'clave', [{ clave: 'webhook_secreto', valor: c.j.signing_secret }]);
+  return { ok: true };
+}
+
+async function resultadosDe(com, yo) {
+  const equipo = com.grupo === 'equipo';
+  const leer = () => sbResultados(`comunicado_id=eq.${com.id}&select=correo,quien,entregado_at,rebote_at,rebote_tipo,rebote_motivo,spam_at,baja_at`);
+  const contactos = !equipo && com.segment_id ? await contactosDe(com.segment_id) : [];
+  let filas = await leer();
+  if (filas.length < (com.destinatarios || 0)) {
+    // Envíos de antes de guardar resultados: se arma con el grupo de Resend.
+    const nom = new Map((equipo ? await listaEquipo(com, yo) : await calcular(com)).filas.map((x) => [x.correo, x.quien]));
+    const cs = equipo ? [...nom.keys()] : contactos.map((c) => String(c.email).toLowerCase());
+    if (cs.length) { await apuntar(com, cs.map((correo) => ({ correo, quien: nom.get(correo) }))); filas = await leer(); }
+  }
+  const por = new Map(filas.map((x) => [x.correo, x]));
+
+  // Se completa con la lista de correos de Resend (sirve para lo que pasó antes
+  // de activar los avisos). Si Resend ahí no incluye los comunicados, no suma nada.
+  let after = '', detalle = 0; const cambios = new Map(), corte = new Date(com.programado_at || com.programado_para).getTime() - 3600000, ids = new Set(com.envio_ids || []);
+  if (filas.some((x) => !x.entregado_at && !x.rebote_at)) for (let i = 0; i < 25; i++) {
+    const r = await resend('GET', `/emails?limit=100${after ? '&after=' + after : ''}`);
+    if (!r.ok) break;
+    const d = r.j.data || [];
+    for (const e of d) {
+      if (!(equipo ? ids.has(e.id) : e.subject === com.asunto)) continue;
+      for (const m of [].concat(e.to || [])) {
+        const x = por.get(String(m).toLowerCase()); if (!x) continue;
+        const k = String(e.last_event || '').replace(/^email\./, ''), t = e.created_at || com.programado_para; let n = null;
+        if (['delivered', 'opened', 'clicked'].includes(k) && !x.entregado_at) n = { entregado_at: t };
+        else if (['bounced', 'suppressed', 'failed'].includes(k) && !x.rebote_at) n = { rebote_at: t, rebote_tipo: k };
+        else if (k === 'complained' && !x.spam_at) n = { spam_at: t, entregado_at: x.entregado_at || t };
+        if (n || k) detalle++;
+        if (n) { Object.assign(x, n); cambios.set(x.correo, x); }
+      }
+    }
+    if (!r.j.has_more || !d.length || new Date(d[d.length - 1].created_at).getTime() < corte) break;
+    after = d[d.length - 1].id; await espera(150);
+  }
+
+  // Bajas: se cuentan una sola vez, en el último comunicado que recibió el grupo.
+  const bajas = contactos.filter((c) => c.unsubscribed).map((c) => String(c.email).toLowerCase()).filter((m) => por.has(m) && !por.get(m).baja_at);
+  if (bajas.length) {
+    const otros = await sbGet(`comunicados?grupo=eq.${com.grupo}&estado=in.(programado,enviado)&programado_para=lte.${new Date().toISOString()}&select=id&order=programado_para.desc&limit=1`);
+    if (otros[0] && otros[0].id === com.id) {
+      const ya = new Set((await sbResultados('baja_at=not.is.null&select=correo')).map((x) => x.correo));
+      for (const m of bajas) if (!ya.has(m)) { const x = por.get(m); x.baja_at = new Date().toISOString(); cambios.set(m, x); }
+    }
+  }
+  if (cambios.size) await sbUpsert('comunicados_resultados', 'comunicado_id,correo', [...cambios.values()].map((x) => ({ ...x, comunicado_id: com.id, updated_at: new Date().toISOString() })));
+  return { filas: [...por.values()], detalle };
+}
+
 async function calcular(com) {
   const [pol, cur, noCta, noPros] = await Promise.all([
     listaPolizas(), com.grupo === 'cursos' ? listaCursos() : null,
@@ -369,6 +460,7 @@ async function comparar(com, seg) {
   return {
     van, agregar: van.filter((f) => !hay.has(f.correo)).map((f) => f.correo), quitar: [...hay].filter((m) => !quiero.has(m)),
     bajas: alla.filter((c) => c.unsubscribed && quiero.has(String(c.email).toLowerCase())).length,
+    correosBaja: alla.filter((c) => c.unsubscribed).map((c) => String(c.email).toLowerCase()),
   };
 }
 
@@ -381,6 +473,7 @@ export default async function handler(req, res) {
     const u = await director(req);
     if (!u) return mal('Sólo Dirección puede usar los comunicados.', 403);
     const b = req.body && typeof req.body === 'object' ? req.body : JSON.parse(req.body || '{}');
+    if (b.accion === 'activar_resultados') return RESEND ? res.status(200).json(await activarResultados()) : mal('Falta la clave de Resend en Vercel.');
     const clave = String(b.clave || '');
     if (!Object.hasOwn(PLANTILLAS, clave)) return mal('Ese comunicado no existe.', 400);
     const p = PLANTILLAS[clave];
@@ -392,7 +485,7 @@ export default async function handler(req, res) {
     const equipo = com.grupo === 'equipo';
 
     if (b.accion === 'ver') {
-      if (!equipo) return res.status(200).json({ ok: true, html: htmlMuestra(clave, 'Laura') });
+      if (!equipo) return res.status(200).json({ ok: true, html: htmlMuestra(clave, 'Laura', { video: com.video_url }) });
       const l = await listaEquipo(com, u.email);
       const q = l.van[0] || {};
       return res.status(200).json({ ok: true, html: htmlMuestra(clave, q.nombre, { video: com.video_url }) });
@@ -430,8 +523,13 @@ export default async function handler(req, res) {
 
     if (!RESEND) return mal('Falta la clave de Resend en Vercel.');
 
+    // Un video privado se vería como "Video privado" en el correo de todos.
+    if (p.conVideo && com.video_url && ['prueba', 'programar'].includes(b.accion) && !(await videoSeVe(com.video_url))) {
+      return mal('YouTube dice que ese video está privado y nadie lo va a poder ver. En YouTube Studio cámbialo a "No listado" y vuelve a intentarlo.');
+    }
+
     if (b.accion === 'prueba') {
-      const r = await resend('POST', '/emails', { from: p.from, to: [u.email], reply_to: p.replyTo, subject: `[PRUEBA] ${com.asunto}`, html: htmlMuestra(clave, primerNombre(u.nombre), equipo ? { video: com.video_url } : undefined) });
+      const r = await resend('POST', '/emails', { from: p.from, to: [u.email], reply_to: p.replyTo, subject: `[PRUEBA] ${com.asunto}`, html: htmlMuestra(clave, primerNombre(u.nombre), { video: com.video_url }) });
       if (!r.ok) return mal(errorResend(r));
       await sbPatch(f, { prueba_at: new Date().toISOString(), prueba_a: u.email });
       return res.status(200).json({ ok: true, a: u.email });
@@ -504,6 +602,7 @@ export default async function handler(req, res) {
         }
         if (!r.ok) { await sbPatch(f, { estado: 'borrador', ultimo_error: r.mensaje }); return mal(errorResend(r)); }
         await sbPatch(f, { estado: 'programado', envio_ids: ids, destinatarios: van.length, programado_para: para.toISOString(), programado_por: u.nombre, programado_at: new Date().toISOString() });
+        await apuntar(com, van).catch(() => {});
         return res.status(200).json({ ok: true, destinatarios: van.length, no_cargados: [], bajas: 0 });
       }
       const seg = await segmentoDe(com.grupo);
@@ -517,7 +616,7 @@ export default async function handler(req, res) {
       if (!toma.length) return mal('Este comunicado ya se está programando.');
       let r;
       try {
-        r = await resend('POST', '/broadcasts', { segment_id: seg, from: p.from, reply_to: p.replyTo, subject: com.asunto, name: com.titulo, html: htmlDe(clave), send: true, scheduled_at: para.toISOString() });
+        r = await resend('POST', '/broadcasts', { segment_id: seg, from: p.from, reply_to: p.replyTo, subject: com.asunto, name: com.titulo, html: htmlDe(clave, { video: com.video_url }), send: true, scheduled_at: para.toISOString() });
       } catch (e) { r = null; }
       if (!r || r.status >= 500 || (r.ok && !r.j.id)) {
         await sbPatch(f, { estado: 'revisar', ultimo_error: 'Resend no confirmó si quedó programado.' });
@@ -528,7 +627,15 @@ export default async function handler(req, res) {
         return mal(errorResend(r));
       }
       await sbPatch(f, { estado: 'programado', broadcast_id: r.j.id, destinatarios: total, programado_para: para.toISOString(), programado_por: u.nombre, programado_at: new Date().toISOString() });
+      const sin = new Set([...d.agregar, ...d.correosBaja]);
+      await apuntar(com, d.van.filter((x) => !sin.has(x.correo))).catch(() => {});
       return res.status(200).json({ ok: true, destinatarios: total, no_cargados: d.agregar, bajas: d.bajas });
+    }
+
+    if (b.accion === 'resultados') {
+      if (!['programado', 'enviado'].includes(com.estado) || new Date(com.programado_para) > new Date()) return mal('Este comunicado todavía no sale.');
+      const r = await resultadosDe(com, u.email);
+      return res.status(200).json({ ok: true, ...r, activos: await resultadosActivos(), destinatarios: com.destinatarios });
     }
 
     if (b.accion === 'estado') {
