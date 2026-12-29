@@ -215,11 +215,14 @@ Object.assign(PLANTILLAS, {
     mas: ['Sabremos que la respuesta es tuya, para poder darte seguimiento. Si necesitas ayuda con tu curso, al final puedes pedir que te contactemos.'],
   },
 });
-const BOTON = ([t, u]) => `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 26px;"><tr><td style="background:#126F9B;border-radius:10px;"><a href="${u}" style="display:inline-block;padding:15px 30px;font-size:16px;font-weight:700;color:#ffffff;text-decoration:none;">${t}</a></td></tr></table>`;
+// Outlook ignora los márgenes de tablas y ligas, y el relleno de los botones: el
+// espacio va en un renglón vacío (ESP) y el relleno del botón en mso-padding-alt.
+const ESP = (h) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td height="${h}" style="height:${h}px;font-size:1px;line-height:${h}px;mso-line-height-rule:exactly;">&nbsp;</td></tr></table>`;
+const BOTON = ([t, u]) => `${ESP(6)}<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" valign="middle" bgcolor="#126F9B" style="background:#126F9B;border-radius:10px;mso-padding-alt:15px 30px;"><a href="${u}" style="display:inline-block;padding:15px 30px;mso-padding-alt:0;font-size:16px;line-height:20px;font-weight:700;color:#ffffff;text-decoration:none;">${t}</a></td></tr></table>${ESP(26)}`;
 const escH = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const VIDEO = (u) => `<a href="${escH(u)}" style="display:block;margin:4px 0 24px;text-decoration:none;"><img src="${BASE}/img/video-equipo.jpg" width="528" alt="&#9654; Mira el video" style="display:block;width:100%;height:auto;border:0;border-radius:12px;background:#063042;color:#ffffff;font-size:20px;font-weight:700;"></a>`;
-const LISTA = (l) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 22px;background:#FBF6EA;border:1px solid #EBDDBB;border-radius:12px;"><tr><td style="padding:12px 22px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${l.map((t) => `<tr><td width="34" valign="top" style="padding:9px 0;font-size:18px;line-height:1.4;font-weight:700;color:#B07A1E;">&#10003;</td><td style="padding:9px 0;font-size:16px;line-height:1.5;font-weight:600;color:#03202C;">${t}</td></tr>`).join('')}</table></td></tr></table>`;
-const FRASE = ([a, b]) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 0;background:#03202C;border-radius:12px;"><tr><td align="center" style="padding:24px 18px;font-size:22px;line-height:1.35;font-weight:700;color:#ffffff;">${a}${b ? `<br><span style="color:#F1C76B;">${b}</span>` : ''}</td></tr></table>`;
+const VIDEO = (u) => `${ESP(4)}<a href="${escH(u)}" style="display:block;text-decoration:none;"><img src="${BASE}/img/video-equipo.jpg" width="528" alt="&#9654; Mira el video" style="display:block;width:100%;height:auto;border:0;border-radius:12px;background:#063042;color:#ffffff;font-size:20px;font-weight:700;"></a>${ESP(24)}`;
+const LISTA = (l) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FBF6EA;border:1px solid #EBDDBB;border-radius:12px;"><tr><td style="padding:12px 22px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${l.map((t) => `<tr><td width="34" valign="top" style="padding:9px 0;font-size:18px;line-height:1.4;font-weight:700;color:#B07A1E;">&#10003;</td><td style="padding:9px 0;font-size:16px;line-height:1.5;font-weight:600;color:#03202C;">${t}</td></tr>`).join('')}</table></td></tr></table>${ESP(22)}`;
+const FRASE = ([a, b]) => `${ESP(8)}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#03202C;border-radius:12px;"><tr><td align="center" style="padding:24px 18px;font-size:22px;line-height:1.35;font-weight:700;color:#ffffff;">${a}${b ? `<br><span style="color:#F1C76B;">${b}</span>` : ''}</td></tr></table>${ESP(26)}`;
 
 // ------------------------------------------- correos escritos en la pantalla
 // Jp, 2026-12-29. Se guardan en la base (contenido + niveles) y salen con el
@@ -275,7 +278,7 @@ ${P(SALUDO, 'font-size:18px;font-weight:700;color:#03202C;')}
 ${p.parrafos.map((t) => P(t)).join('\n')}
 ${p.boton && !p.botonAlFinal ? BOTON(p.boton) : ''}${p.lista ? LISTA(p.lista) : ''}${p.conVideo && x.video ? (p.antesVideo ? P(p.antesVideo, 'margin:0 0 10px;') : '') + VIDEO(x.video) : ''}${(p.mas || []).map((t) => P(t)).join('\n')}
 ${p.boton && p.botonAlFinal ? BOTON(p.boton) : ''}${p.frase ? FRASE(p.frase) : ''}
-${P(`<em>${p.firma}</em>`, 'margin:26px 0 0;color:#126F9B;font-weight:600;')}
+${P(`<em>${p.firma}</em>`, `margin:${p.frase ? 0 : 26}px 0 0;color:#126F9B;font-weight:600;`)}
 </td></tr>
 <tr><td style="padding:18px 36px 26px;border-top:1px solid #E3EDF2;font-size:12px;line-height:1.6;color:#5E7986;">
 ${interno ? 'Correo interno del equipo de Grupo Innovaci.' : `${p.motivo}<br>Si prefieres no recibir nuestros comunicados, <a href="${BAJA}" style="color:#126F9B;">date de baja aquí</a>. Tus accesos y tu servicio no cambian.`}
