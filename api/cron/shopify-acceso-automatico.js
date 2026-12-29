@@ -85,6 +85,38 @@ async function telegram(texto) {
   }).catch(() => null);
   return !!(r && r.ok);
 }
+const fechaGen = (f) => {
+  if (!f) return 'abierta 24/7';
+  try { return new Date(f + 'T12:00:00').toLocaleDateString('es-MX', { day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { return f; }
+};
+// Jp, 2026-12-29: el aviso completo de una compra pagada sale en cuanto queda
+// inscrito el alumno, sin esperar a que Ventas capture la solicitud. Las
+// inscripciones quedan con telegram_avisado_at, así academia-avisar-asignacion
+// ya no lo repite después. Regresa false si no salió: entonces no se marca nada
+// y el aviso sale al capturar la solicitud, como antes.
+async function avisarAsistente(p, ids, nodoOk) {
+  try {
+    const ins = await sbGet(`academia_inscripciones?id=in.(${ids.join(',')})&select=id,folio,nivel_acceso,participante:participante_id(nombre,mail,telefono),generacion:generacion_id(clave,fecha_inicio,curso:curso_id(nombre))`);
+    if (!ins.length) return false;
+    const a = ins[0].participante || {};
+    const L = ['🎓 <b>NUEVO ASISTENTE — compra pagada en la tienda</b>', ''];
+    L.push(`Pedido: ${esc(p.numero)}${p.pasarela ? ' · ' + esc(p.pasarela) : ''}`);
+    L.push(`Vendedor: ${p.atiende_nombre ? esc(p.atiende_nombre) : 'todavía nadie lo toma'}`, '');
+    L.push(`👤 ${esc(a.nombre || '—')}${a.mail ? ' · ' + esc(a.mail) : ''}${a.telefono ? ' · ' + esc(a.telefono) : ''}`);
+    for (const i of ins) {
+      const g = i.generacion || {};
+      L.push(`   ${esc(g.curso?.nombre || '—')} (${esc(g.clave || '—')}) · ${esc(fechaGen(g.fecha_inicio))}`);
+      L.push(`   Acceso: ${esc(i.nivel_acceso || '—')}${i.folio ? ' · Folio ' + esc(i.folio) : ''}`);
+    }
+    L.push('', nodoOk ? '✅ Ya quedó inscrito en Odoo.' : '⚠️ No se pudo inscribir en Odoo. Revísenlo en Academia.');
+    if (ins.some((i) => ['plus', 'premium'].includes(i.nivel_acceso))) L.push('🧪 Es PLUS: falta asignarle <b>laboratorio</b> a mano.');
+    L.push('Los datos son de quien pagó: Ventas confirma si es el alumno.');
+    L.push('Falta: grupo de WhatsApp y la factura (Ventas).');
+    if (!(await telegram(L.join('\n')))) return false;
+    await sbPatch(`academia_inscripciones?id=in.(${ids.join(',')})`, { telegram_avisado_at: new Date().toISOString() });
+    return true;
+  } catch (e) { return false; }
+}
 async function llamarInterno(ruta, body, secreto) {
   const r = await fetch(`${baseUrl()}${ruta}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secreto}` },
@@ -136,7 +168,7 @@ export default async function handler(req, res) {
       'shopify_pedidos?estado_pago=eq.paid&cancelado=is.false&acceso_auto_at=is.null'
       + '&estado=in.(nuevo,atendiendo)&solicitud_id=is.null'
       + `&creado_shopify=gte.${desde}`
-      + '&select=id,numero,cliente_nombre,email,telefono,pasarela,lineas,estado,creado_shopify,revision_motivo'
+      + '&select=id,numero,cliente_nombre,email,telefono,pasarela,lineas,estado,atiende_nombre,creado_shopify,revision_motivo'
       + `&order=creado_shopify.asc&limit=${LIMITE}`);
 
     // Aunque no haya pedidos nuevos, hay que revisar reembolsos: se sigue de largo.
@@ -270,7 +302,8 @@ export default async function handler(req, res) {
       // RDP): eso no se automatiza. Pero un Plus que compró a medianoche y
       // nadie le asigna laboratorio es una queja segura, así que se avisa.
       const plus = plan.some((x) => x.nivel === 'plus' || x.nivel === 'premium');
-      hechos.push({ pedido: p.numero, cliente: p.cliente_nombre, inscripciones: nuevas.length, nodo: !!(nodo && nodo.ok), plus });
+      hechos.push({ pedido: p.numero, cliente: p.cliente_nombre, inscripciones: nuevas.length, nodo: !!(nodo && nodo.ok), plus,
+        avisado: nuevas.length ? await avisarAsistente(p, nuevas, !!(nodo && nodo.ok)) : false });
     }
 
     // 4.5) Reembolsos y cancelaciones DESPUÉS de haber dado el acceso.
@@ -331,13 +364,15 @@ export default async function handler(req, res) {
     } catch (e) { errores.push({ pedido: '(sin acceso)', error: String(e.message || e) }); }
 
     // 5) Aviso. El silencio significa que todo salió bien.
-    if (!dryRun && (hechos.length || aRevisar.length || errores.length)) {
+    // Los que ya salieron con su aviso completo no se repiten en el resumen.
+    const sinAviso = hechos.filter((h) => !h.avisado);
+    if (!dryRun && (sinAviso.length || aRevisar.length || errores.length)) {
       const L = [];
-      if (hechos.length) {
-        L.push(`🛍 <b>Accesos dados desde la tienda (${hechos.length})</b>`);
-        hechos.slice(0, 10).forEach((h) => L.push(`• ${esc(h.pedido)} — ${esc(h.cliente || '')} · ${h.inscripciones} curso(s)${h.plus ? ' · 🧪 PLUS' : ''}${h.nodo ? '' : ' · ⚠️ falló Nodo'}`));
+      if (sinAviso.length) {
+        L.push(`🛍 <b>Accesos dados desde la tienda (${sinAviso.length})</b>`);
+        sinAviso.slice(0, 10).forEach((h) => L.push(`• ${esc(h.pedido)} — ${esc(h.cliente || '')} · ${h.inscripciones} curso(s)${h.plus ? ' · 🧪 PLUS' : ''}${h.nodo ? '' : ' · ⚠️ falló Nodo'}`));
         L.push('\nQuedan en Pedidos de Shopify para que Ventas haga la factura.');
-        if (hechos.some((h) => h.plus)) L.push('🧪 Los marcados PLUS necesitan que Capacitación les asigne <b>laboratorio</b> a mano: eso no se da solo.');
+        if (sinAviso.some((h) => h.plus)) L.push('🧪 Los marcados PLUS necesitan que Capacitación les asigne <b>laboratorio</b> a mano: eso no se da solo.');
       }
       if (aRevisar.length) {
         L.push(`\n⏸ <b>Pedidos que NO se procesaron solos (${aRevisar.length})</b>`);

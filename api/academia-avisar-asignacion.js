@@ -60,14 +60,23 @@ export default async function handler(req, res) {
     const ids = (Array.isArray(body.inscripcion_ids) ? body.inscripcion_ids : []).filter((x) => UUID.test(String(x)));
     const reenviar = body.reenviar === true;
 
-    const s = (await sbGet(`solicitudes_factura?id=eq.${sid}&select=cliente_nombre,concepto,vendedor_nombre,atendio_nombre,factura_serie,factura_folio,shopify_pedido,tipo`))[0];
+    const s = (await sbGet(`solicitudes_factura?id=eq.${sid}&select=cliente_nombre,concepto,vendedor_nombre,atendio_nombre,factura_serie,factura_folio,shopify_pedido,tipo,telegram_capacitacion_at`))[0];
     if (!s) return res.status(200).json({ ok: false, error: 'No se encontró la solicitud' });
 
     const filtro = ids.length ? `id=in.(${ids.join(',')})` : `origen_solicitud_id=eq.${sid}`;
     const ins = await sbGet(`academia_inscripciones?${filtro}&select=id,telegram_avisado_at,folio,nivel_acceso,participante:participante_id(nombre,mail,telefono),generacion:generacion_id(clave,fecha_inicio,curso:curso_id(nombre))`);
     if (!ins.length) return res.status(200).json({ ok: false, error: 'No hay inscripciones que avisar' });
     const porAvisar = reenviar ? ins : ins.filter((i) => !i.telegram_avisado_at);
-    if (!porAvisar.length) return res.status(200).json({ ok: true, yaEnviado: true });
+    if (!porAvisar.length) {
+      // Las compras pagadas de la tienda ya se avisaron al inscribirse (cron
+      // shopify-acceso-automatico), antes de existir la solicitud. No se repite:
+      // solo se le copia la fecha para que la tarjeta diga "Enviado a Telegram".
+      const cuando = s.telegram_capacitacion_at || ins.map((i) => i.telegram_avisado_at).sort().pop();
+      if (!s.telegram_capacitacion_at) {
+        try { await sbPatch(`solicitudes_factura?id=eq.${sid}`, { telegram_capacitacion_at: cuando, telegram_capacitacion_por: 'Automático (tienda)' }); } catch (e) { /* solo es el distintivo */ }
+      }
+      return res.status(200).json({ ok: true, yaEnviado: true, enviado_at: cuando });
+    }
 
     const L = [];
     L.push(`🎓 NUEVO ASISTENTE ASIGNADO — ya pasó por Facturación`);
