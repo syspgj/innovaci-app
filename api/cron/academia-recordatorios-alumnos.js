@@ -8,10 +8,13 @@
 //     asigna su empresa: en 24/7 un trigger copia esas fechas a la inscripcion.
 //  B) AVANCE (Esencial 24/7): "¿como vas?", para que termine, presente su examen
 //     y pida su constancia. Primero a los 15 dias, luego a los 30 y a los 60 dias
-//     del anterior. Maximo 3. Solo dias habiles y hasta 40 correos por dia.
+//     del anterior. Maximo 3. Solo dias habiles y hasta 25 correos por dia
+//     (Resend gratis: 100 al dia para toda la app).
 //
-// Cada parte tiene su interruptor en academia_ajustes.recordatorios_alumnos:
-//   {"laboratorio":false,"avance":false}
+// Cada parte tiene su interruptor en academia_ajustes.correos_alumnos:
+//   {"laboratorio":true,"avance":true,"avance_desde":"2027-01-07"}
+// Plazos (Capacitacion, 2026-12-29, dias naturales): diplomado en vivo 15 tras la
+// ultima sesion y 24/7 30 desde el acceso; taller y curso 15; empresarial 7.
 // Lo enviado queda en academia_notificaciones_envios y se ve en la ficha.
 // Prueba: ?dryRun=1 con la clave de cron. Baja de los de avance: ?baja=<id>.
 export const config = { maxDuration: 60 };
@@ -21,7 +24,7 @@ const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const FROM = process.env.ACADEMIA_BIENVENIDA_FROM || 'Academia Innovaci <academia@os.innovaci.com.mx>';
 const CAPA = process.env.CAPACITACION_EMAIL || 'capacitacion@innovaci.com.mx';
 const ACADEMIA = String(process.env.ACADEMIA_PUBLICA_URL || 'https://academia-innovaci.com').replace(/\/+$/, '');
-const D = 86400000, MAX_AVANCE = 40;
+const D = 86400000, MAX_AVANCE = 25;
 const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hoyMx = () => new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10);
 const suma = (f, n) => new Date(Date.parse(f + 'T00:00:00Z') + n * D).toISOString().slice(0, 10);
@@ -69,9 +72,9 @@ export function correoLab(etapa, { nombre, cursos, fin, faltan }) {
   const hola = P(`Hola, <b>${esc(nombre)}</b>:`), c = listaCursos(cursos);
   const meta = P('Para obtener tu <b>constancia de acreditación</b> necesitas tener aprobado al menos el <b>80% de las prácticas</b>.');
   if (etapa === 'mitad') return { asunto: `Vas a la mitad: tu laboratorio cierra el ${larga(fin)}`, html: marco('Todavía tienes tiempo para tus prácticas.', 'Ya vas a la mitad de tu laboratorio',
-    hola + P(`Tu laboratorio virtual de ${c} sigue abierto y te quedan <b>${faltan} días</b> para practicar.`) + cajaFecha(fin, 'Tu laboratorio cierra el') + meta + P('Si todavía no empiezas, aparta un rato esta semana. Entra con los datos de acceso que te mandó Capacitación.')) };
+    hola + P(`Tu laboratorio virtual de ${c} sigue abierto y te quedan <b>${faltan} días</b> para practicar.`) + cajaFecha(fin, 'Tu laboratorio cierra el') + meta + P('Si todavía no empiezas, aparta un rato esta semana. Ingresa con los datos de acceso que te envió Capacitación por mensaje.')) };
   if (etapa === 'tres') return { asunto: `Te ${faltan === 1 ? 'queda 1 día' : `quedan ${faltan} días`} de laboratorio`, html: marco('Aprovecha para terminar tus prácticas.', faltan === 1 ? 'Tu laboratorio cierra mañana' : `Te quedan ${faltan} días de laboratorio`,
-    hola + P(`El acceso a tu laboratorio virtual de ${c} está por terminar.`) + cajaFecha(fin, 'Se cierra el') + meta + P('Después de esa hora ya no podrás entrar a practicar. Si algo no te sale, escríbenos hoy para alcanzar a ayudarte.')) };
+    hola + P(`El acceso a tu laboratorio virtual de ${c} está por terminar.`) + cajaFecha(fin, 'Se cierra el') + meta + P('Después de esa fecha y hora ya no podrás ingresar a tu laboratorio. Si tienes dudas, escríbenos hoy para ayudarte.')) };
   return { asunto: 'Hoy cierra tu laboratorio, a las 5:00 de la tarde', html: marco('Es tu último día para practicar.', 'Hoy es tu último día de laboratorio',
     hola + P(`Tu laboratorio virtual de ${c} se cierra hoy.`) + cajaFecha(fin, 'Último momento para practicar') + P('Cuando cierre, revisaremos tus prácticas. Si tienes al menos el <b>80% aprobado</b>, te haremos llegar tu <b>constancia de acreditación</b>.') + P('¿Ya terminaste? Responde a este correo con un <b>“ya terminé”</b>.')) };
 }
@@ -120,7 +123,7 @@ export function porMandar(insc, prac, hoy) {
   insc.forEach((i) => { if ((i.avisos || []).some((a) => a.tipo === TIPO_BAJA)) bajas.add(String(i.participante?.mail || '').trim().toLowerCase()); });
   for (const i of insc) {
     if (!vivo(i) || !correoOk(i)) continue;
-    const g = i.generacion, c = g?.curso; if (!c) continue;
+    const g = i.generacion, c = g?.curso; if (!c || /masterclass/i.test(c.nombre)) continue; // sin practicas ni examen
     const mail = i.participante.mail.trim().toLowerCase(), base = { mail: i.participante.mail.trim(), nombre: String(i.participante.nombre || '').replace(/\s+/g, ' ').trim() };
     if (i.nivel_acceso === 'plus' || i.nivel_acceso === 'premium') {
       const z = plazoLab(i), e = z && etapaLab(z, hoy); if (!e) continue;
@@ -172,7 +175,7 @@ export default async function handler(req, res) {
     const sec = [process.env.CRON_SECRET, process.env.SYNC_SECRET].filter(Boolean);
     if (!sec.includes(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''))) return res.status(401).json({ ok: false, error: 'No autorizado' });
     const dry = req.query?.dryRun === '1', hoy = hoyMx();
-    const [aj] = await sb('academia_ajustes?clave=eq.recordatorios_alumnos&select=valor');
+    const [aj] = await sb('academia_ajustes?clave=eq.correos_alumnos&select=valor');
     const cfg = aj?.valor || {};
     if (!dry && !cfg.laboratorio && !cfg.avance) return res.status(200).json({ ok: true, apagado: true });
     const [insc, prac] = await Promise.all([
@@ -180,7 +183,7 @@ export default async function handler(req, res) {
       sbTodo('academia_practicas_sesiones?select=id,inscripcion_id'),
     ]);
     const r = porMandar(insc, prac, hoy);
-    const avance = esLaboral(hoy) ? r.avance.slice(0, MAX_AVANCE) : [];
+    const avance = esLaboral(hoy) && hoy >= (cfg.avance_desde || '') ? r.avance.slice(0, MAX_AVANCE) : [];
     if (dry) return res.status(200).json({ ok: true, dryRun: true, hoy, cfg, laboratorio: r.lab.map((x) => ({ nombre: x.nombre, etapa: x.etapa, fin: x.fin, cursos: x.cursos })), avance_total: r.avance.length, avance_hoy: avance.length });
     const sal = { laboratorio: 0, avance: 0, errores: [] }, t0 = Date.now();
     const cola = [...(cfg.laboratorio ? r.lab.map((x) => ['laboratorio', x, correoLab(x.etapa, x), x.tipo]) : []), ...(cfg.avance ? avance.map((x) => ['avance', x, correoAvance(x.n, { ...x, id: x.ids[0] }), `${TIPO_AV} (${x.n} de 3)`]) : [])];
