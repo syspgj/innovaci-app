@@ -89,6 +89,15 @@ function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// Dias habiles: lunes a viernes, sin los descansos obligatorios de ley (LFT art. 74).
+export function esLaboral(f) {
+  const [y, m, d] = f.split('-').map(Number), w = new Date(f + 'T12:00:00Z').getUTCDay();
+  if (w === 0 || w === 6 || ['01-01', '05-01', '09-16', '12-25'].includes(f.slice(5))) return false;
+  const lunesN = (mes, n) => 1 + ((8 - new Date(Date.UTC(y, mes - 1, 1)).getUTCDay()) % 7) + (n - 1) * 7;
+  return !((m === 2 && d === lunesN(2, 1)) || (m === 3 && d === lunesN(3, 3)) || (m === 11 && d === lunesN(11, 3)));
+}
+const hoyLaboral = () => esLaboral(new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10));
+
 export default async function handler(req, res) {
   // Jp, 2026-10-29 — mismo bug que se encontró y corrigió hoy en
   // sync-crm-accounts/oportunidades/proyectos y ventas-calendario-sync:
@@ -115,6 +124,8 @@ export default async function handler(req, res) {
     res.status(200).json({ ok: false, error: 'Falta TELEGRAM_BOT_TOKEN o TELEGRAM_CAPACITACION_CHAT_ID.' });
     return;
   }
+
+  if (!hoyLaboral() && req.query?.dryRun !== '1') return res.status(200).json({ ok: true, enviado: false, motivo: 'fin de semana o festivo' });
 
   try {
     const hoy = hoyMexico();

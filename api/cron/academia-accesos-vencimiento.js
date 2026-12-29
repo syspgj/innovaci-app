@@ -105,6 +105,15 @@ function marco(titulo, cuerpo) {
   </td></tr></table></td></tr></table>`;
 }
 
+// Dias habiles: lunes a viernes, sin los descansos obligatorios de ley (LFT art. 74).
+export function esLaboral(f) {
+  const [y, m, d] = f.split('-').map(Number), w = new Date(f + 'T12:00:00Z').getUTCDay();
+  if (w === 0 || w === 6 || ['01-01', '05-01', '09-16', '12-25'].includes(f.slice(5))) return false;
+  const lunesN = (mes, n) => 1 + ((8 - new Date(Date.UTC(y, mes - 1, 1)).getUTCDay()) % 7) + (n - 1) * 7;
+  return !((m === 2 && d === lunesN(2, 1)) || (m === 3 && d === lunesN(3, 3)) || (m === 11 && d === lunesN(11, 3)));
+}
+const hoyLaboral = () => esLaboral(new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10));
+
 export default async function handler(req, res) {
   try {
     const secreto = process.env.CRON_SECRET || process.env.SYNC_SECRET;
@@ -192,7 +201,7 @@ export default async function handler(req, res) {
         + (salida.cortaria_socios.length ? `\n<b>Socios (${salida.cortaria_socios.length})</b>\n` + salida.cortaria_socios.slice(0, 12).map((x) => `• ${esc(x.socio)} (${esc(x.numero || '—')}) · venció ${esc(fmt(x.vencio))}, hace ${x.dias} d`).join('\n') : '')
         + `\n\nRevisa que la lista tenga sentido. El corte automático NO está activado.`);
     }
-    if (partes.length && !dryRun) await telegram('🎓 <b>Vencimiento de accesos</b>' + partes.join(''));
+    if (partes.length && !dryRun && hoyLaboral()) await telegram('🎓 <b>Vencimiento de accesos</b>' + partes.join(''));
 
     return res.status(200).json({ ok: true, dryRun, ...salida, telegram: dryRun ? ('🎓 Vencimiento de accesos' + partes.join('')) : partes.length > 0 });
   } catch (e) {

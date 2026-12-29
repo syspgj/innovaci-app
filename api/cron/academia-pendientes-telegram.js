@@ -21,6 +21,15 @@
 const SURL = 'https://ydwouspzneacxfixlmmv.supabase.co';
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 
+// Dias habiles: lunes a viernes, sin los descansos obligatorios de ley (LFT art. 74).
+export function esLaboral(f) {
+  const [y, m, d] = f.split('-').map(Number), w = new Date(f + 'T12:00:00Z').getUTCDay();
+  if (w === 0 || w === 6 || ['01-01', '05-01', '09-16', '12-25'].includes(f.slice(5))) return false;
+  const lunesN = (mes, n) => 1 + ((8 - new Date(Date.UTC(y, mes - 1, 1)).getUTCDay()) % 7) + (n - 1) * 7;
+  return !((m === 2 && d === lunesN(2, 1)) || (m === 3 && d === lunesN(3, 3)) || (m === 11 && d === lunesN(11, 3)));
+}
+const hoyLaboral = () => esLaboral(new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10));
+
 async function sbGet(path, skey) {
   const r = await fetch(`${SURL}/rest/v1/${path}`, { headers: { apikey: skey, Authorization: `Bearer ${skey}` } });
   if (!r.ok) throw new Error(`Supabase ${r.status}: ${(await r.text()).slice(0, 300)}`);
@@ -41,7 +50,8 @@ async function mandarTelegram(token, chatId, texto) {
 const SEL = 'id,nivel_acceso,folio,created_at,atendido_at,odoo_inscrito_at,odoo_error,origen,vendedor_nombre_original,contactado_at,espera_motivo'
   + ',estatus_final,acceso_revocado_at'
   + ',participante:participante_id(nombre,mail)'
-  + ',generacion:generacion_id(clave,archivado_manual,curso:curso_id(nombre))'
+  + ',generacion:generacion_id(clave,archivado_manual,fecha_fin,curso:curso_id(nombre,modalidad))'
+  + ',atencion,fecha_fin_laboratorio'
   + ',constancias:academia_constancias(id)';
 
 // Jp, 2026-12-09: el aviso listaba como pendientes a alumnos que ya cerraron su
@@ -60,6 +70,23 @@ function sigueVivo(x) {
   if ((x.constancias || []).length) return false;
   return true;
 }
+
+// Jp, 2026-12-29: salian 118 "por atender" y 95 eran alumnos 24/7 de agosto a
+// octubre que ya estan estudiando a su ritmo: no hay nada que hacer hasta que
+// pidan su constancia. Un 24/7 Esencial ya inscrito solo es pendiente si es
+// reciente y no le salio la bienvenida; un Plus 24/7, si no tiene laboratorio.
+function faltaAtender(x) {
+  const g = x.generacion || {};
+  if (g.clave === 'DEMO-EJEMPLO') return false;
+  if (g.curso?.modalidad === '24_7' && x.odoo_inscrito_at) {
+    if (x.nivel_acceso === 'esencial') return !x.atencion?.bienvenida_at && !x.atencion?.registro && dias(x.created_at) <= 14;
+    return !x.fecha_fin_laboratorio;
+  }
+  if (g.fecha_fin && g.fecha_fin < new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10)) return false; // el curso ya paso
+  return true;
+}
+// Plus 24/7 sin fechas: sin ellas no corre su plazo ni le llegan recordatorios.
+const sinLab = (x) => x.generacion?.curso?.modalidad === '24_7' && x.nivel_acceso !== 'esencial' && !x.fecha_fin_laboratorio && x.generacion?.clave !== 'DEMO-EJEMPLO';
 
 function dias(x) { return Math.floor((Date.now() - new Date(x).getTime()) / 86400000); }
 
@@ -94,6 +121,7 @@ export default async function handler(req, res) {
     const chatId = process.env.TELEGRAM_CAPACITACION_CHAT_ID;
     if (!skey) return res.status(200).json({ ok: false, error: 'Falta SUPABASE_SERVICE_ROLE_KEY' });
     const dryRun = req.query?.dryRun === '1';
+    if (!hoyLaboral() && req.query?.dryRun !== '1') return res.status(200).json({ ok: true, enviado: false, motivo: 'fin de semana o festivo' });
     if (!dryRun && (!token || !chatId)) {
       return res.status(200).json({ ok: false, error: 'Faltan TELEGRAM_BOT_TOKEN o TELEGRAM_CAPACITACION_CHAT_ID' });
     }
@@ -109,17 +137,20 @@ export default async function handler(req, res) {
     // haya atendido a que ya le escribimos y falte que el cliente conteste.
     const vivos = rows.filter(sigueVivo);
     const cerrados = rows.length - vivos.length;
-    const sinAtender = vivos.filter((x) => !x.atendido_at && !x.contactado_at);
-    const esperando = vivos.filter((x) => !x.atendido_at && x.contactado_at);
-    const sinNodo = vivos.filter((x) => !x.odoo_inscrito_at && !x.odoo_error);
-    const conError = vivos.filter((x) => !x.odoo_inscrito_at && x.odoo_error);
+    const labs = vivos.filter(sinLab);
+    const sinAtender = vivos.filter((x) => !x.atendido_at && !x.contactado_at && faltaAtender(x) && !sinLab(x));
+    const esperando = vivos.filter((x) => !x.atendido_at && x.contactado_at && !sinLab(x));
+    const demo = (x) => x.generacion?.clave === 'DEMO-EJEMPLO';
+    const sinNodo = vivos.filter((x) => !x.odoo_inscrito_at && !x.odoo_error && !demo(x));
+    const conError = vivos.filter((x) => !x.odoo_inscrito_at && x.odoo_error && !demo(x));
 
-    if (!sinAtender.length && !esperando.length && !sinNodo.length && !conError.length) {
+    if (!labs.length && !sinAtender.length && !esperando.length && !sinNodo.length && !conError.length) {
       return res.status(200).json({ ok: true, pendientes: 0, enviado: false });
     }
 
     let texto = '🎓 <b>Pendientes de Capacitación</b>';
     texto += bloque('🆕 Alumnos nuevos por atender', sinAtender, 10);
+    texto += bloque('🧪 Plus 24/7 sin laboratorio: asígnale empresa y fechas', labs, 10);
     if (esperando.length) {
       // Los que ya se contactaron: se listan aparte y se resalta a quién ya hay que insistirle.
       const viejos = esperando.filter((x) => dias(x.contactado_at) >= 3);
@@ -138,7 +169,7 @@ export default async function handler(req, res) {
     }
     texto += '\n\nSe marcan como atendidos en Academia → Resumen.\nhttps://os.innovaci.com.mx';
 
-    const resumen = { sin_atender: sinAtender.length, esperando: esperando.length, sin_nodo: sinNodo.length, con_error: conError.length, cerrados_excluidos: cerrados };
+    const resumen = { sin_laboratorio: labs.length, sin_atender: sinAtender.length, esperando: esperando.length, sin_nodo: sinNodo.length, con_error: conError.length, cerrados_excluidos: cerrados };
     if (dryRun) return res.status(200).json({ ok: true, dryRun: true, ...resumen, texto });
 
     await mandarTelegram(token, chatId, texto);

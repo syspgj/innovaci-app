@@ -14,6 +14,15 @@ const SURL = 'https://ydwouspzneacxfixlmmv.supabase.co';
 const JP_BCC_EMAIL = 'joss@innovaci.com.mx';
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+// Dias habiles: lunes a viernes, sin los descansos obligatorios de ley (LFT art. 74).
+export function esLaboral(f) {
+  const [y, m, d] = f.split('-').map(Number), w = new Date(f + 'T12:00:00Z').getUTCDay();
+  if (w === 0 || w === 6 || ['01-01', '05-01', '09-16', '12-25'].includes(f.slice(5))) return false;
+  const lunesN = (mes, n) => 1 + ((8 - new Date(Date.UTC(y, mes - 1, 1)).getUTCDay()) % 7) + (n - 1) * 7;
+  return !((m === 2 && d === lunesN(2, 1)) || (m === 3 && d === lunesN(3, 3)) || (m === 11 && d === lunesN(11, 3)));
+}
+const hoyLaboral = () => esLaboral(new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10));
+
 export default async function handler(req, res) {
   try {
     const cronSecret = process.env.CRON_SECRET;
@@ -25,6 +34,7 @@ export default async function handler(req, res) {
     const resendKey = process.env.RESEND_API_KEY;
     if (!skey || !resendKey) return res.status(200).json({ ok: false, error: 'Faltan SUPABASE_SERVICE_ROLE_KEY o RESEND_API_KEY' });
     const dryRun = req.query?.dryRun === '1';
+    if (!hoyLaboral() && req.query?.dryRun !== '1') return res.status(200).json({ ok: true, enviado: false, motivo: 'fin de semana o festivo' });
 
     const q = 'academia_inscripciones?origen=eq.facturacion&atendido_at=is.null&order=created_at.asc&limit=500'
       + '&select=id,nivel_acceso,folio,created_at,vendedor_nombre_original,participante:participante_id(nombre,mail,telefono),generacion:generacion_id(clave,curso:curso_id(nombre))';

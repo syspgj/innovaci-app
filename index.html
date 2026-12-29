@@ -1327,6 +1327,7 @@ async function initApp(user){
   else if(userProfile.rol==='asesor') buildAsesorUI();
   else buildVendorUI();
   try{ mostrarNovedades(); }catch(e){ console.error('novedades',e); }
+  if(userProfile?.rol==='academia') academiaRevisarLabs().catch(e=>console.error('labs',e));
   try{ mostrarAvisoTimbres(); }catch(e){ console.error('timbres',e); }
   try{ mostrarAvisoLicencias(); }catch(e){ console.error('licencias',e); }
   try{ mostrarAvisoLicSoftware().catch(e=>console.error('licencias software',e)); }catch(e){ console.error('licencias software',e); }
@@ -2815,12 +2816,9 @@ const ACADEMIA_VIGENCIA_ALERTA_DIAS=3; // días antes del vencimiento para marca
 // los avisos salen casi al momento sin depender de qué tan seguido corra el
 // cron en el plan de Vercel del proyecto. Nunca bloquea la pantalla ni
 // muestra error si falla — es puramente best-effort.
-let _academiaChequeoEvalDisparado=false;
-function academiaDispararChequeoEvaluaciones(){
-  if(_academiaChequeoEvalDisparado) return; // una vez por sesión de pantalla basta
-  _academiaChequeoEvalDisparado=true;
-  fetch('/api/academia-evaluaciones-check').catch(()=>{});
-}
+// Jp, 2026-12-29: ese archivo nunca se publico. Ya existe y corre solo cada dia
+// a las 7 am, asi que abrir la pantalla ya no lo dispara.
+function academiaDispararChequeoEvaluaciones(){}
 // Vigencia de prácticas: preferentemente se captura por GENERACIÓN, como fecha
 // explícita (fecha_limite_practicas / fecha_limite_practicas_extension — Jp,
 // 2026-08-31, sugeridas en automático al capturar fecha_fin pero editables a
@@ -3348,6 +3346,53 @@ function academiaRegistrarNotificacion(inscripcionId,tipo){
     inscripcion_id:inscripcionId,tipo:tipo||'acceso_lab',enviada_por:currentUser?.id||null,
   }).then(()=>{}).catch(()=>{});
 }
+// ── Laboratorios 24/7 por revisar (Jp, 2026-12-29) ───────────────────────────
+// Ventana que le sale a Capacitacion al entrar: alumnos Plus 24/7 a los que ya se
+// les cerro el laboratorio sin que conste un recordatorio, y los que no tienen
+// fechas. Vuelve a salir cada vez que entra hasta que conteste.
+function academiaLabAvisado(i){
+  const ini=i.fecha_inicio_laboratorio||'', d=a=>String(a.enviada_en).slice(0,10);
+  return (i.avisos||[]).some(a=>/^Laboratorio vencido: /.test(a.tipo)||(/laboratorio/i.test(a.tipo)&&/^(Vigencia|Correo autom)/.test(a.tipo)&&d(a)>ini)||(a.tipo==='Fin de vigencia'&&d(a)>=i.fecha_fin_laboratorio));
+}
+let _labRev=[];
+async function academiaRevisarLabs(){
+  const {data,error}=await sb.from('academia_inscripciones')
+    .select('id,folio,nivel_acceso,created_at,fecha_inicio_laboratorio,fecha_fin_laboratorio,estatus_final,acceso_revocado_at,participante:participante_id(nombre,telefono),generacion:generacion_id(clave,archivado_manual,curso:curso_id(nombre,modalidad)),constancias:academia_constancias(id),avisos:academia_notificaciones_envios(tipo,enviada_en)')
+    .in('nivel_acceso',['plus','premium']).is('estatus_final',null).is('acceso_revocado_at',null);
+  if(error) throw error;
+  const hoy=hoyMX();
+  _labRev=(data||[]).filter(i=>i.generacion?.curso?.modalidad==='24_7'&&!i.generacion.archivado_manual&&!(i.constancias||[]).length)
+    .filter(i=>!i.fecha_fin_laboratorio||(i.fecha_fin_laboratorio<hoy&&!academiaLabAvisado(i)))
+    .sort((a,b)=>String(a.fecha_fin_laboratorio||'9').localeCompare(String(b.fecha_fin_laboratorio||'9')));
+  if(_labRev.length) academiaPintarLabs();
+}
+function academiaPintarLabs(){
+  const venc=_labRev.filter(i=>i.fecha_fin_laboratorio), sin=_labRev.filter(i=>!i.fecha_fin_laboratorio), falta=venc.filter(i=>!i._r).length+sin.length;
+  const b='border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;';
+  const ficha=i=>`<button class="cartera-subtab" onclick="document.getElementById('modalLabRev').remove();academiaVerFicha('${i.id}')">Abrir ficha</button>`;
+  const fila=(i,ctl)=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--border);">
+    <div style="flex:1;min-width:210px;font-size:13px;"><b>${solEsc(i.participante?.nombre||'')}</b><div style="font-size:12px;color:var(--text3);">${solEsc(i.generacion?.curso?.nombre||'')}${i.fecha_fin_laboratorio?' · cerró el '+fmtFecha(i.fecha_fin_laboratorio):''}</div></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">${ctl}</div></div>`;
+  mkModal('modalLabRev','🔔 Necesitas revisar estos pendientes',`
+    ${venc.length?`<div style="font-size:13px;line-height:1.55;margin-bottom:8px;">A estos alumnos Plus ya se les cerró el laboratorio y en la app <b>no aparece ningún recordatorio</b>. ¿Sí les avisaste?</div>`+venc.map(i=>fila(i,i._r?`<span style="font-size:12px;font-weight:700;color:var(--green);">✓ ${i._r==='si'?'Sí se le avisó':'No se le avisó'}</span>${i._r==='no'&&i.participante?.telefono?`<button style="${b}background:#25D366;color:#fff;border:none;" onclick="academiaLabWhatsApp('${i.id}')">Avisarle ahora por WhatsApp</button>`:''}${ficha(i)}`:`<button style="${b}background:var(--teal);color:#fff;border:none;" onclick="academiaLabResponder('${i.id}','si')">Sí le avisé</button><button style="${b}background:#fff;color:var(--text);border:1px solid var(--border);" onclick="academiaLabResponder('${i.id}','no')">No le avisé</button>`)).join(''):''}
+    ${sin.length?`<div style="font-size:13px;line-height:1.55;margin:${venc.length?'18px':'0'} 0 8px;">Estos alumnos Plus <b>no tienen laboratorio asignado</b>. Asígnales empresa y fechas: desde ahí corre su plazo y les llegan sus recordatorios.</div>`+sin.map(i=>fila(i,ficha(i))).join(''):''}
+    <div style="font-size:11.5px;color:var(--text3);margin-top:14px;">${falta?'Esta ventana vuelve a salir cada vez que entres, hasta que no quede ninguno.':'✅ Listo, ya no queda ninguno por contestar.'}</div>`,null,'Cerrar',true);
+}
+async function academiaLabResponder(id,r){
+  const {error}=await sb.from('academia_notificaciones_envios').insert({inscripcion_id:id,tipo:'Laboratorio vencido: '+(r==='si'?'sí se le avisó':'no se le avisó'),enviada_por:currentUser?.id||null});
+  if(error){alert('No se pudo guardar: '+error.message);return;}
+  const i=_labRev.find(x=>x.id===id); if(i) i._r=r;
+  academiaPintarLabs();
+}
+async function academiaLabWhatsApp(id){
+  const i=_labRev.find(x=>x.id===id); if(!i) return;
+  const {data}=await sb.from('academia_whatsapp_plantillas').select('cuerpo').eq('nombre','Fin de vigencia').maybeSingle();
+  const tel=String(i.participante?.telefono||'').replace(/[^0-9]/g,'');
+  const msg=data?.cuerpo?academiaSustituirPlantillaWhatsApp(data.cuerpo,i,null):`¡Hola ${i.participante?.nombre||''}! Te informamos que tu acceso al Laboratorio Virtual de ${i.generacion?.curso?.nombre||'tu curso'} ha finalizado.`;
+  window.open(`https://wa.me/${tel.length===10?'52'+tel:tel}?text=${encodeURIComponent(msg)}`,'_blank');
+  academiaRegistrarNotificacion(id,'Fin de vigencia');
+}
+
 // Toggle manual de "ya se notificó" (Jp, 2026-09-26): hasta ahora la única forma
 // de que quedara registrado un acceso como notificado era dando clic en el botón
 // de WhatsApp DESDE la app — si Jp/el asesor ya se lo había notificado por otro
@@ -5741,11 +5786,12 @@ ${es247?'':`<button class="btn-primary" style="width:auto;padding:9px 16px;" ${p
       <div style="margin-top:12px;">
         ${(constancias||[]).map(c=>`
           <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px;">
-            <div><b>${c.tipo}</b> · ${c.folio} · ${c.fecha_emision} · ${c.estatus}${!c.pdf_path?' · <span style="color:#c0392b;">sin PDF</span>':''}${c.enviada?' · <span style="color:var(--green);font-weight:700;">✓ Enviada'+(c.fecha_envio?' '+new Date(c.fecha_envio).toLocaleDateString():'')+'</span>':''}</div>
+            <div><b>${c.tipo}</b> · ${c.folio} · ${c.fecha_emision} · ${c.estatus}${!c.pdf_path?' · <span style="color:#c0392b;">sin PDF</span>':''}${c.enviada?' · <span style="color:var(--green);font-weight:700;">✓ Enviada'+(c.fecha_envio?' '+new Date(c.fecha_envio).toLocaleDateString():'')+'</span>':''}${c.correo_enviado_at?' · 📧 correo '+new Date(c.correo_enviado_at).toLocaleDateString():''}${c.correo_error?'<div style="color:#c0392b;">⚠️ '+solEsc(c.correo_error)+'</div>':''}</div>
             <div style="display:flex;gap:6px;">
               ${c.pdf_path?`<button class="cartera-subtab" onclick="academiaDescargarConstancia('${c.id}')">Descargar PDF</button>`:`<button class="cartera-subtab" style="color:#c0392b;" onclick="academiaRegenerarPDF('${c.id}')">Regenerar PDF</button>`}
               ${c.pdf_path?`<button class="cartera-subtab" title="Vuelve a generar el PDF y el QR con los datos/URL actuales" onclick="academiaRegenerarPDF('${c.id}')">↻ Actualizar PDF/QR</button>`:''}
-              ${c.pdf_path?`<button class="cartera-subtab" title="Copia el mensaje completo con la liga de descarga para editarlo antes de mandarlo. No lo marca como enviado." onclick="academiaCopiarPlantillaConstancia('${c.id}')">Copiar plantilla</button>`:''}
+              ${c.pdf_path?`<button class="cartera-subtab" title="Copia el mensaje completo con la liga de descarga para editarlo antes de mandarlo. No lo marca como enviado." onclick="academiaCopiarPlantillaConstancia('${c.id}')">Copiar mensaje</button>`:''}
+              ${c.pdf_path?`<button class="cartera-subtab" title="Manda la constancia en PDF al correo del participante" onclick="academiaConstanciaCorreo(['${c.id}'],'${inscripcionId}')">📧 ${c.correo_enviado_at?'Reenviar correo':'Enviar por correo'}</button>`:''}
               ${c.pdf_path&&telLimpio?`<button class="cartera-subtab" style="background:#25D366;color:#fff;" onclick="academiaEnviarConstanciaWhatsApp('${c.id}')">Enviar por WhatsApp</button>`:''}
               ${c.enviada?`<button class="cartera-subtab" onclick="academiaToggleEnviada('${c.id}',false,'${inscripcionId}')">Desmarcar enviada</button>`:`<button class="cartera-subtab" onclick="academiaToggleEnviada('${c.id}',true,'${inscripcionId}')">Marcar como enviada</button>`}
               ${esDirector?`<button class="cartera-subtab" style="color:#c0392b;" onclick="academiaEliminarConstancia('${c.id}','${inscripcionId}')">Eliminar</button>`:''}
@@ -6541,7 +6587,7 @@ async function renderAcademiaConstancias(){
   const mc=document.getElementById('mainContent');
   mc.innerHTML='<div class="loading"><div class="spinner"></div> Cargando constancias...</div>';
   const {data:constancias,error}=await sb.from('academia_constancias')
-    .select('*,inscripcion:inscripcion_id(folio,participante:participante_id(nombre),generacion:generacion_id(clave,curso:curso_id(nombre,sistema:sistema_id(clave))))')
+    .select('*,inscripcion:inscripcion_id(folio,estatus_final,participante:participante_id(nombre,mail),generacion:generacion_id(clave,curso:curso_id(nombre,tipo,sistema:sistema_id(clave))))')
     .order('created_at',{ascending:false});
   if(error){mc.innerHTML=`<div style="padding:20px;color:#c0392b;">Error: ${error.message}</div>`;return;}
   window._academiaCache.constancias=constancias||[];
@@ -6556,8 +6602,80 @@ async function renderAcademiaConstancias(){
       style="padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;min-width:260px;"
       oninput="academiaConstFiltro.q=this.value;academiaPintarConstancias();">
   </div>
+  <div id="academiaConstAuto"></div>
+  <div id="academiaConstPend"></div>
   <div id="academiaConstContenido"></div>`;
+  academiaPintarConstAuto();
+  academiaPintarConstPendientes();
   academiaPintarConstancias();
+}
+async function academiaPintarConstAuto(){
+  const {data}=await sb.from('academia_ajustes').select('valor').eq('clave','constancias_en_vivo').maybeSingle();
+  const box=document.getElementById('academiaConstAuto'); if(!box||!data) return;
+  const on=!!data.valor?.activo;
+  box.innerHTML=`<div class="card" style="padding:12px 16px;margin-bottom:14px;border-left:4px solid var(${on?'--green':'--gold'});display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;">
+    <div>🤖 <b>Constancias automáticas de cursos en vivo: ${on?'encendidas':'apagadas'}</b><div style="font-size:12px;color:var(--text3);">${on?'Solo cursos en vivo que empiecen desde el '+fmtFecha(data.valor.cursos_desde)+'. Dos horas después de subir la asistencia o calificar las prácticas, la constancia se hace y se manda sola por correo. Los cursos anteriores y los 24/7 se entregan a mano.':'Mientras estén apagadas, las constancias se hacen y se mandan a mano.'}</div></div>
+    ${userProfile?.rol==='director'?`<button class="cartera-subtab" onclick="academiaConstAutoCambiar(${!on})">${on?'Apagar':'Encender'}</button>`:''}</div>`;
+}
+async function academiaConstAutoCambiar(on){
+  if(!confirm(on?'¿Encender? Las constancias de los cursos en vivo nuevos se harán y se mandarán solas al correo de cada participante.':'¿Apagar? Las constancias se harán y se mandarán a mano.')) return;
+  const {data}=await sb.from('academia_ajustes').select('valor').eq('clave','constancias_en_vivo').single();
+  const {data:ok,error}=await sb.from('academia_ajustes').update({valor:{...data.valor,activo:on},updated_at:new Date().toISOString()}).eq('clave','constancias_en_vivo').select();
+  if(error||!ok?.length){alert('No se pudo cambiar: '+(error?.message||'solo Dirección puede hacerlo'));return;}
+  academiaPintarConstAuto();
+}
+
+// ── Constancias por entregar (Jp, 2026-12-29) ────────────────────────────────
+// El robot (api/academia-constancias.js) las hace y las manda solas; aqui se ve
+// lo que se haya quedado atras y se manda por correo de un jalon.
+function academiaConstPendientes(){
+  return (window._academiaCache.constancias||[]).filter(c=>!c.enviada&&c.estatus==='vigente'&&c.inscripcion?.generacion?.clave!=='DEMO-EJEMPLO');
+}
+function academiaConstMotivo(c){
+  if(!c.pdf_path) return 'Falta generar el PDF';
+  if(c.inscripcion?.estatus_final) return 'Está marcado como '+academiaEstatusFinalLabel(c.inscripcion.estatus_final).toLowerCase()+' pero tiene constancia: abre su ficha y corrige';
+  if(!String(c.inscripcion?.participante?.mail||'').includes('@')) return 'No tiene correo';
+  return c.correo_error||'';
+}
+function academiaPintarConstPendientes(){
+  const box=document.getElementById('academiaConstPend'); if(!box) return;
+  const pend=academiaConstPendientes();
+  if(!pend.length){box.innerHTML='<div class="card" style="padding:12px 16px;margin-bottom:14px;border-left:4px solid var(--green);font-size:13px;">✅ Todas las constancias están entregadas.</div>';return;}
+  const listas=pend.filter(c=>!academiaConstMotivo(c)||(c.correo_error&&c.pdf_path&&!c.inscripcion?.estatus_final));
+  box.innerHTML=`<div class="card" style="padding:14px 16px;margin-bottom:14px;border-left:4px solid var(--red);">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div><b style="font-size:14px;">📬 ${pend.length} constancia${pend.length===1?'':'s'} sin entregar</b><div style="font-size:12px;color:var(--text3);">Marca a quién mandársela por correo. Si ya se la diste por otro medio, usa "Marcar enviada" en la lista de abajo.</div></div>
+      ${listas.length?`<div style="display:flex;gap:8px;"><button class="cartera-subtab" onclick="document.querySelectorAll('.acConstPend:not(:disabled)').forEach(x=>x.checked=true)">Marcar todas</button><button class="btn-primary" id="academiaConstMandar" style="width:auto;padding:9px 16px;" onclick="academiaConstMandarMarcadas()">📧 Mandar por correo</button></div>`:''}
+    </div>
+    <div style="max-height:260px;overflow:auto;margin-top:10px;">${pend.map(c=>{const m=academiaConstMotivo(c),ok=listas.includes(c);return `<label style="display:flex;gap:9px;align-items:baseline;padding:6px 0;border-top:1px solid var(--border);font-size:12.5px;">
+      <input type="checkbox" class="acConstPend" value="${c.id}" ${ok?'':'disabled'}>
+      <span style="flex:1;"><b>${solEsc(c.inscripcion?.participante?.nombre||'—')}</b> · ${c.tipo} · ${solEsc(c.inscripcion?.generacion?.clave||'')} · ${fmtFecha(c.fecha_emision)}${m?`<div style="color:#c0392b;">⚠️ ${solEsc(m)}</div>`:''}</span>
+      ${ok?'':`<button class="cartera-subtab" type="button" onclick="academiaVerFicha('${c.inscripcion_id}')">Abrir ficha</button>`}</label>`;}).join('')}</div>
+  </div>`;
+}
+async function academiaConstMandarMarcadas(){
+  const ids=[...document.querySelectorAll('.acConstPend:checked')].map(x=>x.value);
+  if(!ids.length){alert('Marca al menos una constancia.');return;}
+  await academiaConstanciaCorreo(ids,null);
+}
+async function academiaConstanciaCorreo(ids,inscripcionId){
+  if(!confirm(ids.length===1?'¿Mandar la constancia al correo del participante?':`¿Mandar ${ids.length} constancias, cada una al correo de su participante?`)) return;
+  const btn=document.getElementById('academiaConstMandar'); if(btn) btn.disabled=true;
+  const {data:{session}}=await sb.auth.getSession();
+  let bien=0; const mal=[];
+  for(let i=0;i<ids.length;i+=10){
+    if(btn) btn.textContent=`Enviando ${Math.min(i+10,ids.length)} de ${ids.length}…`;
+    const tanda=ids.slice(i,i+10);
+    try{
+      const r=await fetch('/api/academia-constancias',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+(session?.access_token||'')},body:JSON.stringify({ids:tanda})});
+      const j=await r.json(); if(!j.ok) throw new Error(j.error||'No se pudo enviar');
+      j.resultados.forEach(x=>x.ok?bien++:mal.push(x.folio+': '+x.error));
+      if(j.resultados.length<tanda.length) mal.push((tanda.length-j.resultados.length)+' no alcanzaron a salir: vuelve a intentarlo');
+    }catch(e){ mal.push(e.message); }
+  }
+  if(mal.length) alert(`Enviadas: ${bien}\nNo se pudieron enviar:\n`+mal.join('\n'));
+  else uiToast(bien===1?'📧 Constancia enviada por correo':`📧 ${bien} constancias enviadas por correo`);
+  if(inscripcionId) academiaVerFicha(inscripcionId); else renderAcademiaConstancias();
 }
 
 function academiaPintarConstancias(){
@@ -7263,7 +7381,7 @@ async function academiaDibujarYSubirPDF(constancia,insc,instructor,director,cali
   const qrDataUrl=await QRCode.toDataURL(`${ACADEMIA_VERIFICAR_URL}?folio=${encodeURIComponent(constancia.folio)}`,{width:240,margin:1});
 
   const { jsPDF }=window.jspdf;
-  const doc=new jsPDF({orientation:'landscape',unit:'mm',format:'letter'});
+  const doc=new jsPDF({orientation:'landscape',unit:'mm',format:'letter',compress:true});
   const pw=doc.internal.pageSize.getWidth(), ph=doc.internal.pageSize.getHeight();
   const navy=[13,34,64], gray=[110,122,140];
   const accent=academiaColorAcento(insc.generacion?.curso?.sistema?.clave);
@@ -7273,6 +7391,7 @@ async function academiaDibujarYSubirPDF(constancia,insc,instructor,director,cali
   function formatoPeriodo(fi,ff){
     if(!fi||!ff) return '—';
     const a=new Date(fi+'T00:00:00'), b=new Date(ff+'T00:00:00');
+    if(fi===ff) return `${b.getDate()} de ${MESES[b.getMonth()]} de ${b.getFullYear()}`;
     const mismoMes=a.getMonth()===b.getMonth()&&a.getFullYear()===b.getFullYear();
     const mismoAnio=a.getFullYear()===b.getFullYear();
     if(mismoMes){
@@ -7455,7 +7574,7 @@ async function academiaDibujarYSubirPDF(constancia,insc,instructor,director,cali
   // largas capturadas), el tamaño de letra/interlineado se reduce un poco
   // en vez de desbordar la página — nunca se pierde texto.
   const panelTop=stripY+37+3;
-  const competencias=(insc.generacion?.curso?.competencias||[]).slice(0,6);
+  const competencias=(insc.generacion?.curso?.competencias||[]).slice(0,6).map(c=>String(c).replace(/^[\s•·\-–]+/,''));
   let panelBottom=panelTop;
   if(competencias.length){
     const compColGap=10;
@@ -7594,31 +7713,21 @@ async function academiaDescargarConstancia(constanciaId){
 }
 
 // Plantilla del mensaje de WhatsApp al entregar la constancia (Jp, 2026-08-31).
-function academiaPlantillaConstancia(insc,c,url){
-  // Historial: primero se probó con emoji normales (🎓📘🏷️🔖🚀📎💬💚) — salían
-  // como "�". Se confirmó que el archivo desplegado era el correcto y que
-  // el texto llegaba realmente roto (no un tema de fuente/render, Jp lo
-  // confirmó copiando el mensaje ya enviado y pegándolo aparte). Se probó
-  // una segunda ronda con símbolos más simples (★ ▸ ✔ ✉ ♥): ★ y ▸
-  // sobrevivieron bien, pero ✔ ✉ ♥ SIGUIERON saliendo rotos — no hay un
-  // patrón limpio (ni "todo lo astral" ni "todo un mismo bloque Unicode")
-  // que explique cuáles símbolos pasan por wa.me/WhatsApp intactos y
-  // cuáles no. Jp autorizó quitarlos si no se podían arreglar del todo, así
-  // que aquí se quitan por completo — el mensaje usa solo texto, guiones y
-  // *negritas* (que WhatsApp sí soporta de forma nativa), sin ningún
-  // símbolo decorativo. Los acentos/¡¿ del español SÍ sobreviven bien
-  // (confirmado en las 3 pruebas) y se conservan tal cual.
-  const nombrePila=(insc?.participante?.nombre||'').trim().split(' ')[0]||'';
-  const tipoLabel=c.tipo==='acreditacion'?'Acreditación':(c.tipo==='aprobacion'?'Aprobación':'Participación');
-  return `¡Felicidades, ${nombrePila}!\n\n`+
-    `Con mucho gusto te hacemos llegar tu constancia de *${tipoLabel}* correspondiente a:\n\n`+
-    `- ${insc?.generacion?.curso?.nombre||''}\n`+
-    `- Generación ${insc?.generacion?.clave||''}\n`+
-    `- Folio: ${c.folio}\n\n`+
-    `Gracias por tu compromiso y dedicación durante todo el proceso. ¡Ha sido un placer acompañarte en este paso más en tu crecimiento profesional!\n\n`+
-    `Descarga tu constancia aquí:\n${url}\n\n`+
-    `Cualquier duda, quedamos a tus órdenes.\n\n`+
-    `*Grupo Innovaci*`;
+// Jp, 2026-12-29: la liga es de la casa, abre el PDF directo y no vence. Antes
+// era una de Supabase de 7 dias, larguisima, y se acortaba en TinyURL.
+function academiaLigaConstancia(c){ return 'https://os.innovaci.com.mx/constancia/'+encodeURIComponent(c.folio); }
+// conEmoji solo para "Copiar mensaje": pegado llega bien, pero por wa.me varios
+// emoji salen como "\uFFFD" (probado 3 veces en septiembre), asi que ahi van sin ellos.
+function academiaPlantillaConstancia(insc,c,conEmoji){
+  const nombrePila=(insc?.participante?.nombre||'').trim().split(/\s+/)[0]||'';
+  const tipoLabel=c.tipo==='acreditacion'?'acreditación':(c.tipo==='aprobacion'?'aprobación':'participación');
+  const e=x=>conEmoji?x+' ':'';
+  return `¡Muchas felicidades, ${nombrePila}!${conEmoji?' 🎉':''}\n\n`+
+    `Gracias por acompañarnos en *${insc?.generacion?.curso?.nombre||''}*. Hoy te compartimos tu *constancia de ${tipoLabel}*.${conEmoji?' 🎓':''}\n\n`+
+    `${e('📄')}*Folio:* ${c.folio}\n\n`+
+    `${e('👇')}*Descarga tu constancia aquí:*\n${academiaLigaConstancia(c)}\n\n`+
+    `Si necesitas ayuda con la descarga, escríbenos y con gusto te apoyamos.\n\n`+
+    `¡Gracias por capacitarte con nosotros!${conEmoji?' ✨':''}\n*Grupo Innovaci*`;
 }
 
 // Joaquin, 2026-12-16: el mismo boton que ya existia para los datos de acceso
@@ -7633,12 +7742,10 @@ async function academiaCopiarPlantillaConstancia(constanciaId){
     .eq('id',constanciaId).single();
   if(error||!c){alert('No se encontró la constancia.');return;}
   if(!c.pdf_path){alert('Esta constancia todavía no tiene PDF guardado. Genera o regenera el PDF primero.');return;}
-  const {data:urlData,error:errUrl}=await sb.storage.from('constancias-pdf').createSignedUrl(c.pdf_path,60*60*24*7);
-  if(errUrl||!urlData){alert('No se pudo generar el enlace de descarga: '+(errUrl?.message||''));return;}
-  const msg=academiaPlantillaConstancia(c.inscripcion||{},c,urlData.signedUrl);
+  const msg=academiaPlantillaConstancia(c.inscripcion||{},c,true);
   try{
     await navigator.clipboard.writeText(msg);
-    try{uiToast('📋 Mensaje copiado · la liga de descarga vence en 7 días');}catch(e){alert('Mensaje copiado al portapapeles.');}
+    try{uiToast('📋 Mensaje copiado, ya puedes pegarlo');}catch(e){alert('Mensaje copiado al portapapeles.');}
   }catch(e){ alert('No se pudo copiar automáticamente. Este es el mensaje:\n\n'+msg); }
 }
 
@@ -7651,10 +7758,8 @@ async function academiaEnviarConstanciaWhatsApp(constanciaId){
   const insc=c.inscripcion||{};
   const tel=(insc.participante?.telefono||'').replace(/[^0-9]/g,'');
   if(!tel){alert('Este participante no tiene teléfono capturado.');return;}
-  const {data:urlData,error:errUrl}=await sb.storage.from('constancias-pdf').createSignedUrl(c.pdf_path,60*60*24*7);
-  if(errUrl||!urlData){alert('No se pudo generar el enlace de descarga: '+(errUrl?.message||''));return;}
   const numero=tel.length===10?'52'+tel:tel;
-  const msg=academiaPlantillaConstancia(insc,c,urlData.signedUrl);
+  const msg=academiaPlantillaConstancia(insc,c,false);
   window.open(`https://wa.me/${numero}?text=${encodeURIComponent(msg)}`,'_blank');
   // Se marca enviada al usar este botón (Jp, 2026-09-02): es la señal para
   // archivar automáticamente al participante y, cuando todos los de una
@@ -46443,6 +46548,17 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'constancias-solas-2026-12-29',
+    titulo:'Cursos en vivo nuevos: la constancia se hace y se manda sola',
+    roles:['academia','director','administracion'],
+    texto:{
+      academia:'Desde el próximo curso en vivo, tú solo sube la asistencia (Esencial) o califica las prácticas (Plus). Dos horas después la app hace la constancia y la manda por correo en PDF. Los cursos que ya estaban los sigues entregando tú, y los 24/7 cuando el alumno la pida. La liga ya es de Innovaci y no vence: ya no uses TinyURL. En 📜 Constancias, arriba, ves las que faltan por entregar. Cada mañana, en días hábiles, te llega a Telegram qué falta. Y si a un alumno Plus 24/7 se le cerró el laboratorio y no consta que le avisaste, te sale una ventana al entrar para que lo confirmes.',
+      director:'Desde el próximo curso en vivo, en cuanto Capacitación sube asistencias o calificaciones, la constancia se hace y se manda sola por correo. Cada mañana les llega a Telegram lo que falta, y si algo lleva 2 días o más te llega copia por correo.',
+      administracion:'Las constancias de los próximos cursos en vivo se hacen y se mandan solas por correo. En Academia, 📜 Constancias, se ven las que faltan por entregar.',
+    },
+    doc:'c1a2b3d4-e5f6-4a71-8b92-c3d4e5f6a710',
+  },
   {
     id:'suscripciones-nuevas-2026-12-28',
     titulo:'Suscripciones: más claro y con histórico',
