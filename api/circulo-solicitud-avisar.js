@@ -19,7 +19,7 @@
 //        TELEGRAM_BOT_TOKEN
 //        TELEGRAM_CAPACITACION_CHAT_ID   <- canal "Diplomados y Cursos Coordinación"
 //
-// Entrada (POST JSON): { membresia_id }
+// Entrada (POST JSON): { membresia_id }  ó  { solicitud_id, reenviar? } (alta pedida por Ventas)
 // Salida: { ok:true, enviados:N }
 //
 // Se recibe la MEMBRESÍA y no el id de la solicitud a propósito: el socio
@@ -83,9 +83,65 @@ function fmtFecha(iso) {
   return `${Number(d)} de ${MES[Number(m) - 1] || ''} de ${a}`;
 }
 
+// Jp, 2026-12-29: además de los beneficios del portal ({ membresia_id }), este
+// endpoint avisa las SOLICITUDES DE ALTA que manda Ventas ({ solicitud_id }).
+// Ese camino se había perdido al reemplazar el archivo el 01/12: por eso salía
+// "Falta membresia_id". El cron de vercel.json (cada hora, GET) manda las que
+// se hayan quedado sin avisar, para que ninguna dependa de un solo intento.
+async function sesionValida(req) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  if (!token) return false;
+  const r = await fetch(`${SURL}/auth/v1/user`, { headers: { Authorization: `Bearer ${token}`, apikey: SKEY } });
+  return r.ok;
+}
+
+async function avisarAlta(s) {
+  const lineas = [
+    '🌐 <b>Nueva alta en Círculo Innovaci</b>', '',
+    `👤 <b>${esc(s.nombre)}</b>`,
+    `🏢 ${esc(s.empresa || '—')}`,
+    `✉️ ${esc(s.email || '—')}${s.telefono ? ` · 📱 ${esc(s.telefono)}` : ''}`,
+    `📘 Círculo de <b>${esc(s.especialidad || '—')}</b> · serie ${esc(s.numserie || '—')}`,
+    `🙋 Lo pidió ${esc(s.solicitado_por_nombre || 'Ventas')}${s.autorizado_por_nombre ? ` · ✅ autorizó ${esc(s.autorizado_por_nombre)}` : ' · ✅ serie verificada'}`,
+  ];
+  if (s.notas) lineas.push(`📝 ${esc(s.notas)}`);
+  lineas.push('', 'Entra a <b>Círculo → Solicitudes de alta</b> para darle acceso.');
+  await telegram(lineas.join('\n'));
+  await sbPatch(`circulo_altas_solicitud?id=eq.${s.id}`, { telegram_avisado_at: new Date().toISOString() });
+}
+
+async function avisarAltasPendientes() {
+  const desde = new Date(Date.now() - 15 * 86400000).toISOString();
+  const l = await sbGet(`circulo_altas_solicitud?estado=eq.pendiente_capacitacion&telegram_avisado_at=is.null&created_at=gte.${encodeURIComponent(desde)}&select=*&order=created_at.asc&limit=20`);
+  let n = 0;
+  for (const s of l || []) { try { await avisarAlta(s); n++; } catch (e) { console.error('alta Círculo', s.id, e && e.message); } }
+  return n;
+}
+
 export default async function handler(req, res) {
+  if (req.method === 'GET') {
+    const claves = [process.env.CRON_SECRET, process.env.SYNC_SECRET].filter(Boolean);
+    if (!claves.length || !claves.some((k) => req.headers.authorization === `Bearer ${k}`)) return res.status(401).json({ ok: false, error: 'No autorizado' });
+    try { return res.status(200).json({ ok: true, enviados: await avisarAltasPendientes() }); }
+    catch (e) { return res.status(200).json({ ok: false, error: String((e && e.message) || e) }); }
+  }
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Método no permitido' });
   try {
+    const sid = (req.body || {}).solicitud_id;
+    if (sid) {
+      if (!/^[0-9a-f-]{36}$/i.test(String(sid))) return res.status(400).json({ ok: false, error: 'Solicitud no válida' });
+      if (!SKEY || !BOT || !CHAT) return res.status(200).json({ ok: false, error: 'Falta configurar Telegram' });
+      if (!(await sesionValida(req))) return res.status(401).json({ ok: false, error: 'Sesión no válida' });
+      try {
+        const s = (await sbGet(`circulo_altas_solicitud?id=eq.${sid}&select=*`))[0];
+        if (!s) return res.status(200).json({ ok: false, error: 'No encontré la solicitud' });
+        if (s.estado !== 'pendiente_capacitacion') return res.status(200).json({ ok: false, error: 'La solicitud no está con Capacitación' });
+        if (!s.telegram_avisado_at || req.body.reenviar) await avisarAlta(s);
+        await avisarAltasPendientes();
+        return res.status(200).json({ ok: true });
+      } catch (e) { return res.status(200).json({ ok: false, error: String((e && e.message) || e).slice(0, 200) }); }
+    }
     const mid = (req.body || {}).membresia_id;
     if (!mid || !/^[0-9a-f-]{36}$/i.test(String(mid))) return res.status(400).json({ ok: false, error: 'Falta membresia_id' });
     if (!SKEY || !BOT || !CHAT) return res.status(200).json({ ok: true, enviados: 0, motivo: 'faltan variables' });
