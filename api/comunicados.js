@@ -183,6 +183,33 @@ Object.assign(PLANTILLAS, {
     frase: ['Gracias por este año.', 'Vamos juntos por el que sigue.'],
   },
 });
+// Encuestas a clientes (Jp, 2026-12-29). Resend cambia {{{contact.email}}} por el
+// correo de cada quien: así se sabe quién contestó. Va después de # para que no
+// quede en registros de visitas. En pruebas y vista previa se pone PRUEBA.
+const CORREO = '{{{contact.email}}}';
+Object.assign(PLANTILLAS, {
+  'encuesta-2026-polizas': {
+    ...DE.polizas, imagen: '/img/encuesta-2026.jpg', alt: 'Queremos escucharte. ¿Cómo lo hicimos en 2026? Grupo Innovaci',
+    previo: 'Son unos 4 minutos y nos ayudan a darte un mejor servicio.',
+    parrafos: [
+      'Queremos empezar 2027 haciendo mejor las cosas, y nadie lo sabe mejor que tú: ¿cómo te atendimos en 2026?',
+      'Te preparamos una encuesta de unos <strong style="color:#03202C;">4 minutos</strong>. Dinos lo bueno y también lo que hay que arreglar. Eso último nos sirve todavía más.',
+    ],
+    boton: ['Contestar la encuesta', `https://grupoinnovaci.typeform.com/to/q1Tub1ns#cliente=${CORREO}`],
+    mas: ['Sabremos que la respuesta es tuya, para poder darte seguimiento. Y si prefieres platicarlo, al final puedes pedir que te llamemos.'],
+  },
+  'encuesta-2026-cursos': {
+    ...DE.cursos, imagen: '/img/encuesta-2026.jpg', alt: 'Queremos escucharte. ¿Cómo te fue con tu curso? Academia Innovaci',
+    previo: 'Son unos 3 minutos. Ayúdanos a preparar los cursos de 2027.',
+    parrafos: [
+      'Estamos preparando los cursos de 2027 y queremos hacerlos contigo: ¿cómo te fue con el tuyo y qué te gustaría aprender ahora?',
+      'Son unos <strong style="color:#03202C;">3 minutos</strong>. Si todavía no lo empiezas o lo dejaste a medias, también nos interesa saber por qué.',
+    ],
+    boton: ['Contestar la encuesta', `https://grupoinnovaci.typeform.com/to/wEiVp6e5#alumno=${CORREO}`],
+    mas: ['Sabremos que la respuesta es tuya, para poder darte seguimiento. Si necesitas ayuda con tu curso, al final puedes pedir que te contactemos.'],
+  },
+});
+const BOTON = ([t, u]) => `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 26px;"><tr><td style="background:#126F9B;border-radius:10px;"><a href="${u}" style="display:inline-block;padding:15px 30px;font-size:16px;font-weight:700;color:#ffffff;text-decoration:none;">${t}</a></td></tr></table>`;
 const escH = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const VIDEO = (u) => `<a href="${escH(u)}" style="display:block;margin:4px 0 24px;text-decoration:none;"><img src="${BASE}/img/video-equipo.jpg" width="528" alt="&#9654; Mira el video" style="display:block;width:100%;height:auto;border:0;border-radius:12px;background:#063042;color:#ffffff;font-size:20px;font-weight:700;"></a>`;
 const LISTA = (l) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 22px;background:#FBF6EA;border:1px solid #EBDDBB;border-radius:12px;"><tr><td style="padding:12px 22px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${l.map((t) => `<tr><td width="34" valign="top" style="padding:9px 0;font-size:18px;line-height:1.4;font-weight:700;color:#B07A1E;">&#10003;</td><td style="padding:9px 0;font-size:16px;line-height:1.5;font-weight:600;color:#03202C;">${t}</td></tr>`).join('')}</table></td></tr></table>`;
@@ -201,7 +228,7 @@ function htmlDe(clave, x = {}) {
 <tr><td style="padding:34px 36px 26px;">
 ${P(SALUDO, 'font-size:18px;font-weight:700;color:#03202C;')}
 ${p.parrafos.map((t) => P(t)).join('\n')}
-${p.lista ? LISTA(p.lista) : ''}${p.conVideo && x.video ? VIDEO(x.video) : ''}${(p.mas || []).map((t) => P(t)).join('\n')}
+${p.boton ? BOTON(p.boton) : ''}${p.lista ? LISTA(p.lista) : ''}${p.conVideo && x.video ? VIDEO(x.video) : ''}${(p.mas || []).map((t) => P(t)).join('\n')}
 ${p.frase ? FRASE(p.frase) : ''}
 ${P(`<em>${p.firma}</em>`, 'margin:26px 0 0;color:#126F9B;font-weight:600;')}
 </td></tr>
@@ -212,7 +239,7 @@ ${interno ? 'Correo interno del equipo de Grupo Innovaci.' : `${p.motivo}<br>Si 
 
 function htmlMuestra(clave, nombre, x) {
   const h = htmlDe(clave, x);
-  return h && h.replace(SALUDO, `Hola, ${nombre || 'qué gusto saludarte'}:`).replace(BAJA, '#');
+  return h && h.replace(SALUDO, `Hola, ${nombre || 'qué gusto saludarte'}:`).replace(BAJA, '#').replace(CORREO, 'PRUEBA');
 }
 
 // ---------------------------------------------------------------- nombres

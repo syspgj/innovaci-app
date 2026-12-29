@@ -19,6 +19,11 @@
 // falló sí se vuelve a intentar: tres veces en la misma corrida, y otra vez cada
 // que se llame al endpoint.
 //
+// Fechas (Jp, 2026-12-29): invitación el 30 de diciembre, recordatorio el 4 de
+// enero a las 9:00 y cierre ese mismo día a las 14:00. El plan de Typeform no
+// permite programar el cierre, así que la liga del correo pasa por
+// /api/rh-encuesta-abrir, que deja de abrir la encuesta a esa hora.
+//
 // Lo llama el cron de Vercel (Authorization: Bearer CRON_SECRET) o Dirección
 // con su sesión. Ningún otro usuario de la app puede dispararlo.
 //
@@ -46,7 +51,9 @@ const TYPEFORM = process.env.TYPEFORM_TOKEN;
 const FORM_ID = FORM_URL.split('/').pop();
 const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-const FECHA_CIERRE = process.env.RH_ENCUESTA_CIERRE || 'el domingo 10 de enero';
+const FECHA_CIERRE = process.env.RH_ENCUESTA_CIERRE || 'el lunes 4 de enero a las 2:00 de la tarde';
+const CIERRE_ISO = process.env.RH_ENCUESTA_CIERRE_ISO || '2027-01-04T14:00:00-06:00';
+const APP = String(process.env.APP_BASE_URL || 'https://os.innovaci.com.mx').replace(/\/+$/, '');
 
 const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const H = () => ({ apikey: SKEY, Authorization: `Bearer ${SKEY}`, 'Content-Type': 'application/json' });
@@ -90,12 +97,13 @@ function correoInvitacion(nombrePila, liga) {
 <div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#1d2b36;max-width:560px">
   <p>Hola ${esc(nombrePila)},</p>
   <p>Antes de arrancar el año quiero saber cómo te fue en ${ANIO} trabajando aquí, en tus palabras.</p>
-  <p>Es una encuesta de unos quince minutos. <strong>Lleva tu nombre</strong>, la leo yo y nadie más, y sirve para dos cosas: decidir qué cambiamos en ${ANIO + 1} y tener una plática contigo este mes.</p>
+  <p>Es una encuesta de unos quince minutos. <strong>Lleva tu nombre</strong>, la leo yo y nadie más, y sirve para dos cosas: decidir qué cambiamos en ${ANIO + 1} y tener una plática contigo en enero.</p>
   <p>Te pido dos cosas. La primera, que la contestes con honestidad aunque algo no me vaya a gustar: lo que necesito es lo que de verdad piensas, no lo que crees que quiero oír. La segunda, que te tomes los quince minutos de corrido; las respuestas de una palabra no me sirven para nada.</p>
+  <p>Y al final va lo de cada año: <strong>tu cartita a los Reyes</strong>. Por eso cierra antes del día 6, para que alcancen a leerla.</p>
   <p style="margin:28px 0">
     <a href="${esc(liga)}" style="background:#0F6FA3;color:#fff;text-decoration:none;padding:13px 26px;border-radius:7px;font-weight:600;display:inline-block">Contestar la encuesta</a>
   </p>
-  <p>Tienes hasta ${esc(FECHA_CIERRE)}. A fin de febrero les presento los resultados y qué vamos a hacer con ellos, incluido lo que no vamos a poder hacer y por qué.</p>
+  <p><strong>Tienes hasta ${esc(FECHA_CIERRE)}.</strong> A esa hora se cierra. A fin de febrero les presento los resultados y qué vamos a hacer con ellos, incluido lo que no vamos a poder hacer y por qué.</p>
   <p>Gracias,<br>Josué</p>
   <p style="color:#7b8794;font-size:12px;margin-top:26px">Si el botón no abre, copia esta dirección:<br>${esc(liga)}</p>
 </div>`.trim();
@@ -112,7 +120,7 @@ async function yaContestaron() {
 }
 
 function correoRecordatorio(nombrePila, liga, seguroQueFalta) {
-  const asunto = seguroQueFalta ? 'Te faltan 15 minutos' : 'La encuesta cierra este domingo';
+  const asunto = seguroQueFalta ? 'Falta tu encuesta: cierra hoy a las 2:00' : 'La encuesta cierra hoy a las 2:00';
   const entrada = seguroQueFalta
     ? 'Todavía no me llega tu encuesta de cierre y me interesa que esté la de todos, no solo la de los que contestan rápido.'
     : 'Si ya contestaste la encuesta de cierre, gracias: ignora este correo. Si todavía no, me interesa que esté la de todos.';
@@ -123,7 +131,7 @@ function correoRecordatorio(nombrePila, liga, seguroQueFalta) {
   <p style="margin:28px 0">
     <a href="${esc(liga)}" style="background:#0F6FA3;color:#fff;text-decoration:none;padding:13px 26px;border-radius:7px;font-weight:600;display:inline-block">Contestar la encuesta</a>
   </p>
-  <p>Cierra ${esc(FECHA_CIERRE)}. Si algo te está impidiendo contestarla, dime y lo vemos.</p>
+  <p><strong>Cierra hoy, ${esc(FECHA_CIERRE.replace(/^el /, ''))}.</strong> Son unos quince minutos y al final viene tu cartita a los Reyes. Si algo te está impidiendo contestarla, dime y lo vemos.</p>
   <p>Josué</p>
   <p style="color:#7b8794;font-size:12px;margin-top:26px">Si el botón no abre, copia esta dirección:<br>${esc(liga)}</p>
 </div>`.trim();
@@ -173,9 +181,14 @@ export default async function handler(req, res) {
     // Permite revisar a quién le tocaría sin mandar nada: ?simular=1
     const simular = String((req.query && req.query.simular) || '') === '1';
 
-    // El cron se repite cada enero. Si nadie ha preparado la encuesta nueva, no manda la vieja.
-    if (interna && !simular && new Date().getUTCFullYear() !== ANIO + 1) {
+    // El cron se repite cada año. Si nadie ha preparado la encuesta nueva, no manda la vieja:
+    // la invitación sale en diciembre del año de la encuesta y el recordatorio en enero del siguiente.
+    if (interna && !simular && new Date().getUTCFullYear() !== (tipo === 'invitacion' ? ANIO : ANIO + 1)) {
       return res.status(200).json({ ok: true, enviados: 0, motivo: `La encuesta configurada es la de ${ANIO}; no se manda este año` });
+    }
+
+    if (!simular && Date.now() >= new Date(CIERRE_ISO).getTime()) {
+      return res.status(200).json({ ok: true, enviados: 0, motivo: 'La encuesta ya cerró' });
     }
 
     // 1. La encuesta de clima del año en curso.
@@ -216,7 +229,7 @@ export default async function handler(req, res) {
     const sinRegistrar = [];
     for (const emp of destinatarios) {
       const nombrePila = String(emp.nombre || '').trim().split(/\s+/)[0] || 'hola';
-      const liga = `${FORM_URL}?empleado=${encodeURIComponent(emp.id)}`;
+      const liga = `${APP}/api/rh-encuesta-abrir?e=${encodeURIComponent(emp.id)}`;
       const { asunto, html } = tipo === 'invitacion'
         ? correoInvitacion(nombrePila, liga)
         : correoRecordatorio(nombrePila, liga, seguroQueFalta);
