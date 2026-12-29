@@ -16,6 +16,8 @@
 // Entrada (POST JSON, requiere sesión Bearer):
 //   { imagenBase64, mediaType }                 (una captura)
 //   { imagenes:[{base64,mediaType}] }           (varias, en orden)
+// Jp, 2026-12-28: también lee versión, usuarios/empleados y las compras de timbres
+// (paquete y cantidad), que se guardan en timbres_portal_compras, no como serie.
 // Salida: { ok:true, resumen:{nuevas,actualizadas,vigentes,no_vigentes,detalle:[...]}, leidas }
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -55,7 +57,12 @@ FORMA B — DETALLE de un pedido/movimiento (típico de Siigo Fiscal). NO tiene 
 - "servicio" = el nombre del producto (ej. "Siigo Fiscal Empresarial"); "plan" = Anual/Mensual/Semestral del mismo texto; "inicio" = la "Fecha" del pedido; "fin" = null; "rfc"/"contacto" = los del pedido si aparecen.
 
 Extrae CADA renglón/servicio visible (de la forma que sea) y responde SOLO con un arreglo JSON (sin texto adicional, sin markdown), con objetos:
-{"serie":"la PRIMERA línea de Información del servicio","rfc":"el RFC de la columna RFC","contacto":"el nombre de la columna Contacto","servicio":"el texto EXACTO de la columna Servicio (p. ej. Siigo NOI Asistente, Siigo-NOI, Aspel-COI)","inicio":"fecha de la columna Contrato en formato DD/MM/YYYY","fin":"fecha de la columna Vigencia en formato DD/MM/YYYY","plan":"Anual, Mensual o Semestral según la línea Plan, o null"}
+{"serie":"la PRIMERA línea de Información del servicio","rfc":"el RFC de la columna RFC","contacto":"el nombre de la columna Contacto","servicio":"el texto EXACTO de la columna Servicio (p. ej. Siigo NOI Asistente, Siigo-NOI, Aspel-COI)","inicio":"fecha de la columna Contrato en formato DD/MM/YYYY","fin":"fecha de la columna Vigencia en formato DD/MM/YYYY","plan":"Anual, Mensual o Semestral según la línea Plan, o null","tipo_servicio":"el texto EXACTO de la columna Tipo Servicio (p. ej. Suscripción, Aspel Sellado CFDI)","version":"el número que sigue a Versión en Información del servicio (p. ej. 11.0), o null","usuarios":"el número que sigue a Usuarios, o null","empleados":"el rango que va antes de Empleados (p. ej. 1-25), o null","paquete":"SOLO en timbres: el número que sigue a Paquete, o null","timbres":"SOLO en timbres: la cantidad de la columna Servicio como número (2,000 Timbres = 2000), o null"}
+
+COMPRAS DE TIMBRES — NO son series:
+- Son los renglones con Tipo Servicio "Aspel Sellado CFDI". Su Servicio dice "2,000 Timbres" (o 50, 200, 400, 1,000, 5,000, 10,000…) y su Información del servicio dice "Paquete: 13370319 / Para el RFC: XXXX".
+- En esos renglones "serie" = null SIEMPRE (nunca pongas ahí el RFC ni el paquete), "servicio" = el texto "2,000 Timbres" (NUNCA "Aspel Sellado CFDI", eso va en tipo_servicio), "paquete" y "timbres" llenos, "rfc" = el RFC de "Para el RFC".
+- Si dos renglones seguidos son del mismo RFC, uno de timbres y otro de NOI Asistente, son DOS objetos distintos. La serie de NOI Asistente a veces es el RFC con un dígito más (RNO021112GW90): cópiala completa.
 
 CASO ESPECIAL — Siigo Fiscal: a veces la captura NO es la tabla, sino el DETALLE de un pedido/movimiento. Ahí el renglón "SERVICIO" dice algo como "1 Siigo Fiscal Empresarial Plan Anual, 1 Usr, Identificador: SAA20160". En ese caso:
 - "serie" = el valor que sigue a "Identificador:" (ej. SAA20160).
@@ -65,7 +72,7 @@ CASO ESPECIAL — Siigo Fiscal: a veces la captura NO es la tabla, sino el DETAL
 - "rfc"/"contacto" = los del pedido si aparecen; si no, null.
 
 Reglas:
-- "serie" = primera línea de "Información del servicio" (o el Identificador en Siigo Fiscal), en MAYÚSCULAS y sin espacios.
+- "serie" = primera línea de "Información del servicio" (o el Identificador en Siigo Fiscal), en MAYÚSCULAS y sin espacios. En timbres es null.
 - "servicio" = el texto de la columna "Servicio" tal cual, para CADA renglón (puede cambiar de un renglón a otro).
 - "inicio" = columna "Contrato"; "fin" = columna "Vigencia". Respeta día/mes/año tal como se ven.
 - No inventes datos: si un campo no se ve, usa null.
@@ -94,7 +101,7 @@ export default async function handler(req, res) {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: MODELO, max_tokens: 4000, messages: [{ role: 'user', content: contenido }] }),
+      body: JSON.stringify({ model: MODELO, max_tokens: 16000, messages: [{ role: 'user', content: contenido }] }),
     });
     const j = await r.json();
     if (!r.ok) return res.status(502).json({ ok: false, error: j?.error?.message || 'Error al llamar a la lectura' });
@@ -109,7 +116,10 @@ export default async function handler(req, res) {
     const rows = [];
     for (const f of filas) {
       const serie = String(f?.serie || '').toUpperCase().replace(/\s/g, '');
-      if (!serie) continue;
+      const tipo = String(f?.tipo_servicio || '').trim().slice(0, 60);
+      const soloNum = (v) => String(v == null ? '' : v).replace(/\D/g, '');
+      const esTimbre = /sellado/i.test(tipo) || /timbre|sellado/i.test(String(f?.servicio || '')) || !!soloNum(f?.paquete);
+      if (!serie && !esTimbre) continue;
       const plan = /mensual/i.test(String(f?.plan || '')) ? 'mensual'
         : (/semestral/i.test(String(f?.plan || '')) ? 'semestral'
         : (/anual/i.test(String(f?.plan || '')) ? 'anual' : null));
@@ -121,6 +131,12 @@ export default async function handler(req, res) {
         inicio: aIso(f?.inicio),
         fin: aIso(f?.fin),
         plan,
+        tipo_servicio: tipo,
+        version: (String(f?.version || '').match(/\d+(\.\d+)?/) || [''])[0],
+        usuarios: soloNum(f?.usuarios).slice(0, 4),
+        empleados: String(f?.empleados || '').replace(/[^\d-]/g, '').slice(0, 12),
+        paquete: esTimbre ? soloNum(f?.paquete) : '',
+        timbres: esTimbre ? (soloNum(f?.timbres) || soloNum((String(f?.servicio || '').match(/([\d,. ]+)\s*timbre/i) || [])[1])) : '',
       });
     }
 

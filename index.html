@@ -11005,12 +11005,12 @@ async function cargarPorValidar(){
       return q;
     };
     const [{data:su},{data:si}]=await Promise.all([
-      mk('suscripciones_cartera','id,numserie,producto,fecha_proxima_renovacion,por_validar_desde,clientes_cartera!inner(id,razon_social,vendedor_asignado)'),
+      mk('suscripciones_cartera','id,numserie,producto,fecha_proxima_renovacion,por_validar_desde,historico,clientes_cartera!inner(id,razon_social,vendedor_asignado)'),
       mk('clientes_cartera_sistemas','id,sistema,version_licencia,usuarios,numserie,por_validar_desde,clientes_cartera!inner(id,razon_social,vendedor_asignado)')
     ]);
     const mio=r=>{const v=r.clientes_cartera?.vendedor_asignado;return v===currentUser.id||(dir&&!v);};
     return [
-      ...(su||[]).filter(mio).map(r=>({...r,_t:'suscripciones_cartera',_k:'Suscripción'})),
+      ...(su||[]).filter(r=>mio(r)&&!r.historico).map(r=>({...r,_t:'suscripciones_cartera',_k:'Suscripción'})),
       ...(si||[]).filter(mio).map(r=>({...r,_t:'clientes_cartera_sistemas',_k:'Licenciamiento'}))
     ];
   }catch(e){console.error('cargarPorValidar',e);return [];}
@@ -11234,7 +11234,7 @@ async function renderVendorMiMes(){
   const {data:susVencenAlert}=await sb.from('suscripciones_cartera')
     .select('id,clientes_cartera!inner(vendedor_asignado)')
     .eq('clientes_cartera.vendedor_asignado',currentUser.id)
-    .eq('estado','sin_reclamar')
+    .eq('estado','sin_reclamar').eq('historico',false).not('sin_costo','is',true)
     .gte('fecha_proxima_renovacion',inicioMesSusc).lte('fecha_proxima_renovacion',finMesSusc);
   const countSuscPendientes=(susVencenAlert||[]).length;
   // Jp, 2026-11-09: suscripciones/licenciamientos NUEVOS cargados desde el Excel de Aspel quedan
@@ -15394,7 +15394,7 @@ async function renderCarteraVendedor(){
     sb.from('pipeline_vendedor').select('cliente_cartera_id,updated_at').not('cliente_cartera_id','is',null).gte('updated_at',limiteActividad) // Jp, 2026-10-13: Oportunidades tocadas en los últimos 90 días cuentan como seguimiento, no solo updated_at de la ficha.
   ]);
   window._cartClientes=clientes||[];
-  window._cartSuscripciones=suscripciones||[];
+  window._cartSuscripciones=(suscripciones||[]).filter(s=>!s.historico);
   window._carteraVendedores=vendedores||[];
   window._suscSistemas=sistemas||[];
   window._cartSistemasPorCliente=sistemasCartera||[];
@@ -15405,12 +15405,12 @@ async function renderCarteraVendedor(){
   // distintivo y el orden de la lista.
   const NIVEL_ORDEN_CARTERA={N1:1,N2:2,N3:3,N4:4,N5:5};
   window._cartClientes.forEach(cl=>{
-    cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id);
+    cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id&&!s.historico);
     cl._sistemas=(sistemasCartera||[]).filter(s=>s.cliente_cartera_id===cl.id);
     cl._proyectosActivos=(proyectosActivos||[]).filter(p=>p.cliente_cartera_id===cl.id);
     cl._mejorProyecto=cl._proyectosActivos.slice().sort((a,b)=>(NIVEL_ORDEN_CARTERA[a.nivel_prioridad]||99)-(NIVEL_ORDEN_CARTERA[b.nivel_prioridad]||99))[0]||null;
   });
-  const totalPendientesVincular=(suscripciones||[]).filter(s=>!s.cliente_id).length;
+  const totalPendientesVincular=(suscripciones||[]).filter(s=>!s.cliente_id&&!s.historico).length;
   const productos=[...new Set((suscripciones||[]).map(s=>s.producto).filter(Boolean))].sort();
 
   mc.innerHTML=`
@@ -16325,7 +16325,7 @@ async function abrirFichaClienteModal(clienteId){
       cl._sistemas=sisFrescos;
       window._cartSistemasPorCliente=(window._cartSistemasPorCliente||[]).filter(x=>x.cliente_cartera_id!==clienteId).concat(sisFrescos);
     }
-    if(susFrescas) cl._suscripciones=susFrescas;
+    if(susFrescas){ cl._suscripciones=susFrescas.filter(s=>!s.historico); cl._suscHistorico=susFrescas.filter(s=>s.historico&&s.tipo_producto!=='TIMBRES'); }
   }catch(e){ console.error('abrirFichaClienteModal: refresco de sistemas/suscripciones falló',e); }
   const vendedores=window._carteraVendedores||[];
   // Cargar subcuentas y sus suscripciones
@@ -16341,13 +16341,12 @@ async function abrirFichaClienteModal(clienteId){
     return `<div style="border:1px solid ${vence&&s.estado!=='renovada'&&s.estado!=='reemplazada'?'var(--red)':'var(--border)'};border-radius:var(--radsm);padding:10px 14px;background:#fff;margin-bottom:4px;">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
         <span style="font-size:12px;font-weight:700;font-family:'JetBrains Mono',monospace;color:var(--navy);">${s.numserie||'—'}</span>
-        <span style="font-size:11px;color:var(--text3);">${s.producto||''}</span>
+        <span style="font-size:11px;font-weight:600;color:var(--text2);">${solEsc(suscDescripcion(s))}</span>
         ${s.tipo_producto==='diplomado'?`<span class="pipe-badge" style="font-size:9px;background:rgba(41,128,185,0.12);color:#2980B9;">DIPLOMADO</span>`:''}
-        ${s.periodicidad?`<span style="font-size:10px;color:var(--text3);text-transform:capitalize;">${s.periodicidad}</span>`:''}
-        ${s.monto?`<span style="font-size:11px;font-weight:600;color:var(--teal);">${fmt(s.monto)}</span>`:''}
+        ${suscGratisHtml(s,userProfile.rol==='director'||userProfile.rol==='administracion')}
         ${suscVerificadaBadgeHtml(s)}
         ${s.sistema_id?`<span class="pipe-badge" title="Esta suscripción está ligada a su sistema en 'Sistemas y licencias' (datos del CRM)" style="font-size:9px;background:rgba(0,169,157,0.12);color:var(--teal);">🔗 Ligada con CRM</span>`:''}
-        ${editable?`<span onclick="borrarSuscripcionCliente('${s.id}','${clienteId}')" title="Eliminar suscripción" style="margin-left:auto;font-size:10px;color:var(--text3);cursor:pointer;">🗑</span>`:''}
+        ${editable?`<span onclick="abrirMandarHistorico('${s.id}')" title="La cambió por otra versión o ya la dejó" style="margin-left:auto;font-size:10px;color:var(--text2);cursor:pointer;border:1px solid var(--border);border-radius:6px;padding:3px 8px;background:#fff;">📦 Al histórico</span><span onclick="borrarSuscripcionCliente('${s.id}','${clienteId}')" title="Eliminar suscripción" style="font-size:10px;color:var(--text3);cursor:pointer;">🗑</span>`:''}
       </div>
       ${editable&&s.tipo_producto==='diplomado'?`<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;padding:8px;background:rgba(41,128,185,0.05);border-radius:var(--radsm);">
         <div><label style="font-size:10px;color:var(--text3);display:block;margin-bottom:2px;">Diplomado</label>
@@ -16585,6 +16584,8 @@ async function abrirFichaClienteModal(clienteId){
           </div>`:''}).join('')}`:''}
       </div>
       <div id="fcDupBox"></div>
+      ${seccion('🎫 Compras de timbres en el portal <span id="fcTimbresN"></span>',
+        `<div id="fcTimbresPortalBox" style="font-size:12px;color:var(--text3);">Cargando…</div>`,'fcSeccionTimbresPortal')}
       ${seccion('🔑 Licencias de prepago',
         `<div id="fcPrepagoBox" style="font-size:12px;color:var(--text3);">Cargando licencias…</div>`,
         'fcSeccionPrepago'
@@ -16655,6 +16656,7 @@ async function abrirFichaClienteModal(clienteId){
         `<div id="fcExpedienteBox" style="font-size:12px;color:var(--text3);">Cargando expediente...</div>`,
         'fcSeccionExpediente'
       )}
+      ${seccion(`📦 Suscripciones histórico (${(cl._suscHistorico||[]).length})`,fcHistoricoHtml(cl._suscHistorico||[]),'fcSeccionHistorico')}
     </div>
   </div>
   <div style="display:flex;gap:8px;margin-top:16px;">
@@ -16672,6 +16674,7 @@ async function abrirFichaClienteModal(clienteId){
   fcCargarExpediente(clienteId,(subcuentas||[]).map(x=>x.id));
   fcCargarOportunidadesAbiertas(clienteId);
   fcCargarLicenciasPrepago(clienteId);
+  fcCargarTimbresPortal(clienteId);
   fcPintarDuplicados(cl);
   fcCargarComentariosCrm(clienteId,cl.num_cliente);
   cargarDocumentosAdjuntos('cuenta',clienteId,'docListCuenta_'+clienteId);
@@ -16711,7 +16714,7 @@ async function circSolSeriesCuenta(clienteId,especialidad){
   const ids=[rootId,...(subs||[]).map(s=>s.id)];
   const {data}=await sb.from('suscripciones_cartera')
     .select('numserie,periodicidad,producto,estado,fecha_proxima_renovacion,alerta_posible_perdida,cliente_id,origen,mes_reportado,archivo_origen')
-    .in('cliente_id',ids).eq('tipo_producto','suscripcion').ilike('producto',especialidad+'%');
+    .in('cliente_id',ids).eq('historico',false).eq('tipo_producto','suscripcion').ilike('producto',especialidad+'%');
   const hoy=new Date().toISOString().slice(0,10);
   const elegibles=[],noAplican=[];
   (data||[]).forEach(s=>{
@@ -17188,7 +17191,7 @@ async function abrirSolicitudTaller(clienteId){
 async function _serieClienteProducto(clienteId,like){
   try{
     const {data:su}=await sb.from('suscripciones_cartera').select('numserie,fecha_proxima_renovacion')
-      .eq('cliente_id',clienteId).ilike('producto','%'+like+'%')
+      .eq('cliente_id',clienteId).eq('historico',false).ilike('producto','%'+like+'%')
       .order('fecha_proxima_renovacion',{ascending:false,nullsFirst:false}).limit(1);
     if(su&&su[0]&&su[0].numserie) return su[0].numserie;
     const {data:si}=await sb.from('clientes_cartera_sistemas').select('numserie,sistema')
@@ -18668,7 +18671,7 @@ async function renderDirectorCartera(containerId){
     sb.from('proyectos_crm').select('cliente_cartera_id,nombre_proyecto,tipo_proyecto,nivel_prioridad,nivel_label').eq('activo',true).not('cliente_cartera_id','is',null)
   ]);
   window._cartClientes=clientes||[];
-  window._cartSuscripciones=suscripciones||[];
+  window._cartSuscripciones=(suscripciones||[]).filter(s=>!s.historico);
   window._carteraVendedores=vendedores||[];
   window._carteraTodas=clientes||[]; // compatibilidad
   window._suscSistemas=sistemas||[];
@@ -18681,7 +18684,7 @@ async function renderDirectorCartera(containerId){
   const servEventualSet=new Set((servHist||[]).map(s=>s.cliente_cartera_id));
   const cursosSet=new Set((generaciones||[]).filter(g=>academiaTipoNorm(g.curso?.tipo)==='diplomado').map(g=>g.cliente_cartera_id));
   (clientes||[]).forEach(cl=>{
-    cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id);
+    cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id&&!s.historico);
     cl._polizaVigente=(polizasVig||[]).find(p=>p.cliente_cartera_id===cl.id)||null;
     cl._proyectosActivos=(proyectosActivos||[]).filter(p=>p.cliente_cartera_id===cl.id);
     cl._mejorProyecto=cl._proyectosActivos.slice().sort((a,b)=>(({N1:1,N2:2,N3:3,N4:4,N5:5}[a.nivel_prioridad]||99)-({N1:1,N2:2,N3:3,N4:4,N5:5}[b.nivel_prioridad]||99)))[0]||null;
@@ -18692,10 +18695,10 @@ async function renderDirectorCartera(containerId){
   });
   const productos=[...new Set((suscripciones||[]).map(s=>s.producto).filter(Boolean))].sort();
   const totalCuentas=(clientes||[]).length;
-  const sinReclamar=(suscripciones||[]).filter(c=>c.estado==='sin_reclamar').length;
+  const sinReclamar=(suscripciones||[]).filter(c=>c.estado==='sin_reclamar'&&!c.historico&&!c.sin_costo).length;
   const reclamadas=(suscripciones||[]).filter(c=>['reclamada','en_revision'].includes(c.estado)).length;
-  const noRenovadas=(suscripciones||[]).filter(c=>c.estado==='no_renovada').length;
-  const totalPendientesVincular=(suscripciones||[]).filter(s=>!s.cliente_id).length;
+  const noRenovadas=(suscripciones||[]).filter(c=>c.estado==='no_renovada'&&!c.historico).length;
+  const totalPendientesVincular=(suscripciones||[]).filter(s=>!s.cliente_id&&!s.historico).length;
   const puedeCargarExcel=userProfile.rol==='director'||userProfile.rol==='administracion';
 
   mc.innerHTML=`
@@ -18752,14 +18755,14 @@ async function renderDirectorSuscripcionesModulo(){
   let totalValidVentas=0;
   try{ const {count}=await sb.from('solicitudes_validacion_serie').select('id',{count:'exact',head:true}).eq('estado','pendiente'); totalValidVentas=count||0; }catch(e){}
   let totalDups=0;
-  try{ totalDups=suscGruposDuplicados(suscripciones||[]).length; }catch(e){}
+  try{ totalDups=suscGruposDuplicados((suscripciones||[]).filter(s=>!s.historico)).length; }catch(e){}
   window._cartClientes=clientes||[];
-  window._cartSuscripciones=suscripciones||[];
+  window._cartSuscripciones=(suscripciones||[]).filter(s=>!s.historico);
   window._carteraVendedores=vendedores||[];
   window._suscSistemas=sistemas||[];
   window._suscRevisionManual=revisionManual||[];
-  (clientes||[]).forEach(cl=>{cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id);});
-  const totalPendientesVincular=(suscripciones||[]).filter(s=>!s.cliente_id).length;
+  (clientes||[]).forEach(cl=>{cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id&&!s.historico);});
+  const totalPendientesVincular=(suscripciones||[]).filter(s=>!s.cliente_id&&!s.historico).length;
   const totalRevisionManual=(revisionManual||[]).length;
 
   mc.innerHTML=`
@@ -18775,11 +18778,10 @@ async function renderDirectorSuscripcionesModulo(){
       ${puedeCargarExcel?`<button onclick="swSuscModulo('duplicados')" id="suscModuloTab_duplicados" class="cartera-subtab">🔁 Posibles duplicados${totalDups?` <span style="background:#C0392B;color:#fff;border-radius:10px;padding:0 6px;font-size:10px;font-weight:700;">${totalDups}</span>`:''}</button>`:''}
       ${puedeCargarExcel?`<button onclick="swSuscModulo('revision')" id="suscModuloTab_revision" class="cartera-subtab">📝 Revisión manual${totalRevisionManual?` (${totalRevisionManual})`:''}</button>`:''}
       ${puedeCargarExcel?`<button onclick="swSuscModulo('comision')" id="suscModuloTab_comision" class="cartera-subtab">💰 Comisión Aspel</button>`:''}
-      ${puedeCargarExcel?`<button onclick="abrirCargaExcelSuscripciones()" style="background:var(--teal);color:#fff;border:none;border-radius:var(--radsm);padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">📎 Cargar Excel de renovaciones</button>`:''}
-      ${puedeCargarExcel?`<button onclick="abrirVerificarCatalogoAspel()" style="background:#C0392B;color:#fff;border:none;border-radius:var(--radsm);padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">🔍 Verificar catálogo Aspel</button>`:''}
-      ${puedeCargarExcel?`<button onclick="abrirCapturaNoiAsistente()" style="background:#6B3FA0;color:#fff;border:none;border-radius:var(--radsm);padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;" title="Sube una captura del portal de clientes (cualquier sistema: NOI, COI, SAE, Asistente...) y da de alta/valida las series al instante">📸 Captura del portal</button>`:''}
-      ${puedeCargarExcel?`<button onclick="abrirCargarLicenciamientos()" style="background:var(--teal);color:#fff;border:none;border-radius:var(--radsm);padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">🧩 Cargar licenciamientos</button>`:''}
-      ${puedeCargarExcel?`<button onclick="abrirCargarComisionesPagadas()" style="background:#2980B9;color:#fff;border:none;border-radius:var(--radsm);padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">💳 Cargar comisiones pagadas</button>`:''}
+      <div style="flex-basis:100%;height:0;"></div>
+      ${puedeCargarExcel?`<button onclick="abrirPortalDistribuidor()" title="Sube el Excel o las capturas de la sección Clientes del portal" style="background:var(--teal);color:#fff;border:none;border-radius:var(--radsm);padding:8px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">📥 Portal del distribuidor</button>`:''}
+      ${puedeCargarExcel?`<button onclick="abrirCargarComisionesPagadas()" title="Qué series sí nos pagan y cuáles no" style="background:#126F9B;color:#fff;border:none;border-radius:var(--radsm);padding:8px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">💳 Comisiones pagadas</button>`:''}
+      ${puedeCargarExcel?`<button onclick="abrirCompararListaMarca()" title="Compara la lista mensual del vendedor de la marca. No cambia nada" style="background:#5D6D7E;color:#fff;border:none;border-radius:var(--radsm);padding:8px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">🔎 Comparar con la marca</button>`:''}
     </div>
   </div>
   <div id="dirCarteraContenidoMain"></div>`;
@@ -18788,35 +18790,29 @@ async function renderDirectorSuscripcionesModulo(){
   swSuscModulo('suscripciones');
 }
 
-// ── Jp, 2026-11-24: "📸 Captura NOI Asistente" ──────────────────────────────
-// Sube una o varias capturas del portal de clientes (listado de suscripciones
-// de NOI Asistente); la app las lee (serie = 1ª línea de "Información del
-// servicio", vigencia = columna "Vigencia") y da de alta / valida las series en
-// suscripciones_cartera para que Ventas pueda pedir el acceso al taller.
-function abrirCapturaNoiAsistente(){
-  const ov=document.createElement('div');
-  ov.id='modalCapturaNoi';
-  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:10000;padding:20px;overflow-y:auto;';
-  ov.innerHTML=`<div style="background:#fff;border-radius:12px;max-width:560px;width:100%;margin:auto;overflow:hidden;">
-    <div style="background:#6B3FA0;color:#fff;padding:16px 20px;">
-      <div style="font-size:16px;font-weight:800;">📸 Captura del portal de clientes</div>
-      <div style="font-size:11.5px;opacity:.9;margin-top:3px;">Sube la captura del listado de suscripciones — <b>cualquier sistema</b> (NOI, COI, SAE, Banco, Asistente…). Puedes subir varias si no caben en una pantalla. Tomo la <b>serie</b> de la 1ª línea de "Información del servicio", el <b>producto</b> de la columna "Servicio" y la <b>vigencia</b> de la columna "Vigencia".</div>
-    </div>
-    <div style="padding:18px 20px;">
-      <input type="file" id="capNoiFiles" accept="image/*" multiple
-        style="width:100%;font-size:13px;margin-bottom:10px;">
-      <div id="capNoiPrev" style="font-size:12px;color:var(--text3);margin-bottom:10px;"></div>
-      <div id="capNoiMsg" style="font-size:12px;margin-bottom:10px;"></div>
-      <div id="capNoiResultado"></div>
-      <div style="display:flex;gap:8px;margin-top:6px;">
-        <button id="capNoiBtn" onclick="capturaNoiProcesar()" style="background:#6B3FA0;color:#fff;border:none;border-radius:8px;padding:9px 18px;font-size:13px;font-weight:700;cursor:pointer;">Leer y dar de alta</button>
-        <button onclick="document.getElementById('modalCapturaNoi').remove()" style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 14px;cursor:pointer;">Cerrar</button>
+// ── 📥 Portal del distribuidor (Jp, 2026-12-28): una sola puerta para lo que
+// sale de la sección Clientes del portal de la marca. Por Excel (mejor, trae
+// todo) o por captura. Las dos hacen lo mismo: ponen al día fechas, versión y
+// plan de las series y guardan las compras de timbres aparte.
+function abrirPortalDistribuidor(){
+  mkModal('modalVerifAspel','📥 Portal del distribuidor · Clientes',`
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-bottom:12px;">
+      <div style="border:2px solid var(--teal);border-radius:10px;padding:14px;">
+        <div style="font-size:13px;font-weight:700;color:var(--navy);">📊 Con el Excel <span style="font-size:10px;color:var(--teal);">La mejor opción</span></div>
+        <div style="font-size:11px;color:var(--text3);margin:4px 0 10px;">Trae a todos los clientes. También avisa qué series ya no aparecen.</div>
+        <input type="file" id="verifAspelExcel" accept=".xlsx,.xls" onchange="procesarVerificarCatalogoAspel()" style="font-size:12px;width:100%;">
       </div>
-    </div></div>`;
-  document.body.appendChild(ov);
-  const inp=document.getElementById('capNoiFiles');
-  inp.onchange=()=>{ const n=inp.files?.length||0; document.getElementById('capNoiPrev').textContent=n?`${n} imagen(es) seleccionada(s).`:''; };
+      <div style="border:1px solid var(--border);border-radius:10px;padding:14px;">
+        <div style="font-size:13px;font-weight:700;color:var(--navy);">📸 Con capturas</div>
+        <div style="font-size:11px;color:var(--text3);margin:4px 0 10px;">Para pocos renglones. Que se vean completas todas las columnas.</div>
+        <input type="file" id="capNoiFiles" accept="image/*" multiple onchange="capturaNoiProcesar()" style="font-size:12px;width:100%;">
+      </div>
+    </div>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:10px;">Los timbres no son series: se guardan en la ficha del cliente con su número de paquete. ¿Licencias que se compran una sola vez? <a href="#" onclick="event.preventDefault();document.getElementById('modalVerifAspel').remove();abrirCargarLicenciamientos();">Cárgalas aquí</a>.</div>
+    <div id="capNoiMsg" style="font-size:12px;margin-bottom:8px;"></div><div id="capNoiResultado"></div>
+    <div id="verifAspelResumen"></div><div id="verifAspelDetalle" style="max-height:380px;overflow-y:auto;"></div>`,null,'Cerrar','780px');
 }
+const abrirCapturaNoiAsistente=abrirPortalDistribuidor, abrirVerificarCatalogoAspel=abrirPortalDistribuidor;
 function _leerArchivoBase64(file){
   return new Promise((resolve,reject)=>{
     const fr=new FileReader();
@@ -18825,43 +18821,40 @@ function _leerArchivoBase64(file){
   });
 }
 async function capturaNoiProcesar(){
-  const inp=document.getElementById('capNoiFiles');
-  const msg=document.getElementById('capNoiMsg');
-  const resBox=document.getElementById('capNoiResultado');
-  const btn=document.getElementById('capNoiBtn');
+  const inp=document.getElementById('capNoiFiles'), msg=document.getElementById('capNoiMsg'), resBox=document.getElementById('capNoiResultado');
   const files=[...(inp?.files||[])];
-  if(!files.length){ if(msg){msg.style.color='var(--red)';msg.textContent='Selecciona al menos una captura.';} return; }
-  btn.disabled=true; const txt0=btn.textContent; btn.textContent='Leyendo…';
-  if(msg){ msg.style.color='var(--text2)'; msg.textContent='Leyendo la captura con el asistente… puede tardar unos segundos.'; }
-  resBox.innerHTML='';
-  try{
-    const imagenes=[]; for(const f of files){ imagenes.push(await _leerArchivoBase64(f)); }
-    const {data:sess}=await sb.auth.getSession();
-    const token=sess?.session?.access_token;
-    const r=await fetch('/api/noi-asistente-captura',{
-      method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
-      body:JSON.stringify({ imagenes })
-    });
-    const j=await r.json();
-    if(!j.ok){ if(msg){msg.style.color='var(--red)';msg.textContent='No se pudo procesar: '+(j.error||'error');} btn.disabled=false; btn.textContent=txt0; return; }
-    const re=j.resumen||{};
-    const det=(re.detalle||[]);
-    msg.style.color='var(--green)';
-    msg.innerHTML=`✓ Listo — <b>${re.nuevas||0}</b> alta(s) nueva(s), <b>${re.actualizadas||0}</b> actualizada(s). Vigentes: <b>${re.vigentes||0}</b>${re.no_vigentes?` · <span style="color:var(--red);">no vigentes: ${re.no_vigentes}</span>`:''}.`;
-    resBox.innerHTML=det.length?`<div style="max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:4px;">
-      ${det.map(d=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);font-size:12px;">
-        <div><b>${(d.serie||'')}</b> <span style="color:var(--text3);">${d.accion==='alta'?'· alta':'· actualizada'}</span>${d.producto?`<br><span style="color:#6B3FA0;font-size:11px;font-weight:600;">${d.producto}</span>`:''}${d.cliente_nombre?`<br><span style="color:var(--text3);font-size:11px;">${d.cliente_nombre}</span>`:''}</div>
-        <div style="white-space:nowrap;text-align:right;">${d.vigente?`<span style="color:#1a7a4a;font-weight:700;">✔ vigente</span>`:`<span style="color:var(--red);font-weight:700;">✗ no vigente</span>`}${d.vence?`<br><span style="color:var(--text3);font-size:11px;">${fmtFecha(d.vence)}</span>`:''}</div>
-      </div>`).join('')}
-    </div>`:'';
-    if(window._suscModuloSub==='validventas'){
-      const nAuto=await autoValidarPendientesVentas();
-      if(nAuto) msg.innerHTML+=` · <b style="color:#6B3FA0;">${nAuto} solicitud(es) de Ventas validada(s) por coincidir con el padrón.</b>`;
-    }
-    btn.textContent='Cerrar y actualizar'; btn.disabled=false;
-    btn.onclick=()=>{ document.getElementById('modalCapturaNoi')?.remove(); renderDirectorSuscripcionesModulo(); };
-    uiToast('📸 Series actualizadas');
-  }catch(e){ if(msg){msg.style.color='var(--red)';msg.textContent='Error: '+(e?.message||e);} btn.disabled=false; btn.textContent=txt0; }
+  if(!files.length||window._capLeyendo) return;
+  window._capLeyendo=true; inp.disabled=true; resBox.innerHTML='';
+  document.getElementById('verifAspelResumen').innerHTML='';document.getElementById('verifAspelDetalle').innerHTML='';
+  const T={nuevas:0,actualizadas:0,renovadas:0,en_historico:0,detalle:[],timbres:[]}, fallas=[];
+  const {data:sess}=await sb.auth.getSession(); const token=sess?.session?.access_token;
+  // De dos en dos: así ninguna captura se queda fuera ni se corta la lectura.
+  for(let i=0;i<files.length;i+=2){
+    const lote=files.slice(i,i+2);
+    msg.style.color='var(--text2)';
+    msg.innerHTML=`Leyendo captura ${i+1}${lote.length>1?' y '+(i+2):''} de ${files.length}…<div style="height:8px;background:var(--border);border-radius:4px;margin-top:6px;overflow:hidden;"><div style="height:100%;width:${Math.round(i/files.length*100)+4}%;background:var(--teal);"></div></div>`;
+    try{
+      const imagenes=[]; for(const f of lote) imagenes.push(await _leerArchivoBase64(f));
+      const r=await fetch('/api/noi-asistente-captura',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({imagenes})});
+      const j=await r.json(); if(!j.ok) throw new Error(j.error||'no se pudo leer');
+      const re=j.resumen||{};
+      ['nuevas','actualizadas','renovadas','en_historico'].forEach(k=>{T[k]+=re[k]||0;});
+      T.detalle.push(...(re.detalle||[])); T.timbres.push(...((re.timbres||{}).detalle||[]));
+      if(!(re.detalle||[]).length&&!((re.timbres||{}).detalle||[]).length) fallas.push(lote.map(f=>f.name).join(' y ')+': no se alcanzó a leer ningún renglón');
+    }catch(e){ fallas.push(lote.map(f=>f.name).join(' y ')+': '+(e?.message||e)); }
+  }
+  window._capLeyendo=false; inp.disabled=false; inp.value='';
+  msg.style.color='var(--text)';
+  msg.innerHTML=`<b>✓ Listo.</b> ${T.nuevas} serie(s) nueva(s) · ${T.actualizadas} puesta(s) al día · <b style="color:#1a7a4a;">${T.renovadas} renovada(s)</b>${T.timbres.length?` · 🎫 ${T.timbres.length} compra(s) de timbres`:''}`+
+    (T.en_historico?`<div style="color:#B8740A;margin-top:4px;">⚠ ${T.en_historico} de estas series está en el histórico, pero el portal dice que se renovó. Revísala en la ficha del cliente.</div>`:'')+
+    fallas.map(f=>`<div style="color:var(--red);margin-top:4px;">✗ ${solEsc(f)}. Vuelve a subirla.</div>`).join('');
+  const acc={alta:'nueva',renovada:'✔ renovada',actualizada:'ya estaba'};
+  resBox.innerHTML=(T.detalle.length||T.timbres.length)?`<div style="max-height:300px;overflow:auto;border:1px solid var(--border);border-radius:8px;">
+    ${T.detalle.map(d=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);font-size:12px;"><div><b>${solEsc(d.serie||'')}</b> · ${solEsc(String(d.producto||'').replace(/\s*suscrip$/i,''))}${d.version&&!/asist/i.test(d.producto||'')?' '+solEsc(d.version):''}${d.plan?' · '+solEsc(d.plan):''}${d.historico?' · <span style="color:#B8740A;">en histórico</span>':''}<br><span style="color:var(--text3);font-size:11px;">${solEsc(d.cliente_nombre||'')}</span></div><div style="text-align:right;white-space:nowrap;"><span style="font-size:11px;font-weight:700;color:${d.accion==='renovada'?'#1a7a4a':'var(--text2)'};">${acc[d.accion]||''}</span><br><span style="font-size:11px;color:${d.vigente?'var(--text3)':'var(--red)'};">${d.vence?'vence '+fmtFecha(d.vence):''}</span></div></div>`).join('')}
+    ${T.timbres.map(t=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);font-size:12px;background:#F5FAFD;"><div>🎫 <b>${t.timbres?Number(t.timbres).toLocaleString('es-MX')+' timbres':'Timbres (no se leyó cuántos)'}</b> · paquete ${solEsc(t.paquete||'sin leer')}<br><span style="color:var(--text3);font-size:11px;">${solEsc(t.cliente_nombre||t.rfc||'')}</span></div><div style="font-size:11px;text-align:right;">${t.accion==='alta'?'nueva':'ya estaba'}<br>${t.fecha?fmtFecha(t.fecha):''}</div></div>`).join('')}</div>`:'';
+  if(document.getElementById('suscModuloTab_validventas')){ const n=await autoValidarPendientesVentas(); if(n) msg.innerHTML+=`<div style="color:#6B3FA0;margin-top:4px;"><b>${n} solicitud(es) de Ventas validada(s).</b></div>`; }
+  const m=document.getElementById('modalVerifAspel');
+  if(m) m.querySelectorAll('button').forEach(b=>{ if(/^(✕|Cerrar)$/.test(b.textContent.trim())){ b.removeAttribute('onclick'); b.onclick=()=>{m.remove();renderDirectorSuscripcionesModulo();}; } });
 }
 
 // Jp, 2026-10-13: versión del módulo "Suscripciones" para vendedores — antes
@@ -18880,11 +18873,11 @@ async function renderVendedorSuscripcionesModulo(){
     sb.from('suscripciones_sistemas').select('*').eq('activo',true).order('orden')
   ]);
   window._cartClientes=clientes||[];
-  window._cartSuscripciones=suscripciones||[];
+  window._cartSuscripciones=(suscripciones||[]).filter(s=>!s.historico);
   window._carteraVendedores=vendedores||[];
   window._suscSistemas=sistemas||[];
-  (clientes||[]).forEach(cl=>{cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id);});
-  const totalPendientesVincular=(suscripciones||[]).filter(s=>!s.cliente_id).length;
+  (clientes||[]).forEach(cl=>{cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id&&!s.historico);});
+  const totalPendientesVincular=(suscripciones||[]).filter(s=>!s.cliente_id&&!s.historico).length;
 
   mc.innerHTML=`
   <div style="margin-bottom:16px;">
@@ -18960,7 +18953,7 @@ async function renderPendientesValidarVentas(){
   cont.innerHTML=`
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
       <div style="font-size:13px;color:var(--text2);">Solicitudes de validación de serie que mandó <b>Ventas</b> desde la ficha del cliente. Valídalas aquí (ya no por Telegram).</div>
-      <button onclick="abrirCapturaNoiAsistente()" style="background:#6B3FA0;color:#fff;border:none;border-radius:var(--radsm);padding:8px 14px;font-size:12px;font-weight:700;cursor:pointer;">📸 Validar por captura del portal</button>
+      <button onclick="abrirPortalDistribuidor()" style="background:var(--teal);color:#fff;border:none;border-radius:var(--radsm);padding:8px 14px;font-size:12px;font-weight:700;cursor:pointer;">📥 Validar con el portal del distribuidor</button>
     </div>
     ${pend.length?`<div style="font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;">Pendientes (${pend.length})</div>${pend.map(tarjeta).join('')}`
       :`<div style="padding:28px;text-align:center;color:var(--text3);font-size:13px;background:#fff;border:1px dashed var(--border);border-radius:10px;">✅ No hay series pendientes de validar.</div>`}
@@ -18970,6 +18963,7 @@ async function validarSolVentas(id){
   if(!confirm('¿Confirmas que esta serie es correcta y vigente?\n\nSe dará de alta/validará en Suscripciones y, si es NOI Asistente, se habilitará el acceso al taller.')) return;
   const {data:r,error}=await sb.rpc('validar_solicitud_serie',{p_id:id,p_usuario:currentUser.id});
   if(error||!r||!r.ok){ alert('No se pudo validar: '+(error?.message||r?.error||'error')); return; }
+  if(r.suscripcion_id) await sb.from('suscripciones_cartera').update({historico:false}).eq('id',r.suscripcion_id).eq('historico',true);
   uiToast('✓ Serie validada'+(r.vigente?'':' (ojo: vencida, no da acceso al taller)'));
   renderDirectorSuscripcionesModulo();
 }
@@ -19029,6 +19023,8 @@ function suscGruposDuplicados(rows){
     for(let j=i+1;j<items.length;j++){
       if(used.has(j)) continue;
       const a=items[i].n,b=items[j].n;
+      // Sistemas distintos (p. ej. NOI y NOI Asistente) nunca son la misma serie repetida.
+      const sa=items[i].r.sistema_id,sb2=items[j].r.sistema_id; if(a!==b&&sa&&sb2&&sa!==sb2) continue;
       const indel=Math.abs(a.length-b.length)>=1&&Math.abs(a.length-b.length)<=2&&_levDist(a,b)<=2&&_prefLen(a,b)>=3;
       if(a===b || indel || _ocrUnSolo(a,b)) g.push(j);
     }
@@ -19040,7 +19036,7 @@ async function renderSuscDuplicados(){
   const cont=document.getElementById('dirCarteraContenidoMain'); if(!cont) return;
   cont.innerHTML='<div class="loading"><div class="spinner"></div> Buscando posibles duplicados…</div>';
   const {data:subs}=await sb.from('suscripciones_cartera').select('*').limit(5000);
-  const grupos=suscGruposDuplicados(subs||[]);
+  const grupos=suscGruposDuplicados((subs||[]).filter(s=>!s.historico));
   window._suscDupGrupos=grupos;
   const cuentas={};
   const cids=[...new Set((subs||[]).map(s=>s.cliente_id).filter(Boolean))];
@@ -19096,6 +19092,127 @@ function suscSistemaInfo(s){
   return {nombre:sis?sis.nombre:(s.producto||'Sistema no catalogado'),color:sis?sis.color_accent:'var(--text3)'};
 }
 
+// ── Suscripciones: nombre con versión, regalos e histórico (Jp, 2026-12-28) ──
+// "me aparece NOI Suscrip semestral, pero no me dice qué versión es" — ahora la
+// etiqueta es "NOI 11 · suscripción semestral · $3,160".
+const SUSC_NOMBRE_CORTO={NOI:'NOI',COI:'COI',SAE:'SAE',BANCO:'Banco',PROD:'PROD',FE:'FACTURe',CAJA:'Caja',NOI_ASISTENTE:'NOI Asistente'};
+function suscNombreVersion(s){
+  const sis=(window._suscSistemas||[]).find(x=>x.id===s.sistema_id);
+  const base=(sis&&(SUSC_NOMBRE_CORTO[sis.clave]||sis.nombre))||String(s.producto||'Sistema sin nombre').replace(/\s*suscrip\w*$/i,'');
+  return base+(s.version&&!/asist/i.test(base)?' '+s.version:'');
+}
+function suscDescripcion(s){
+  const per=(s.periodicidad||'').toLowerCase();
+  const tam=s.empleados?s.empleados+' empleados':s.usuarios?s.usuarios+(String(s.usuarios)==='1'?' usuario':' usuarios'):'';
+  return [suscNombreVersion(s),s.tipo_producto==='diplomado'?'':('suscripción'+(per?' '+per:'')),tam,s.sin_costo?'sin costo':(s.monto?fmt(s.monto):'')].filter(Boolean).join(' · ');
+}
+const suscEsAsistente=s=>/asist/i.test(s?.producto||'');
+// NOI Asistente 1–25 empleados que la marca regala con el NOI (promo dic-2026):
+// no nos paga comisión, así que no cuenta en vencidas, avisos ni reportes.
+function suscGratisHtml(s,puedeCambiar){
+  if(!suscEsAsistente(s)) return '';
+  if(s.sin_costo===true) return `<span class="pipe-badge" title="La marca lo regala mientras el cliente pague su NOI. No nos genera comisión." style="font-size:10px;background:#E8F8F5;color:#0E8A7D;">🎁 Gratis con su NOI</span>${puedeCambiar?`<span onclick="event.stopPropagation();suscMarcarGratis('${s.id}',false)" style="font-size:10px;color:var(--text3);cursor:pointer;text-decoration:underline;">No, sí lo paga</span>`:''}`;
+  if(s.sin_costo==null&&(s.fecha_ultima_renovacion||'')>='2026-12-01') return `<span class="pipe-badge" style="font-size:10px;background:#FFF4E0;color:#B8740A;">❔ ¿Es de regalo?</span>${puedeCambiar?`<span onclick="event.stopPropagation();suscMarcarGratis('${s.id}',true)" style="font-size:10px;color:#0E8A7D;cursor:pointer;text-decoration:underline;">Sí, es gratis</span><span onclick="event.stopPropagation();suscMarcarGratis('${s.id}',false)" style="font-size:10px;color:var(--text3);cursor:pointer;text-decoration:underline;">No, sí lo paga</span>`:''}`;
+  return '';
+}
+function suscTocarMemoria(id,patch){
+  [...(window._cartSuscripciones||[])].filter(x=>x.id===id).forEach(x=>Object.assign(x,patch));
+  if(patch.historico) window._cartSuscripciones=(window._cartSuscripciones||[]).filter(x=>x.id!==id);
+}
+function suscRepintar(){
+  if(document.getElementById('dirCarteraContenidoMain')&&window._suscScopeActual) renderTodasSuscripciones(window._suscScopeActual);
+  else if(window._fichaClienteActualId&&document.getElementById('fcSeccionExpediente')) abrirFichaClienteModal(window._fichaClienteActualId);
+}
+async function suscMarcarGratis(id,esGratis){
+  const patch={sin_costo:esGratis,sin_costo_origen:'manual',updated_at:new Date().toISOString()};
+  const {error}=await sb.from('suscripciones_cartera').update(patch).eq('id',id);
+  if(error){alert('No se pudo guardar: '+error.message);return;}
+  suscTocarMemoria(id,patch); uiToast(esGratis?'🎁 Marcada como gratis':'✓ Marcada como pagada'); suscRepintar();
+}
+// ── Mandar una serie al histórico: ya se reemplazó o ya se perdió ───────────
+async function abrirMandarHistorico(suscId){
+  const {data:s}=await sb.from('suscripciones_cartera').select('*').eq('id',suscId).maybeSingle();
+  if(!s){alert('No encontré la suscripción.');return;}
+  let otras=[];
+  if(s.cliente_id){const {data}=await sb.from('suscripciones_cartera').select('*').eq('cliente_id',s.cliente_id); otras=(data||[]).filter(x=>x.id!==s.id&&!x.historico&&x.numserie);}
+  // Primero las del mismo sistema: casi siempre la nueva es la versión siguiente.
+  otras.sort((a,b)=>(b.sistema_id===s.sistema_id)-(a.sistema_id===s.sistema_id));
+  const igual=otras.find(x=>x.sistema_id&&x.sistema_id===s.sistema_id);
+  window._histSusc=s; window._histOtras=otras;
+  const op=(v,t,d)=>`<label style="display:block;border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;cursor:pointer;"><input type="radio" name="histTipo" value="${v}" onchange="histTipoCambia()" ${(igual?'reemplazada':'perdida')===v?'checked':''}> <b style="font-size:13px;">${t}</b><div style="font-size:11px;color:var(--text3);margin-left:20px;">${d}</div></label>`;
+  mkModal('modalHistorico','📦 Mandar al histórico',`
+    <div style="font-size:12px;margin-bottom:12px;background:var(--surface-2,#f8f9fa);border-radius:8px;padding:10px 12px;"><b>${solEsc(s.numserie||'—')}</b> · ${solEsc(suscDescripcion(s))}</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:8px;">¿Por qué ya no se usa?</div>
+    ${op('reemplazada','🔁 La cambió por otra versión','Tiene una serie nueva. No es pérdida.')}
+    <div id="histReemp" style="margin:0 0 10px 20px;"><select id="histSerie" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:12px;"><option value="">— ¿Cuál es la serie nueva? —</option>${otras.map(x=>`<option value="${x.id}" ${igual&&igual.id===x.id?'selected':''}>${solEsc(x.numserie)} · ${solEsc(suscNombreVersion(x))}</option>`).join('')}</select>${otras.length?'':'<div style="font-size:11px;color:#B8740A;margin-top:4px;">Esta cuenta no tiene otra serie. Primero agrega la nueva.</div>'}</div>
+    ${op('perdida','❌ El cliente la dejó','Ya no la paga y no la va a renovar.')}
+    <label style="font-size:11px;color:var(--text3);">Explica qué pasó <span id="histReq"></span></label>
+    <textarea id="histNota" rows="2" placeholder="Ej: Dejaron de ocupar el SAE." style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:12px;box-sizing:border-box;font-family:'Inter',sans-serif;">${solEsc(s.notas_seguimiento||'')}</textarea>
+    <div style="font-size:11px;color:var(--text3);margin-top:8px;">No se borra. La vas a encontrar hasta abajo de la ficha del cliente, en "Suscripciones histórico". Ya no saldrá en avisos ni en vencidas.</div>
+    <div id="histMsg" style="font-size:12px;color:var(--red);margin-top:6px;"></div>`,'guardarMandarHistorico','Mandar al histórico');
+  histTipoCambia();
+}
+function histTipoCambia(){
+  const t=document.querySelector('input[name=histTipo]:checked')?.value;
+  const r=document.getElementById('histReemp'); if(r) r.style.display=t==='reemplazada'?'block':'none';
+  const q=document.getElementById('histReq'); if(q) q.textContent=t==='perdida'?'*':'(opcional)';
+}
+async function guardarMandarHistorico(){
+  const s=window._histSusc, msg=document.getElementById('histMsg');
+  const tipo=document.querySelector('input[name=histTipo]:checked')?.value;
+  const nota=(document.getElementById('histNota')?.value||'').trim();
+  const nueva=(window._histOtras||[]).find(x=>x.id===document.getElementById('histSerie')?.value);
+  if(tipo==='reemplazada'&&!nueva){msg.textContent='Elige cuál es la serie nueva.';return;}
+  if(tipo==='perdida'&&nota.length<8){msg.textContent='Escribe qué pasó con el cliente.';return;}
+  const patch={historico:true,historico_tipo:tipo,historico_at:new Date().toISOString(),historico_por:currentUser.id,
+    historico_motivo:tipo==='reemplazada'?`Se cambió por ${suscNombreVersion(nueva)} (serie ${nueva.numserie}).${nota?' '+nota:''}`:nota,
+    estado:tipo==='reemplazada'?'reemplazada':'no_renovada',por_validar:false,
+    alerta_posible_perdida:false,alerta_posible_perdida_fecha:null,alerta_posible_perdida_origen:null,updated_at:new Date().toISOString()};
+  if(tipo==='reemplazada') patch.reemplazo_suscripcion_id=nueva.id;
+  const {error}=await sb.from('suscripciones_cartera').update(patch).eq('id',s.id);
+  if(error){msg.textContent='No se pudo guardar: '+error.message;return;}
+  document.getElementById('modalHistorico')?.remove();
+  suscTocarMemoria(s.id,patch); uiToast('📦 Serie enviada al histórico'); suscRepintar();
+}
+async function regresarDeHistorico(suscId){
+  if(!confirm('¿Regresar esta serie a las suscripciones activas?')) return;
+  const patch={historico:false,historico_tipo:null,historico_motivo:null,historico_at:null,historico_por:null,reemplazo_suscripcion_id:null,estado:'sin_reclamar',updated_at:new Date().toISOString()};
+  const {error}=await sb.from('suscripciones_cartera').update(patch).eq('id',suscId);
+  if(error){alert('No se pudo regresar: '+error.message);return;}
+  uiToast('✓ Serie activa otra vez'); if(window._fichaClienteActualId) abrirFichaClienteModal(window._fichaClienteActualId);
+}
+function fcHistoricoHtml(lista){
+  if(!lista.length) return '<div style="font-size:12px;color:var(--text3);font-style:italic;">Aún no hay series en el histórico.</div>';
+  const tag={reemplazada:['🔁 Cambió de versión','#8E44AD'],perdida:['❌ La dejó','#C0392B']};
+  return lista.map(s=>{const [t,c]=tag[s.historico_tipo]||['📦 Histórico','#777'];return `<div style="border:1px solid var(--border);border-radius:var(--radsm);padding:10px 12px;margin-bottom:6px;background:#fafafa;">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><b style="font-size:12px;font-family:'JetBrains Mono',monospace;color:var(--text2);">${solEsc(s.numserie||'—')}</b>
+      <span style="font-size:11px;color:var(--text2);">${solEsc(suscDescripcion(s))}</span>
+      <span class="pipe-badge" style="font-size:10px;background:${c}18;color:${c};">${t}</span>
+      <span onclick="regresarDeHistorico('${s.id}')" style="margin-left:auto;font-size:10px;color:var(--teal);cursor:pointer;text-decoration:underline;">Regresar a activas</span></div>
+    <div style="font-size:11px;color:var(--text3);margin-top:4px;">${solEsc(s.historico_motivo||'')}${s.fecha_proxima_renovacion?' · Vencía el '+fmtFecha(s.fecha_proxima_renovacion):''}</div></div>`;}).join('');
+}
+// Compras de timbres hechas en el portal de la marca (no son series).
+async function fcCargarTimbresPortal(clienteId){
+  const box=document.getElementById('fcTimbresPortalBox'); if(!box) return;
+  const cl=(window._cartClientes||[]).find(c=>c.id===clienteId);
+  const rfc=(cl?.rfc||'').toUpperCase().replace(/[^A-Z0-9Ñ&]/g,'');
+  const [a,b]=await Promise.all([
+    sb.from('timbres_portal_compras').select('*').eq('cliente_id',clienteId),
+    rfc?sb.from('timbres_portal_compras').select('*').eq('rfc',rfc):Promise.resolve({data:[]})]);
+  if(a.error){box.textContent='No se pudieron cargar los timbres.';return;}
+  const m={};[...(a.data||[]),...(b.data||[])].forEach(x=>{m[x.id]=x;});
+  const L=Object.values(m).sort((x,y)=>(y.fecha_compra||'').localeCompare(x.fecha_compra||''));
+  const n=document.getElementById('fcTimbresN'); if(n) n.textContent=`(${L.length})`;
+  if(!L.length){box.innerHTML='<i>Sin compras de timbres en el portal.</i>';return;}
+  const tot=L.reduce((t,x)=>t+(x.timbres||0),0);
+  const f=L.map(x=>x.fecha_compra).filter(Boolean);
+  const dias=f.length>1?Math.round((new Date(f[0])-new Date(f[f.length-1]))/86400000/(f.length-1)):0;
+  const td='padding:5px 6px;border-bottom:1px solid var(--border);';
+  box.innerHTML=`<div style="margin-bottom:8px;">${L.length} compra${L.length===1?'':'s'} · <b>${tot.toLocaleString('es-MX')} timbres</b>${dias>20?` · compra más o menos cada ${Math.max(1,Math.round(dias/30))} mes(es)`:''}</div>
+    <table style="width:100%;border-collapse:collapse;font-size:12px;color:var(--text);"><tr style="text-align:left;color:var(--text3);font-size:10px;"><th style="${td}">Fecha</th><th style="${td}">Timbres</th><th style="${td}">Paquete</th></tr>
+    ${L.map(x=>`<tr><td style="${td}">${x.fecha_compra?fmtFecha(x.fecha_compra):'—'}</td><td style="${td}font-weight:700;">${x.timbres?Number(x.timbres).toLocaleString('es-MX'):'<span style="color:#B8740A;font-weight:400;">Falta la cantidad</span>'}</td><td style="${td}font-family:'JetBrains Mono',monospace;">${solEsc(x.paquete||'sin leer')}</td></tr>`).join('')}</table>`;
+}
+
 // Jp, 2026-10-27: los dos importadores de Suscripciones (Cargar Excel de
 // renovaciones / Verificar catálogo Aspel) resolvían el "sistema" de cada
 // fila con un match EXACTO de texto contra suscripciones_sistemas.nombre —
@@ -19117,7 +19234,6 @@ const SUSC_SISTEMA_ALIASES={
   'ASPEL-BANCO':'BANCO SUSCRIP','BANCO':'BANCO SUSCRIP',
   'ASPEL-CAJA':'CAJA SUSCRIP','CAJA':'CAJA SUSCRIP',
   'ASPEL-ADM':'ADM PREMIUM','ADM':'ADM PREMIUM','ADM BÁSICA':'ADM PREMIUM','ADM BASICA':'ADM PREMIUM',
-  'ASPEL SELLADO CFDI':'SIIGO FACT',
   'SIIGO NUBE INI':'SIIGO NUBE',
 };
 // Jp, 2026-10-27: "compactar la lista... que exista un solo Siigo Fiscal y
@@ -19199,7 +19315,10 @@ async function renderTodasSuscripciones(scope){
   const clientes=window._cartClientes||[];
   const clientesPorId={};
   clientes.forEach(cl=>{clientesPorId[cl.id]=cl;});
+  // Los NOI Asistente de regalo no cuentan: solo salen con su filtro o al buscar.
+  const verGratis=suscListFiltroVerif==='gratis', buscando=!!(suscListFiltroTexto||'').trim(), hoyISO=todayLocal();
   let suscs=(window._cartSuscripciones||[]).filter(s=>{
+    if(verGratis?!s.sin_costo:(s.sin_costo&&!buscando)) return false;
     if(scope==='director') return true; // director/administración: todas, sin importar vendedor
     if(!s.cliente_id) return false; // vendedor: las sin cuenta van en "Pendientes de vincular", no aquí
     const cl=clientesPorId[s.cliente_id];
@@ -19210,11 +19329,13 @@ async function renderTodasSuscripciones(scope){
   const finMes=new Date(hoy.getFullYear(),hoy.getMonth()+1,0).toISOString().split('T')[0];
   if(suscListFiltroEstado==='vencen_mes'){
     suscs=suscs.filter(s=>s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion>=inicioMes&&s.fecha_proxima_renovacion<=finMes);
+  } else if(suscListFiltroEstado==='vencidas_mes'){
+    suscs=suscs.filter(s=>s.fecha_proxima_renovacion>=inicioMes&&s.fecha_proxima_renovacion<hoyISO&&!suscEstaResuelta(s));
   } else if(suscListFiltroEstado==='vencidas_antes'){
     // Jp, 2026-10-13: distinguir "vencen este mes" de "vencidas desde antes" (ya
     // pasó el mes en que debieron renovar y siguen sin renovar) — antes no existía
     // esta distinción, todo caía junto en "vencen este mes" o se perdía de vista.
-    suscs=suscs.filter(s=>s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion<inicioMes&&s.estado!=='renovada'&&s.estado!=='reemplazada');
+    suscs=suscs.filter(s=>s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion<inicioMes&&s.estado!=='reemplazada'&&!s.sin_costo);
     // Jp, 2026-10-22, auditoría vendedor: con 50+ vencidas mezcladas, las
     // críticas (vencidas desde hace más de un año) se perdían entre las
     // recientes. Se ordenan explícitamente más antigua primero.
@@ -19261,9 +19382,11 @@ async function renderTodasSuscripciones(scope){
   else if(suscListFiltroVerif==='candidatas') suscs=suscs.filter(s=>suscEsCandidataCirculo(s));
   const totalSinCta=suscs.filter(s=>!s.cliente_id).length;
   const totalSinVendedor=scope==='director'?suscs.filter(s=>{const cl=s.cliente_id?clientesPorId[s.cliente_id]:null;return cl&&!cl.vendedor_asignado;}).length:0;
-  const propiaSusc=s=>{if(scope!=='director'){const cl=s.cliente_id?clientesPorId[s.cliente_id]:null;if(!cl||cl.vendedor_asignado!==currentUser.id)return false;}return true;};
+  const propiaSusc=s=>{if(s.sin_costo)return false;if(scope!=='director'){const cl=s.cliente_id?clientesPorId[s.cliente_id]:null;if(!cl||cl.vendedor_asignado!==currentUser.id)return false;}return true;};
   const totalVencenMes=(window._cartSuscripciones||[]).filter(s=>propiaSusc(s)&&s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion>=inicioMes&&s.fecha_proxima_renovacion<=finMes).length;
-  const totalVencidasAntes=(window._cartSuscripciones||[]).filter(s=>propiaSusc(s)&&s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion<inicioMes&&s.estado!=='renovada'&&s.estado!=='reemplazada').length;
+  const totalVencidasMes=(window._cartSuscripciones||[]).filter(s=>propiaSusc(s)&&s.fecha_proxima_renovacion>=inicioMes&&s.fecha_proxima_renovacion<hoyISO&&!suscEstaResuelta(s)).length;
+  const totalGratis=(window._cartSuscripciones||[]).filter(s=>s.sin_costo&&(scope==='director'||clientesPorId[s.cliente_id]?.vendedor_asignado===currentUser.id)).length;
+  const totalVencidasAntes=(window._cartSuscripciones||[]).filter(s=>propiaSusc(s)&&s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion<inicioMes&&s.estado!=='reemplazada'&&!s.sin_costo).length;
   const totalAlertaPerdida=(window._cartSuscripciones||[]).filter(s=>propiaSusc(s)&&s.alerta_posible_perdida).length;
   const totalRiesgoRetiro=(window._cartSuscripciones||[]).filter(s=>propiaSusc(s)&&s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion<inicioMes&&!suscEstaResuelta(s)).length;
   const tarjeta=(label,valor,color,key)=>`
@@ -19321,16 +19444,16 @@ async function renderTodasSuscripciones(scope){
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
       <span style="font-size:11px;color:var(--text3);min-width:78px;">Verificación:</span>
-      ${[['verificada','✔ Verificadas por Dirección',suscsPrePer.filter(s=>suscEsVerificada(s)).length],['sin_verificar','⏳ Sin verificar',suscsPrePer.filter(s=>!suscEsVerificada(s)).length],['candidatas','🌐 Candidatas a Círculo',suscsPrePer.filter(s=>suscEsCandidataCirculo(s)).length]].map(([v,l,n])=>{const a=suscListFiltroVerif===v;return `<button onclick="suscListSwVerif('${scope}','${v}')" style="cursor:pointer;font-family:'Inter',sans-serif;font-size:12px;font-weight:600;padding:6px 12px;border-radius:99px;border:1.5px solid ${a?'var(--teal)':'var(--border)'};background:${a?'rgba(0,169,157,.12)':'#fff'};color:${a?'var(--teal)':'var(--text2)'};">${l} <span style="opacity:.7;">${n}</span></button>`;}).join('')}
+      ${[['verificada','✔ Verificadas por Dirección',suscsPrePer.filter(s=>suscEsVerificada(s)).length],['sin_verificar','⏳ Sin verificar',suscsPrePer.filter(s=>!suscEsVerificada(s)).length],['candidatas','🌐 Candidatas a Círculo',suscsPrePer.filter(s=>suscEsCandidataCirculo(s)).length],['gratis','🎁 Gratis con su NOI',totalGratis]].map(([v,l,n])=>{const a=suscListFiltroVerif===v;return `<button onclick="suscListSwVerif('${scope}','${v}')" style="cursor:pointer;font-family:'Inter',sans-serif;font-size:12px;font-weight:600;padding:6px 12px;border-radius:99px;border:1.5px solid ${a?'var(--teal)':'var(--border)'};background:${a?'rgba(0,169,157,.12)':'#fff'};color:${a?'var(--teal)':'var(--text2)'};">${l} <span style="opacity:.7;">${n}</span></button>`;}).join('')}
       <span style="font-size:11px;color:var(--text3);">Candidata = semestral o anual + verificada, vigente.</span>
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:14px;">
       ${tarjeta('Vencen este mes',totalVencenMes,'#F5A623','vencen_mes')}
+      ${tarjeta('Vencidas este mes sin renovar',totalVencidasMes,'#E84040','vencidas_mes')}
       ${tarjeta('Vencidas desde antes',totalVencidasAntes,'#C0392B','vencidas_antes')}
       ${tarjeta('Sin reclamar',suscs.filter(s=>s.estado==='sin_reclamar').length,'var(--text3)','sin_reclamar')}
       ${tarjeta('Reclamadas',suscs.filter(s=>['reclamada','en_revision'].includes(s.estado)).length,'#2980B9','reclamada')}
       ${tarjeta('Renovadas',suscs.filter(s=>s.estado==='renovada').length,'#27AE60','renovada')}
-      ${tarjeta('↪ Reemplazadas',suscs.filter(s=>s.estado==='reemplazada').length,'#8E44AD','reemplazada')}
       ${tarjeta('No renovadas',suscs.filter(s=>s.estado==='no_renovada').length,'#E84040','no_renovada')}
       ${tarjeta('⛔ Riesgo de retiro',totalRiesgoRetiro,'#8B0000','riesgo_retiro')}
       ${tarjeta('🚨 Posible pérdida',totalAlertaPerdida,'#8B0000','alerta_perdida')}
@@ -19349,7 +19472,8 @@ async function renderTodasSuscripciones(scope){
         // y seguía en "sin_reclamar" sin ningún distintivo. Esto marca cualquier
         // suscripción cuya fecha de renovación ya pasó y que no está renovada,
         // sea cual sea su estado actual.
-        const esVencida=s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion<inicioMes&&s.estado!=='renovada'&&s.estado!=='reemplazada';
+        const venceMesSin=s.fecha_proxima_renovacion>=inicioMes&&s.fecha_proxima_renovacion<hoyISO&&!suscEstaResuelta(s);
+        const esVencida=s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion<inicioMes&&s.estado!=='reemplazada'&&!s.sin_costo;
         // Jp, 2026-10-22, auditoría vendedor: días de antigüedad del vencimiento,
         // para distinguir a simple vista una vencida de la semana pasada de una
         // de hace más de un año (antes se veían con el mismo badge rojo).
@@ -19363,19 +19487,21 @@ async function renderTodasSuscripciones(scope){
         return `<div class="card" style="padding:12px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;${esAlertaPerdida?'border:2px solid #8B0000;background:rgba(139,0,0,0.06);':esAlarmaVisual?'border:1px solid #E84040;background:rgba(232,64,64,0.04);':''}">
           <div style="flex:1;min-width:240px;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="pipe-badge" style="background:${info.color}22;color:${info.color};font-size:10px;">${info.nombre}</span>
+              <span class="pipe-badge" style="background:${info.color}22;color:${info.color};font-size:10px;font-weight:700;">${solEsc(suscNombreVersion(s))}</span>
               <span style="font-size:13px;font-weight:600;color:var(--text);">${cl?cl.razon_social:(s.razon_social_reportada||'Sin razón social')}</span>
               <span class="pipe-badge" style="font-size:10px;${esAlarma?`background:${estadoInfo[1]};color:#fff;`:`background:${estadoInfo[1]}18;color:${estadoInfo[1]};`}">${esAlarma?'⚠ ':''}${estadoInfo[0]}</span>
-              ${s.periodicidad?`<span class="pipe-badge" style="font-size:10px;background:rgba(13,34,64,.08);color:var(--navy);">${s.periodicidad}</span>`:''}
+              ${suscGratisHtml(s,puedeDescartarAlerta)}
+              ${venceMesSin?`<span class="pipe-badge" style="font-size:10px;background:#E84040;color:#fff;">⚠ Ya venció y no ha renovado</span>`:''}
               ${suscVerificadaBadgeHtml(s)}
               ${esAlertaPerdida?`<span class="pipe-badge" style="font-size:10px;background:#8B0000;color:#fff;">🚨 Posible pérdida con Innovaci</span>`:''}
               ${esVencida&&!esAlarma?`<span class="pipe-badge" style="font-size:10px;background:${vencidaCritica?'#8B0000':'#E84040'};color:#fff;">⚠ Vencida sin renovar${vencidaCritica?` · +${Math.floor(diasVencida/365)} año(s)`:''}</span>`:''}
               ${!cl?'<span class="pipe-badge" style="font-size:10px;background:rgba(232,64,64,0.1);color:#E84040;">Sin cuenta</span>':!cl.vendedor_asignado&&scope==='director'?'<span class="pipe-badge" style="font-size:10px;background:rgba(245,166,35,0.12);color:#B8740A;">Sin vendedor</span>':''}
             </div>
-            <div style="font-size:11px;color:var(--text3);margin-top:3px;font-family:'JetBrains Mono',monospace;">RFC ${(cl?cl.rfc:s.rfc_reportado)||'—'} · serie ${s.numserie||'—'}${s.monto?' · '+fmt(s.monto):''}${s.fecha_proxima_renovacion?' · vence '+fmtFecha(s.fecha_proxima_renovacion):''}${scope==='director'&&vend?' · '+vend.nombre:''}${esAlertaPerdida&&s.alerta_posible_perdida_fecha?' · detectada ausente el '+fmtFecha(s.alerta_posible_perdida_fecha):''}</div>
+            <div style="font-size:11px;color:var(--text3);margin-top:3px;font-family:'JetBrains Mono',monospace;">RFC ${(cl?cl.rfc:s.rfc_reportado)||'—'} · serie <b>${s.numserie||'—'}</b> · ${solEsc(suscDescripcion(s))}${s.fecha_proxima_renovacion?' · vence '+fmtFecha(s.fecha_proxima_renovacion):''}${scope==='director'&&vend?' · '+vend.nombre:''}${esAlertaPerdida&&s.alerta_posible_perdida_fecha?' · detectada ausente el '+fmtFecha(s.alerta_posible_perdida_fecha):''}</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             ${suscEsPendienteActualizar(s)?`<button onclick="abrirActualizarSuscripcion('${s.id}')" style="background:#E84040;color:#fff;border:none;border-radius:var(--radsm);padding:7px 14px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">⚠ Actualizar</button>`:''}
+            <button onclick="abrirMandarHistorico('${s.id}')" title="La cambió por otra versión o ya la dejó" style="background:#fff;color:var(--text2);border:1px solid var(--border);border-radius:var(--radsm);padding:7px 12px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">📦 Al histórico</button>
             ${esAlertaPerdida&&puedeDescartarAlerta?`<button onclick="descartarAlertaPerdida('${s.id}','${scope}')" style="background:#fff;color:#8B0000;border:1px solid #8B0000;border-radius:var(--radsm);padding:7px 12px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">Descartar alerta</button>`:''}
             ${cl?`<button onclick="abrirFichaClienteModal('${cl.id}')" style="background:var(--navy);color:#fff;border:none;border-radius:var(--radsm);padding:7px 14px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">Ver ficha</button>`
               :`<button onclick="abrirVincularSuscripcion('${s.id}','${scope}')" style="background:var(--teal);color:#fff;border:none;border-radius:var(--radsm);padding:7px 14px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">🔗 Vincular</button>`}
@@ -19406,9 +19532,11 @@ const SUSC_MOTIVOS_NO_RENOVO=['Cliente se cambió con otro distribuidor','Client
 // "reclamada/en_revision" = comisión ya reclamada a la marca (renovó). "renovada"
 // = confirmada. "no_renovada" solo cuenta como resuelta si trae motivo+evidencia.
 function suscEstaResuelta(s){
-  if(!s) return true;
-  if(s.estado==='renovada'||s.estado==='reemplazada') return true;
-  if(['reclamada','en_revision'].includes(s.estado)) return true;
+  if(!s||s.historico||s.sin_costo) return true;
+  if(s.estado==='reemplazada') return true;
+  // Jp, 2026-12-28: "renovada" vale hasta su fecha. Si la fecha ya pasó, toca el
+  // siguiente pago y vuelve a salir pendiente (antes se quedaba resuelta para siempre).
+  if(['renovada','reclamada','en_revision'].includes(s.estado)) return !(s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion<todayLocal());
   if(s.estado==='no_renovada'&&(s.notas_seguimiento||'').trim()&&(s.evidencia_url||'').trim()) return true;
   return false;
 }
@@ -19438,8 +19566,8 @@ async function mostrarAvisoSuscPendientes(soloRefrescar){
   const esDir=['director','administracion'].includes(userProfile.rol);
   const hoy=todayLocal();
   let q=sb.from('suscripciones_cartera')
-    .select('id,numserie,producto,estado,periodicidad,fecha_proxima_renovacion,evidencia_url,notas_seguimiento,cliente_id,clientes_cartera!inner(id,razon_social,vendedor_asignado)')
-    .lt('fecha_proxima_renovacion',hoy).in('estado',['sin_reclamar','no_renovada']);
+    .select('id,numserie,producto,estado,periodicidad,fecha_proxima_renovacion,evidencia_url,notas_seguimiento,cliente_id,sistema_id,version,sin_costo,clientes_cartera!inner(id,razon_social,vendedor_asignado)')
+    .lt('fecha_proxima_renovacion',hoy).eq('historico',false).not('sin_costo','is',true);
   if(!esDir) q=q.eq('clientes_cartera.vendedor_asignado',currentUser.id);
   let data=[];
   try{ const r=await q; data=r.data||[]; }catch(e){ console.error('aviso susc pendientes',e); return; }
@@ -19597,13 +19725,13 @@ async function suscReempEjecutar(q){
   try{
     const sel='id,numserie,producto,estado,fecha_proxima_renovacion,razon_social_reportada,cliente:cliente_id(razon_social,rfc,num_cliente)';
     const [{data:porSerie},{data:cls}]=await Promise.all([
-      sb.from('suscripciones_cartera').select(sel).ilike('numserie','%'+safe+'%').limit(8),
+      sb.from('suscripciones_cartera').select(sel).eq('historico',false).ilike('numserie','%'+safe+'%').limit(8),
       sb.from('clientes_cartera').select('id').ilike('razon_social','%'+safe+'%').limit(5)
     ]);
     let res=(porSerie||[]).slice();
     if(cls&&cls.length){
       const ids=cls.map(c=>c.id);
-      const {data:porCli}=await sb.from('suscripciones_cartera').select(sel).in('cliente_id',ids).limit(8);
+      const {data:porCli}=await sb.from('suscripciones_cartera').select(sel).eq('historico',false).in('cliente_id',ids).limit(8);
       (porCli||[]).forEach(x=>{ if(!res.find(y=>y.id===x.id)) res.push(x); });
     }
     res=res.filter(x=>x.id!==cur).slice(0,10);
@@ -19636,7 +19764,10 @@ async function guardarActualizarSusc(suscId){
   if(sel==='si'){
     const hoy=todayLocal();
     patch.estado='renovada'; patch.fecha_ultima_renovacion=hoy;
-    patch.fecha_proxima_renovacion=suscSumarPeriodo(hoy,s.periodicidad);
+    // El periodo corre desde que vencía, no desde hoy (salvo que lleve más de 60 días vencida).
+    const _v=s.fecha_proxima_renovacion, _hace60=new Date(Date.now()-60*86400000).toISOString().slice(0,10);
+    let _p=suscSumarPeriodo(_v&&_v>_hace60?_v:hoy,s.periodicidad); if(_p<=hoy) _p=suscSumarPeriodo(hoy,s.periodicidad);
+    patch.fecha_proxima_renovacion=_p;
   } else {
     const motivo=document.getElementById('asMotivo')?.value||'';
     const detalle=(document.getElementById('asDetalle')?.value||'').trim();
@@ -19649,7 +19780,9 @@ async function guardarActualizarSusc(suscId){
       patch.reemplazo_suscripcion_id=reempId;
       patch.alerta_posible_perdida=false; patch.alerta_posible_perdida_fecha=null; patch.alerta_posible_perdida_origen=null;
       patch.fecha_cierre=todayLocal();
+      patch.historico=true; patch.historico_tipo='reemplazada'; patch.historico_at=new Date().toISOString(); patch.historico_por=currentUser.id;
       patch.notas_seguimiento=`[${motivo}] ${detalle||'(sin detalle)'} · Reemplazada por ${window._suscReempNom||'—'} serie ${window._suscReempSerie||'—'}`;
+      patch.historico_motivo=patch.notas_seguimiento;
     } else {
       if(!detalle){ msg.textContent='Escribe el detalle de lo que dijo el cliente.'; return; }
       if(!archivo&&!url){ msg.textContent='Adjunta una evidencia o pega una liga.'; return; }
@@ -19664,7 +19797,7 @@ async function guardarActualizarSusc(suscId){
     if(evid) patch.evidencia_url=evid;
     const {error}=await sb.from('suscripciones_cartera').update(patch).eq('id',suscId);
     if(error) throw error;
-    const mem=(window._cartSuscripciones||[]).find(x=>x.id===suscId); if(mem) Object.assign(mem,patch);
+    const mem=(window._cartSuscripciones||[]).find(x=>x.id===suscId); if(mem) suscTocarMemoria(suscId,patch);
     document.getElementById('modalActSusc')?.remove();
     uiToast('✓ Suscripción actualizada');
     if(document.getElementById('avisoSuscPend')) mostrarAvisoSuscPendientes(true);
@@ -19981,113 +20114,56 @@ async function guardarAgregarSuscripcion(){
   renderTodasSuscripciones(window._agregarSuscScope||'vendedor');
 }
 
-function abrirCargaExcelSuscripciones(){
-  const hoy=new Date();
-  const meses=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
-  const html=`
-    <div style="margin-bottom:14px;padding:12px 16px;background:rgba(0,169,157,0.07);border:1px dashed var(--teal);border-radius:8px;">
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
-        <div><label style="font-size:11px;color:var(--text2);display:block;margin-bottom:4px;">Mes al que corresponde este archivo</label>
-          <select id="cargaSuscMes" style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;box-sizing:border-box;">
-            ${meses.map((m,i)=>`<option value="${i+1}" ${i===hoy.getMonth()?'selected':''}>${m}</option>`).join('')}
-          </select></div>
-        <div><label style="font-size:11px;color:var(--text2);display:block;margin-bottom:4px;">Año</label>
-          <input type="number" id="cargaSuscAnio" value="${hoy.getFullYear()}" style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;box-sizing:border-box;"></div>
-      </div>
-      <div style="font-size:12px;font-weight:600;color:var(--teal);margin-bottom:8px;">Sube el Excel de renovaciones (columnas: RFC_CLIENTE, RAZON_SOCIAL_CLIENTE, NUMERO DE SERIE, PRODUCTO, MESES, TOTAL_PROYECTADO_PL)</div>
-      <input type="file" id="cargaSuscExcel" accept=".xlsx,.xls" onchange="procesarExcelSuscripciones()" style="font-size:12px;width:100%;">
-      <div style="font-size:10px;color:var(--text3);margin-top:6px;">No trae fecha exacta por fila, así que se usa el último día del mes que elijas arriba como fecha próxima de renovación de cada una.</div>
-    </div>
-    <div id="cargaSuscResumen"></div>
-    <div id="cargaSuscDetalle" style="max-height:360px;overflow-y:auto;"></div>`;
-  mkModal('modalCargaSuscripciones','📎 Cargar Excel de renovaciones',html,null,'Cerrar',true);
+// ── 🔎 Comparar con la lista de la marca (Jp, 2026-12-28): "ya no es necesario
+// cargar la lista mensual… solamente la usaría para comparar que son las mismas
+// que tenemos registradas". Antes esta carga PISABA estado y fechas; ahora solo
+// lee y compara, no guarda nada.
+function abrirCompararListaMarca(){
+  const hoy=new Date(), meses=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+  mkModal('modalCompMarca','🔎 Comparar con la lista de la marca',`
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px;">Sube el Excel de renovaciones que te manda el vendedor de la marca. La app te dice cuáles ya renovaron y cuáles no coinciden. <b>No cambia nada.</b></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <select id="cmpMes" onchange="procesarCompararMarca()" style="padding:8px;border:1px solid var(--border);border-radius:6px;font-size:12px;">${meses.map((m,i)=>`<option value="${i+1}" ${i===hoy.getMonth()?'selected':''}>${m}</option>`).join('')}</select>
+      <input type="number" id="cmpAnio" onchange="procesarCompararMarca()" value="${hoy.getFullYear()}" style="width:90px;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:12px;">
+      <input type="file" id="cmpExcel" accept=".xlsx,.xls" onchange="procesarCompararMarca()" style="font-size:12px;flex:1;min-width:200px;"></div>
+    <div id="cmpRes"></div>`,null,'Cerrar','820px');
 }
-
-async function procesarExcelSuscripciones(){
-  const file=document.getElementById('cargaSuscExcel')?.files?.[0];
-  if(!file) return;
-  const resumen=document.getElementById('cargaSuscResumen');
-  const detalle=document.getElementById('cargaSuscDetalle');
-  resumen.innerHTML='<div style="text-align:center;padding:16px;color:var(--text3);">Procesando archivo...</div>';
-
-  const buf=await file.arrayBuffer();
-  const wb=XLSX.read(buf,{type:'array'});
-  const ws=wb.Sheets[wb.SheetNames[0]];
-  const filas=XLSX.utils.sheet_to_json(ws,{defval:null});
-
-  const clientes=window._cartClientes||[];
-  // Jp, 2026-10-27: antes era un match exacto de texto — ver resolverSistemaDesdeTexto.
-  const buscarSistema=resolverSistemaDesdeTexto;
-  const buscarCliente=rfc=>{
-    if(!rfc) return null;
-    const r=String(rfc).trim().toUpperCase();
-    return clientes.find(c=>(c.rfc||'').trim().toUpperCase()===r)||null;
-  };
-
-  const mes=parseInt(document.getElementById('cargaSuscMes').value);
-  const anio=parseInt(document.getElementById('cargaSuscAnio').value);
-  const finMes=new Date(anio,mes,0).toISOString().split('T')[0]; // último día del mes elegido
-
-  const registros=[];
-  let sinSerie=0, sinCatalogar=new Set();
+async function procesarCompararMarca(){
+  const file=document.getElementById('cmpExcel')?.files?.[0], box=document.getElementById('cmpRes'); if(!file||!box) return;
+  box.innerHTML='<div style="padding:14px;text-align:center;color:var(--text3);">Comparando…</div>';
+  try{
+    const wb=XLSX.read(await file.arrayBuffer(),{type:'array'}), ws=wb.Sheets[wb.SheetNames[0]]; xlsxCorregirRango(ws);
+    const filas=XLSX.utils.sheet_to_json(ws,{defval:null}).filter(f=>f['NUMERO DE SERIE']);
+    if(!filas.length){box.innerHTML='<div style="color:var(--red);font-size:12px;">No encontré la columna NUMERO DE SERIE. ¿Es la lista de renovaciones de la marca?</div>';return;}
+    const {data:todas,error}=await sb.from('suscripciones_cartera').select('*'); if(error) throw error;
+    const mes=+document.getElementById('cmpMes').value, anio=+document.getElementById('cmpAnio').value;
+    const ini=`${anio}-${String(mes).padStart(2,'0')}-01`, fin=`${anio}-${String(mes).padStart(2,'0')}-${String(new Date(anio,mes,0).getDate()).padStart(2,'0')}`, hoy=todayLocal();
+    box.innerHTML=suscCompararMarcaHtml(suscCompararMarca(filas,todas||[],ini,fin,hoy));
+  }catch(e){box.innerHTML=`<div style="color:var(--red);font-size:12px;">Error: ${solEsc(e.message||e)}</div>`;}
+}
+function suscCompararMarca(filas,todas,ini,fin,hoy){
+  const N=x=>String(x||'').toUpperCase().replace(/\s/g,''), por=new Map(todas.map(s=>[N(s.numserie),s]));
+  const R={renovadas:[],pendientes:[],historico:[],faltan:[],soloApp:[]}, vistos=new Set();
   filas.forEach(f=>{
-    const rfc=f['RFC_CLIENTE'];
-    const serie=f['NUMERO DE SERIE'];
-    if(!rfc&&!serie) return; // fila en blanco o fila de total
-    if(!serie){sinSerie++;return;}
-    const sistema=buscarSistema(f['PRODUCTO']);
-    if(f['PRODUCTO']&&!sistema) sinCatalogar.add(String(f['PRODUCTO']));
-    const cuenta=buscarCliente(rfc);
-    const meses=parseInt(f['MESES'])||null;
-    registros.push({
-      numserie:String(serie).trim(),
-      producto:f['PRODUCTO']?String(f['PRODUCTO']).trim():null,
-      sistema_id:sistema?sistema.id:null,
-      rfc_reportado:rfc?String(rfc).trim().toUpperCase():null,
-      razon_social_reportada:f['RAZON_SOCIAL_CLIENTE']?String(f['RAZON_SOCIAL_CLIENTE']).trim():null,
-      periodicidad:meses>=12?'anual':meses>=6?'semestral':'mensual',
-      monto:parseFloat(f['TOTAL_PROYECTADO_PL'])||null,
-      fecha_proxima_renovacion:finMes,
-      cliente_id:cuenta?cuenta.id:null,
-      estado:'sin_reclamar',
-      origen:'carga_excel',
-      archivo_origen:file.name,
-      mes_reportado:`${anio}-${String(mes).padStart(2,'0')}-01`
-    });
+    const n=N(f['NUMERO DE SERIE']); if(vistos.has(n)) return; vistos.add(n);
+    const s=por.get(n), r={serie:n,nombre:f['RAZON_SOCIAL_CLIENTE'],prod:f['PRODUCTO'],monto:parseFloat(f['TOTAL_PROYECTADO_PL'])||0,s};
+    if(!s) R.faltan.push(r); else if(s.historico) R.historico.push(r);
+    else if((s.fecha_proxima_renovacion||'')>fin||((s.fecha_ultima_renovacion||'')>=ini&&s.fecha_proxima_renovacion>=hoy)) R.renovadas.push(r); else R.pendientes.push(r);
   });
-
-  const vinculadas=registros.filter(r=>r.cliente_id).length;
-  const pendientes=registros.length-vinculadas;
-  window._cargaSuscRegistros=registros;
-
-  resumen.innerHTML=`
-    <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
-      <button onclick="guardarCargaExcelSuscripciones()" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:7px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">✅ Guardar ${registros.length} suscripciones</button>
-    </div>
-    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px;">
-      <div class="card" style="padding:14px;"><div style="font-size:11px;color:var(--text3);">Filas leídas</div><div style="font-size:20px;font-weight:700;color:var(--text);">${registros.length}</div></div>
-      <div class="card" style="padding:14px;"><div style="font-size:11px;color:var(--text3);">Vinculadas automático (RFC coincide)</div><div style="font-size:20px;font-weight:700;color:#27AE60;">${vinculadas}</div></div>
-      <div class="card" style="padding:14px;"><div style="font-size:11px;color:var(--text3);">Quedarán pendientes de vincular</div><div style="font-size:20px;font-weight:700;color:var(--gold);">${pendientes}</div></div>
-    </div>
-    ${sinCatalogar.size?`<div style="font-size:11px;color:var(--red);margin-bottom:10px;">⚠ Productos sin catalogar (se guardan igual, pero sin color/sistema): ${[...sinCatalogar].join(', ')}</div>`:''}
-    ${sinSerie?`<div style="font-size:11px;color:var(--red);margin-bottom:10px;">⚠ ${sinSerie} fila(s) sin número de serie, ignoradas.</div>`:''}`;
-
-  detalle.innerHTML=`<div style="display:grid;gap:4px;">${registros.map(r=>`
-    <div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;padding:5px 8px;border-bottom:1px solid var(--border);">
-      <span>${r.razon_social_reportada||'—'} <span style="color:var(--text3);">(${r.rfc_reportado||'sin RFC'})</span></span>
-      <span style="color:${r.cliente_id?'#27AE60':'var(--gold)'};font-weight:600;">${r.cliente_id?'✓ vinculada':'pendiente'}</span>
-    </div>`).join('')}</div>`;
+  todas.forEach(s=>{ if(!s.historico&&!s.sin_costo&&!vistos.has(N(s.numserie))&&suscEsAspelSiigoNoi(s)&&s.fecha_proxima_renovacion>=ini&&s.fecha_proxima_renovacion<=fin&&!((s.fecha_ultima_renovacion||'')>=ini)) R.soloApp.push({serie:s.numserie,nombre:s.razon_social_reportada,prod:suscNombreVersion(s),monto:s.monto||0,s}); });
+  R.total=vistos.size; R.monto=[...R.renovadas,...R.pendientes,...R.historico,...R.faltan].reduce((t,x)=>t+x.monto,0); R.hoy=hoy; return R;
 }
-
-async function guardarCargaExcelSuscripciones(){
-  const registros=window._cargaSuscRegistros||[];
-  if(!registros.length){alert('No hay filas procesadas todavía.');return;}
-  const {error}=await sb.from('suscripciones_cartera').upsert(registros,{onConflict:'numserie'});
-  if(error){alert('Error al guardar: '+error.message);return;}
-  document.getElementById('modalCargaSuscripciones')?.remove();
-  alert(`✅ ${registros.length} suscripciones guardadas.`);
-  renderDirectorCartera();
+function suscCompararMarcaHtml(R){
+  const cl=s=>(window._cartClientes||[]).find(c=>c.id===s?.cliente_id), sum=L=>L.reduce((t,x)=>t+x.monto,0), pct=(a,b)=>b?Math.round(a/b*100):0;
+  const blo=(t,d,c,L,ab)=>L.length?`<details ${ab?'open':''} style="border:1px solid var(--border);border-left:4px solid ${c};border-radius:8px;margin-bottom:8px;padding:8px 12px;"><summary style="cursor:pointer;font-size:13px;font-weight:700;">${t} (${L.length}) <span style="font-weight:400;color:var(--text3);">${fmt(sum(L))}</span></summary><div style="font-size:11px;color:var(--text3);margin:4px 0;">${d}</div>${L.map(x=>`<div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 0;border-top:1px solid var(--border);"><span><b>${solEsc(cl(x.s)?.razon_social||x.nombre||'—')}</b><br><span style="color:var(--text3);">${solEsc(x.serie)} · ${solEsc(x.s?suscNombreVersion(x.s):x.prod||'')}</span></span><span style="text-align:right;white-space:nowrap;">${x.monto?fmt(x.monto):''}<br><span style="color:var(--text3);">${x.s?.fecha_proxima_renovacion?'vence '+fmtFecha(x.s.fecha_proxima_renovacion):''}</span></span></div>`).join('')}</details>`:'';
+  return `<div style="background:var(--surface-2,#f8f9fa);border-radius:8px;padding:12px;font-size:13px;margin-bottom:10px;">La marca pide <b>${R.total}</b> series. Ya renovaron <b style="color:#1a7a4a;">${R.renovadas.length} (${pct(R.renovadas.length,R.total)}%)</b>. En dinero: <b>${fmt(sum(R.renovadas))}</b> de ${fmt(R.monto)} (<b>${pct(sum(R.renovadas),R.monto)}%</b>).</div>`+
+    blo('⏳ Faltan por renovar','Están en la app y su fecha no ha avanzado.','#C0392B',R.pendientes,true)+
+    blo('📦 La marca las pide, pero están en el histórico','Avísale a la marca que ya se cambiaron o se perdieron.','#8E44AD',R.historico,true)+
+    blo('❓ No las tenemos en la app','Búscalas en el portal del distribuidor.','#B8740A',R.faltan,true)+
+    blo('👀 Vencen en la app, pero la marca no las pide','Revisa si la marca las olvidó.','#2980B9',R.soloApp,true)+
+    blo('✅ Ya renovaron','Su fecha ya avanzó.','#27AE60',R.renovadas,false);
 }
+const abrirCargaExcelSuscripciones=abrirCompararListaMarca;
 
 // ── "Verificar catálogo Aspel" (Jp, 2026-10-21): Jp exporta periódicamente
 // del portal de Aspel un Excel con TODOS los clientes que en algún momento le
@@ -20303,185 +20379,101 @@ async function aplicarLicenciamientos(){
   try{ if(typeof cargarCartera==='function') cargarCartera(); }catch(_){}
 }
 
-function abrirVerificarCatalogoAspel(){
-  const html=`
-    <div style="margin-bottom:14px;padding:12px 16px;background:rgba(192,57,43,0.07);border:1px dashed #C0392B;border-radius:8px;">
-      <div style="font-size:12px;font-weight:600;color:#C0392B;margin-bottom:8px;">Sube el Excel "Mis Clientes Aspel" (el que exportas del portal con TODOS los clientes ligados a Innovaci).</div>
-      <input type="file" id="verifAspelExcel" accept=".xlsx,.xls" onchange="procesarVerificarCatalogoAspel()" style="font-size:12px;width:100%;">
-      <div style="font-size:10px;color:var(--text3);margin-top:6px;">Cualquier suscripción Aspel/Siigo-NOI que tengamos registrada y que NO aparezca en este archivo se marca como posible pérdida a otro distribuidor. Las que reaparecen se desmarcan. Las que coinciden refrescan su fecha de renovación. Los números de serie nuevos se dan de alta.</div>
-    </div>
-    <div id="verifAspelResumen"></div>
-    <div id="verifAspelDetalle" style="max-height:360px;overflow-y:auto;"></div>`;
-  mkModal('modalVerifAspel','🔍 Verificar catálogo Aspel',html,null,'Cerrar',true);
-}
-
 async function procesarVerificarCatalogoAspel(){
   const file=document.getElementById('verifAspelExcel')?.files?.[0];
   if(!file) return;
-  const resumen=document.getElementById('verifAspelResumen');
-  const detalle=document.getElementById('verifAspelDetalle');
-  resumen.innerHTML='<div style="text-align:center;padding:16px;color:var(--text3);">Procesando archivo...</div>';
-
-  const buf=await file.arrayBuffer();
-  const wb=XLSX.read(buf,{type:'array'});
-  const ws=wb.Sheets[wb.SheetNames[0]];
+  const resumen=document.getElementById('verifAspelResumen'), detalle=document.getElementById('verifAspelDetalle');
+  const cm=document.getElementById('capNoiMsg'); if(cm){cm.innerHTML='';document.getElementById('capNoiResultado').innerHTML='';}
+  resumen.innerHTML='<div style="text-align:center;padding:16px;color:var(--text3);">Leyendo el Excel…</div>'; detalle.innerHTML='';
+  const wb=XLSX.read(await file.arrayBuffer(),{type:'array'}), ws=wb.Sheets[wb.SheetNames[0]];
   xlsxCorregirRango(ws);
   const filas=XLSX.utils.sheet_to_json(ws,{defval:null});
-
-  if(!filas.length){
-    resumen.innerHTML=`<div style="color:var(--red);padding:12px;">No se pudo leer ninguna fila del archivo. Revisa que sea un Excel válido.</div>`;
-    detalle.innerHTML='';
-    return;
-  }
-  if(!('Tipo Servicio' in filas[0])||!('Información del servicio' in filas[0])){
-    resumen.innerHTML=`<div style="color:var(--red);padding:12px;">⚠ Este archivo no tiene las columnas esperadas (Tipo Servicio, Información del servicio...). ¿Seguro que es "Mis Clientes Aspel"?</div>`;
-    detalle.innerHTML='';
-    return;
-  }
-
-  // Jp, 2026-10-21: antes de comparar, refresca clientes/suscripciones desde
-  // la BD por si alguien más cambió algo mientras la pantalla estaba abierta.
-  const [{data:clientesFrescos},{data:suscripcionesFrescas}]=await Promise.all([
-    carteraFetchTodosClientes('*,cliente_padre:cliente_padre_id(id,razon_social,num_cliente)').then(d=>({data:d})),
-    sb.from('suscripciones_cartera').select('*').order('fecha_proxima_renovacion')
-  ]);
+  if(!filas.length||!('Tipo Servicio' in filas[0])||!('Información del servicio' in filas[0])){
+    resumen.innerHTML='<div style="color:var(--red);padding:12px;">⚠ Este archivo no trae las columnas "Tipo Servicio" e "Información del servicio". ¿Es el Excel de Clientes del portal?</div>'; return; }
+  const [clientesFrescos,{data:todas,error}]=await Promise.all([
+    carteraFetchTodosClientes('*,cliente_padre:cliente_padre_id(id,razon_social,num_cliente)'),
+    sb.from('suscripciones_cartera').select('*').order('fecha_proxima_renovacion')]);
+  if(error){resumen.innerHTML=`<div style="color:var(--red);">Error: ${solEsc(error.message)}</div>`;return;}
   window._cartClientes=clientesFrescos||window._cartClientes||[];
-  window._cartSuscripciones=suscripcionesFrescas||window._cartSuscripciones||[];
-
-  const clientes=window._cartClientes||[];
-  const buscarClientePorRfc=rfc=>{
-    if(!rfc) return null;
-    const r=String(rfc).trim().toUpperCase();
-    return clientes.find(c=>(c.rfc||'').trim().toUpperCase()===r)||null;
-  };
-
-  // Filas válidas: solo SUSCRIPCIÓN/LICENCIAMIENTO traen número de serie real.
-  const filasValidas=[];
+  window._cartSuscripciones=(todas||[]).filter(s=>!s.historico);
+  const R=suscAnalizarExcelPortal(filas,todas||[],window._cartClientes,file.name,todayLocal());
+  window._verifPortal=R;
+  const nom=s=>solEsc((window._cartClientes.find(c=>c.id===s.cliente_id)||{}).razon_social||s.razon_social_reportada||'Sin nombre');
+  const tarj=(t,n,c)=>`<div class="card" style="padding:12px;"><div style="font-size:11px;color:var(--text3);">${t}</div><div style="font-size:20px;font-weight:700;color:${c};">${n}</div></div>`;
+  const total=Object.keys(R.acciones).length+R.nuevas.length+R.timbres.length;
+  resumen.innerHTML=`${R.fresco?'':`<div style="background:#FFF4E0;border:1px solid #F5A623;border-radius:8px;padding:10px 12px;font-size:12px;margin-bottom:10px;">⚠ Este Excel parece viejo: su último movimiento es del ${R.ultimo?fmtFecha(R.ultimo):'—'}. Solo voy a sumar lo que falte. No voy a marcar pérdidas ni a mover fechas hacia atrás.</div>`}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin-bottom:12px;">
+      ${tarj('Series leídas',R.leidas,'var(--text)')}${tarj('Renovadas',R.renovadas.length,'#27AE60')}${tarj('Nuevas',R.nuevas.length,'#2980B9')}${tarj('Compras de timbres',R.timbres.length,'#126F9B')}${tarj('Ya no aparecen',R.faltantes.length,'#8B0000')}</div>
+    <button onclick="guardarVerificarCatalogoAspel()" style="width:100%;background:var(--teal);color:#fff;border:none;border-radius:8px;padding:11px;font-size:13px;font-weight:700;cursor:pointer;margin-bottom:12px;">✅ Aplicar ${total} cambios</button>`;
+  const blo=(t,c,L,fn)=>L.length?`<div style="font-size:12px;font-weight:700;color:${c};margin:10px 0 4px;">${t}</div>${L.map(x=>`<div style="font-size:11.5px;padding:5px 8px;border-bottom:1px solid var(--border);">${fn(x)}</div>`).join('')}`:'';
+  detalle.innerHTML=blo('🚨 Ya no aparecen en el portal: posible pérdida','#8B0000',R.faltantes,s=>`${nom(s)} · ${solEsc(s.numserie)} · ${solEsc(suscNombreVersion(s))}`)+
+    blo('📉 La app decía una fecha más adelante que el portal','#B8740A',R.atrasadas,x=>`${nom(x.s)} · ${solEsc(x.s.numserie)} · la app decía ${fmtFecha(x.s.fecha_proxima_renovacion)} y el portal dice ${fmtFecha(x.fin)}`)+
+    blo('📦 Están en el histórico, pero sí se renovaron','#8E44AD',R.enHistorico,s=>`${nom(s)} · ${solEsc(s.numserie)}`)+
+    blo('✔ Renovadas','#1a7a4a',R.renovadas,x=>`${nom(x.s)} · ${solEsc(x.s.numserie)} · ahora vence ${fmtFecha(x.fin)}`)+
+    blo('🆕 Nuevas','#2980B9',R.nuevas,r=>`${solEsc(r.razon_social_reportada||'—')} · ${solEsc(r.numserie)} · ${solEsc(r.producto||'')}${r.version?' '+solEsc(r.version):''} ${r.cliente_id?'':'<span style="color:#B8740A;">(sin cuenta)</span>'}`);
+}
+// Lee "Información del servicio": "COSNKR105386 Versión 11.0 Usuarios: 1 Plan: Semestral"
+function suscLeerInfoServicio(info){
+  const t=String(info||'').replace(/\s+/g,' ').trim();
+  return {serie:(t.split(' ')[0]||'').toUpperCase(),
+    version:(t.match(/Versi[oó]n\s*([\d.]+)/i)||[])[1]||null,
+    usuarios:(t.match(/Usuarios?:?\s*(\d+)/i)||[])[1]||null,
+    empleados:(t.match(/(\d+\s*-\s*\d+|\d+)\s*Empleados/i)||[])[1]?.replace(/\s/g,'')||null,
+    plan:((t.match(/Plan:?\s*(Anual|Semestral|Mensual)/i)||[])[1]||'').toLowerCase()||null,
+    paquete:(t.match(/Paquete:?\s*(\d+)/i)||[])[1]||null,
+    rfc:(t.match(/RFC:?\s*([A-ZÑ&0-9]{12,13})/i)||[])[1]||null};
+}
+function suscAnalizarExcelPortal(filas,todas,clientes,archivo,hoy){
+  const N=x=>String(x||'').toUpperCase().replace(/\s/g,'');
+  const R={acciones:{},renovadas:[],atrasadas:[],faltantes:[],enHistorico:[],nuevas:[],timbres:[],leidas:0,archivo};
+  const F=new Map(); let ultimo='';
   filas.forEach(f=>{
-    const tipo=(f['Tipo Servicio']||'').toString().trim().toUpperCase();
-    if(tipo!=='SUSCRIPCIÓN') return; // LICENCIAMIENTO (compra) se carga en 🧩 Cargar licenciamientos → Sistemas
-    const infoServ=f['Información del servicio'];
-    const numserie=infoServ?String(infoServ).trim().split(/\s+/)[0]:null;
-    if(!numserie) return;
-    filasValidas.push({
-      numserie:numserie.toUpperCase(),
-      tipo,
-      producto:f['Servicio']?String(f['Servicio']).trim():null,
-      rfc:f['RFC']?String(f['RFC']).trim().toUpperCase():null,
-      empresa:f['Empresa']?String(f['Empresa']).trim():null,
-      vigenciaFecha:parseFechaExcelSerial(f['Vigencia']), // null si es "Permanente" u otro texto
-    });
+    const tipo=String(f['Tipo Servicio']||'').trim().toUpperCase(), i=suscLeerInfoServicio(f['Información del servicio']);
+    const ini=parseFechaExcelSerial(f['Contrato']), fin=parseFechaExcelSerial(f['Vigencia']); if(ini&&ini>ultimo&&ini<=hoy) ultimo=ini;
+    if(/SELLADO/.test(tipo)||i.paquete){ R.timbres.push({paquete:i.paquete,timbres:(String(f['Servicio']||'').match(/([\d,]+)\s*Timbres/i)||[])[1]||null,rfc:i.rfc||N(f['RFC']),contacto:f['Empresa']||f['Contacto'],fecha:ini}); return; }
+    if(!/^SUSCRIPCI/.test(tipo)||!i.serie) return; // las licencias de compra única van en "Cárgalas aquí"
+    F.set(i.serie,{...i,rfc:N(f['RFC']),ini,fin,producto:String(f['Servicio']||'').trim()||null,empresa:f['Empresa']?String(f['Empresa']).trim():null});
   });
-  const filasPorSerie=new Map(filasValidas.map(f=>[f.numserie,f]));
-
-  const existentes=window._cartSuscripciones||[];
-  const numseriesExistentes=new Set(existentes.map(s=>(s.numserie||'').trim().toUpperCase()).filter(Boolean));
-  const hoy=new Date().toISOString().split('T')[0];
-
-  // Un solo recorrido: decide para cada suscripción existente si se marca
-  // "posible pérdida", se desmarca (reapareció), y/o se refresca su fecha de
-  // renovación — se acumula todo en un solo payload de update por id.
-  const acciones={}; // id -> payload parcial
-  const marcar=(id,patch)=>{acciones[id]={...(acciones[id]||{}),...patch};};
-  const listas={faltantes:[],reaparecidas:[],fechaActualizada:[]};
-
-  existentes.forEach(s=>{
+  R.leidas=F.size; R.ultimo=ultimo;
+  R.fresco=!!ultimo&&(new Date(hoy)-new Date(ultimo))/86400000<=10;
+  const mesRep=hoy.slice(0,7)+'-01', ex=new Map(todas.map(s=>[N(s.numserie),s]));
+  todas.forEach(s=>{
     if(!s.numserie) return;
-    const key=s.numserie.trim().toUpperCase();
-    const fila=filasPorSerie.get(key);
-    if(!fila){
-      if(suscEsAspelSiigoNoi(s)){
-        marcar(s.id,{alerta_posible_perdida:true,alerta_posible_perdida_fecha:hoy,alerta_posible_perdida_origen:file.name});
-        listas.faltantes.push(s);
-      }
+    const f=F.get(N(s.numserie));
+    if(!f){
+      if(!s.historico&&R.fresco&&suscEsAspelSiigoNoi(s)&&!s.alerta_posible_perdida) R.acciones[s.id]={alerta_posible_perdida:true,alerta_posible_perdida_fecha:hoy,alerta_posible_perdida_origen:archivo};
+      if(!s.historico&&R.fresco&&suscEsAspelSiigoNoi(s)) R.faltantes.push(s);
       return;
     }
-    // Jp, 2026-11-23: aparecer en el catálogo de Aspel ES la verificación — se marca
-    // el mes de confirmación para que deje de salir "Sin verificar con reporte Aspel".
-    const _mesRep=hoy.slice(0,7)+'-01';
-    if((s.mes_reportado||'').slice(0,7)!==_mesRep.slice(0,7)) marcar(s.id,{mes_reportado:_mesRep});
-    if(s.alerta_posible_perdida){
-      marcar(s.id,{alerta_posible_perdida:false,alerta_posible_perdida_fecha:null,alerta_posible_perdida_origen:null});
-      listas.reaparecidas.push(s);
-    }
-    if(fila.vigenciaFecha&&fila.vigenciaFecha!==s.fecha_proxima_renovacion){
-      const patch={fecha_proxima_renovacion:fila.vigenciaFecha};
-      // Si la nueva vigencia quedó más adelante que la que teníamos y no
-      // estaba ya "renovada", es evidencia de que sí se pagó/renovó — Aspel
-      // no mueve la vigencia de un contrato que no se cobró.
-      if((!s.fecha_proxima_renovacion||fila.vigenciaFecha>s.fecha_proxima_renovacion)&&s.estado!=='renovada'){
-        patch.estado='renovada';
-      }
-      marcar(s.id,patch);
-      listas.fechaActualizada.push({...s,fechaNueva:fila.vigenciaFecha});
-    }
+    const p={}, va=(k,v)=>{ if(v&&v!==s[k]) p[k]=v; };
+    va('version',f.version?.replace(/\.0+$/,'')); va('usuarios',f.usuarios); va('empleados',f.empleados); 
+    // El portal a veces dice "Mensual" en contratos de varios meses: ahí se respeta lo que ya había.
+    const largo=f.ini&&f.fin&&(new Date(f.fin)-new Date(f.ini))/86400000>45;
+    if(f.plan&&(!s.periodicidad||(f.fin>(s.fecha_proxima_renovacion||'')&&!(f.plan==='mensual'&&largo)))) va('periodicidad',f.plan);
+    if(s.historico){ if(f.fin&&f.fin>=hoy&&f.fin>(s.fecha_proxima_renovacion||'')) R.enHistorico.push(s); if(Object.keys(p).length) R.acciones[s.id]=p; return; }
+    if(R.fresco){ if((s.mes_reportado||'').slice(0,7)!==hoy.slice(0,7)) p.mes_reportado=mesRep;
+      if(s.alerta_posible_perdida) Object.assign(p,{alerta_posible_perdida:false,alerta_posible_perdida_fecha:null,alerta_posible_perdida_origen:null}); }
+    const act=s.fecha_proxima_renovacion||'';
+    if(f.fin&&f.fin>act){ p.fecha_proxima_renovacion=f.fin; if(f.ini) p.fecha_ultima_renovacion=f.ini;
+      if(act&&f.fin>=hoy){ p.estado='renovada'; R.renovadas.push({s,fin:f.fin}); } }
+    else if(f.fin&&f.fin<act&&R.fresco){ p.fecha_proxima_renovacion=f.fin; if(f.fin<hoy) p.estado='sin_reclamar'; R.atrasadas.push({s,fin:f.fin}); }
+    if(Object.keys(p).length) R.acciones[s.id]=p;
   });
-
-  // Nuevas: número de serie en el archivo que no teníamos en absoluto.
-  const nuevas=filasValidas.filter(f=>!numseriesExistentes.has(f.numserie)).map(f=>{
-    const cuenta=buscarClientePorRfc(f.rfc);
-    // Jp, 2026-10-27: antes esta rama nunca resolvía sistema_id — toda
-    // suscripción nueva que entraba por "Verificar catálogo Aspel" quedaba
-    // sin catalogar, invisible en los chips "Por sistema" del módulo.
-    const sistema=resolverSistemaDesdeTexto(f.producto);
-    return {
-      numserie:f.numserie,
-      producto:f.producto,
-      sistema_id:sistema?sistema.id:null,
-      tipo_producto:f.tipo,
-      rfc_reportado:f.rfc,
-      razon_social_reportada:f.empresa,
-      cliente_id:cuenta?cuenta.id:null,
-      fecha_proxima_renovacion:f.vigenciaFecha||null,
-      estado:'sin_reclamar',
-      origen:'verificacion_aspel',
-      archivo_origen:file.name,
-    };
+  F.forEach((f,serie)=>{
+    if(ex.has(serie)) return;
+    const cta=f.rfc?clientes.find(c=>N(c.rfc)===f.rfc):null, sis=resolverSistemaDesdeTexto(String(f.producto||'').replace(/^siigo-noi$/i,'NOI'));
+    R.nuevas.push({numserie:serie,producto:f.producto,sistema_id:sis?sis.id:null,tipo_producto:'SUSCRIPCIÓN',version:f.version,usuarios:f.usuarios,empleados:f.empleados,periodicidad:f.plan,
+      rfc_reportado:f.rfc||null,razon_social_reportada:f.empresa,cliente_id:cta?cta.id:null,fecha_ultima_renovacion:f.ini,fecha_proxima_renovacion:f.fin,
+      estado:'sin_reclamar',origen:'verificacion_aspel',archivo_origen:archivo,mes_reportado:R.fresco?mesRep:null});
   });
-
-  window._verifAspelAcciones=acciones;
-  window._verifAspelListas=listas;
-  window._verifAspelNuevas=nuevas;
-
-  const totalCambios=Object.keys(acciones).length+nuevas.length;
-  resumen.innerHTML=`
-    <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
-      <button onclick="guardarVerificarCatalogoAspel()" style="background:#C0392B;color:#fff;border:none;border-radius:6px;padding:7px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">✅ Aplicar cambios</button>
-    </div>
-    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:14px;">
-      <div class="card" style="padding:14px;"><div style="font-size:11px;color:var(--text3);">Series leídas</div><div style="font-size:20px;font-weight:700;color:var(--text);">${filasValidas.length}</div></div>
-      <div class="card" style="padding:14px;border:1px solid #8B0000;"><div style="font-size:11px;color:#8B0000;">🚨 Posible pérdida</div><div style="font-size:20px;font-weight:700;color:#8B0000;">${listas.faltantes.length}</div></div>
-      <div class="card" style="padding:14px;"><div style="font-size:11px;color:var(--text3);">Reaparecidas</div><div style="font-size:20px;font-weight:700;color:#27AE60;">${listas.reaparecidas.length}</div></div>
-      <div class="card" style="padding:14px;"><div style="font-size:11px;color:var(--text3);">Fechas refrescadas</div><div style="font-size:20px;font-weight:700;color:#8B5E00;">${listas.fechaActualizada.length}</div></div>
-      <div class="card" style="padding:14px;"><div style="font-size:11px;color:var(--text3);">Nuevas (se dan de alta)</div><div style="font-size:20px;font-weight:700;color:#2980B9;">${nuevas.length}</div></div>
-    </div>`;
-
-  detalle.innerHTML=`
-    ${listas.faltantes.length?`<div style="font-size:12px;font-weight:700;color:#8B0000;margin:10px 0 6px;">🚨 Posible pérdida a otro distribuidor</div>
-    <div style="display:grid;gap:4px;margin-bottom:14px;">${listas.faltantes.map(s=>{
-      const cl=(window._cartClientes||[]).find(c=>c.id===s.cliente_id);
-      return `<div style="font-size:11px;padding:5px 8px;border-bottom:1px solid var(--border);">${cl?cl.razon_social:(s.razon_social_reportada||'Sin razón social')} <span style="color:var(--text3);">(serie ${s.numserie||'—'} · ${s.producto||'—'})</span></div>`;
-    }).join('')}</div>`:''}
-    ${listas.fechaActualizada.length?`<div style="font-size:12px;font-weight:700;color:#8B5E00;margin:10px 0 6px;">📅 Renovación refrescada desde Vigencia</div>
-    <div style="display:grid;gap:4px;margin-bottom:14px;">${listas.fechaActualizada.map(s=>{
-      const cl=(window._cartClientes||[]).find(c=>c.id===s.cliente_id);
-      return `<div style="font-size:11px;padding:5px 8px;border-bottom:1px solid var(--border);">${cl?cl.razon_social:(s.razon_social_reportada||'Sin razón social')} <span style="color:var(--text3);">(serie ${s.numserie||'—'} · ahora vence ${fmtFecha(s.fechaNueva)})</span></div>`;
-    }).join('')}</div>`:''}
-    ${nuevas.length?`<div style="font-size:12px;font-weight:700;color:#2980B9;margin:10px 0 6px;">🆕 Nuevas (se darán de alta)</div>
-    <div style="display:grid;gap:4px;">${nuevas.map(r=>`
-      <div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;padding:5px 8px;border-bottom:1px solid var(--border);">
-        <span>${r.razon_social_reportada||'—'} <span style="color:var(--text3);">(serie ${r.numserie} · ${r.producto||'—'})</span></span>
-        <span style="color:${r.cliente_id?'#27AE60':'var(--gold)'};font-weight:600;">${r.cliente_id?'✓ vinculada por RFC':'pendiente de vincular'}</span>
-      </div>`).join('')}</div>`:''}
-    ${!totalCambios?'<div style="text-align:center;padding:30px 20px;color:var(--text3);font-size:13px;">Sin cambios: todo coincide con lo que ya teníamos. 🎉</div>':''}`;
+  return R;
 }
 
 async function guardarVerificarCatalogoAspel(){
-  const acciones=window._verifAspelAcciones||{};
-  const listas=window._verifAspelListas||{faltantes:[],reaparecidas:[],fechaActualizada:[]};
-  const nuevas=window._verifAspelNuevas||[];
+  const V=window._verifPortal||{acciones:{},nuevas:[],timbres:[],renovadas:[],faltantes:[]};
+  const acciones=V.acciones, nuevas=V.nuevas, timbres=V.timbres;
   const ids=Object.keys(acciones);
-  if(!ids.length&&!nuevas.length){alert('No hay cambios que aplicar.');return;}
+  if(!ids.length&&!nuevas.length&&!timbres.length){alert('No hay cambios que aplicar.');return;}
   if(window._verifAspelAplicando) return;
   window._verifAspelAplicando=true;
   // Jp, 2026-11-09: antes la ventana se quedaba "congelada" sin avisar. Ahora muestra el avance y el resultado ahí mismo.
@@ -20489,7 +20481,7 @@ async function guardarVerificarCatalogoAspel(){
   const ov=document.createElement('div');
   ov.style.cssText='position:absolute;inset:0;background:rgba(255,255,255,0.94);border-radius:inherit;display:flex;align-items:center;justify-content:center;z-index:5;';
   if(cont){cont.style.position='relative';cont.appendChild(ov);}
-  const total=ids.length+nuevas.length;
+  const total=ids.length+nuevas.length+timbres.length;
   const pinta=(t,sub,pct)=>{ov.innerHTML=`<div style="text-align:center;padding:24px;max-width:420px;width:100%;">
     <div style="font-size:15px;font-weight:700;color:var(--navy);margin-bottom:10px;">${t}</div>
     <div style="height:10px;background:var(--border);border-radius:5px;overflow:hidden;margin-bottom:8px;"><div style="height:100%;width:${pct}%;background:var(--teal);transition:width .2s;"></div></div>
@@ -20513,12 +20505,18 @@ async function guardarVerificarCatalogoAspel(){
     if(error){fallo('Error al dar de alta nuevas: '+error.message);return;}
     hechas+=nuevas.length;
   }
+  if(timbres.length){
+    pinta('Guardando compras de timbres…',`${hechas} de ${total}`,Math.round(hechas/total*100));
+    const {error}=await sb.rpc('timbres_portal_alta',{p_rows:timbres,p_origen:'excel_portal',p_archivo:V.archivo});
+    if(error){fallo('Error al guardar los timbres: '+error.message);return;}
+  }
+  const {error:eG}=await sb.rpc('susc_recalcular_gratis'); if(eG) console.error('susc_recalcular_gratis',eG);
   pinta('Listo',`${total} de ${total}`,100);
   window._verifAspelAplicando=false;
   ov.innerHTML=`<div style="text-align:center;padding:24px;">
     <div style="font-size:30px;">✅</div>
-    <div style="font-size:15px;font-weight:700;color:var(--navy);margin:6px 0 10px;">Catálogo verificado</div>
-    <div style="font-size:13px;line-height:1.8;">${listas.faltantes.length} posible(s) pérdida · ${listas.reaparecidas.length} reaparecida(s)<br>${listas.fechaActualizada.length} fecha(s) refrescada(s) · ${nuevas.length} nueva(s)${nuevas.length?'<br><span style="color:var(--text3);font-size:11px;">Las nuevas quedaron "por validar" en el dashboard de cada vendedor.</span>':''}</div>
+    <div style="font-size:15px;font-weight:700;color:var(--navy);margin:6px 0 10px;">Portal al día</div>
+    <div style="font-size:13px;line-height:1.8;">${V.renovadas.length} renovada(s) · ${nuevas.length} nueva(s)<br>${timbres.length} compra(s) de timbres · ${V.faltantes.length} que ya no aparecen</div>
     <button onclick="document.getElementById('modalVerifAspel')?.remove();renderDirectorSuscripcionesModulo();" style="margin-top:16px;padding:8px 22px;background:var(--teal);color:#fff;border:none;border-radius:8px;cursor:pointer;font-weight:600;">Cerrar</button></div>`;
 }
 
@@ -20560,16 +20558,50 @@ function normalizarNombreCliente(str){
     .toUpperCase().replace(/[.,]/g,'').replace(/\s+/g,' ').trim();
 }
 
+// ── 💳 Comisiones pagadas (Jp, 2026-12-28): "me ayudan a determinar cuáles
+// series realmente sí nos pagan y cuáles nos dejaron de pagar".
 function abrirCargarComisionesPagadas(){
-  const html=`
-    <div style="margin-bottom:14px;padding:12px 16px;background:rgba(41,128,185,0.07);border:1px dashed #2980B9;border-radius:8px;">
-      <div style="font-size:12px;font-weight:600;color:#2980B9;margin-bottom:8px;">Sube el Excel "Suscripciones 2026" (reporte de comisiones que ya pagó Aspel) — columnas F. Pago, Doc., Cliente, Monto, Tipo, Estatus, Fact.</div>
-      <input type="file" id="comisPagadasExcel" accept=".xlsx,.xls" onchange="procesarComisionesPagadas()" style="font-size:12px;width:100%;">
-      <div style="font-size:10px;color:var(--text3);margin-top:6px;">Solo se actualiza automático cuando el nombre del cliente coincide (razón social o algún alias) con una sola cuenta que tiene una sola suscripción registrada. Lo demás queda en la cola de "📝 Revisión manual".</div>
-    </div>
-    <div id="comisPagadasResumen"></div>
-    <div id="comisPagadasDetalle" style="max-height:400px;overflow-y:auto;"></div>`;
-  mkModal('modalComisPagadas','💳 Cargar comisiones pagadas',html,null,'Cerrar',true);
+  mkModal('modalComisPagadas','💳 Comisiones pagadas',`
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-bottom:14px;">
+      <div style="border:2px solid var(--teal);border-radius:10px;padding:14px;"><div style="font-size:13px;font-weight:700;color:var(--navy);">📄 Anexo en PDF <span style="font-size:10px;color:var(--teal);">La mejor opción</span></div>
+        <div style="font-size:11px;color:var(--text3);margin:4px 0 10px;">Trae el número de serie: sabemos exactamente cuál pagaron.</div>
+        <button onclick="document.getElementById('modalComisPagadas').remove();swSuscModulo('comision');abrirSubirAnexoAspel()" style="background:var(--teal);color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:12px;font-weight:700;cursor:pointer;">Subir anexo</button></div>
+      <div style="border:1px solid var(--border);border-radius:10px;padding:14px;"><div style="font-size:13px;font-weight:700;color:var(--navy);">📊 Excel de comisiones</div>
+        <div style="font-size:11px;color:var(--text3);margin:4px 0 10px;">No trae la serie. La busco por el número de documento y, si no, por el nombre.</div>
+        <input type="file" id="comisPagadasExcel" accept=".xlsx,.xls" onchange="procesarComisionesPagadas()" style="font-size:12px;width:100%;"></div></div>
+    <button onclick="suscVerQuienPaga()" style="width:100%;background:#fff;border:1px solid #2980B9;color:#2980B9;border-radius:8px;padding:10px;font-size:12px;font-weight:700;cursor:pointer;margin-bottom:12px;">👀 Ver qué series sí nos pagan y cuáles no</button>
+    <div id="comisPagadasResumen"></div><div id="comisPagadasDetalle" style="max-height:420px;overflow-y:auto;"></div>`,null,'Cerrar','780px');
+}
+function suscAnalizarPagos(suscs,partidas){
+  const N=x=>String(x||'').toUpperCase().replace(/\s/g,''), P={};
+  partidas.forEach(p=>{const n=N(p.numserie||(String(p.descripcion||'').match(/\(([A-Z0-9]{6,15})\)/i)||[])[1]); if(n&&p.fecha&&!/Timbres/i.test(p.descripcion||'')) (P[n]=P[n]||[]).push(p);});
+  const fechas=partidas.map(p=>p.fecha).filter(Boolean).sort(), desde=fechas[0], corte=fechas[fechas.length-1];
+  const R={pagan:[],dejaron:[],reclamar:[],desde,corte}; if(!corte) return R;
+  const mas=(f,m,d)=>{const x=new Date(f+'T12:00:00');x.setMonth(x.getMonth()+m);x.setDate(x.getDate()+(d||0));return x.toISOString().slice(0,10);};
+  suscs.filter(s=>!s.historico&&!s.sin_costo&&s.numserie).forEach(s=>{
+    const L=(P[N(s.numserie)]||[]).sort((a,b)=>b.fecha.localeCompare(a.fecha));
+    if(L.length){
+      const txt=(L[0].descripcion||'')+' '+(s.periodicidad||''), m=/anual/i.test(txt)?12:/semestral/i.test(txt)?6:1;
+      const x={s,ultimo:L[0].fecha,total:L.reduce((t,p)=>t+(+p.monto||0),0)};
+      (mas(L[0].fecha,m,25)<corte?R.dejaron:R.pagan).push(x);
+    }else if(suscEsAspelSiigoNoi(s)&&s.fecha_ultima_renovacion>=desde&&s.fecha_ultima_renovacion<=mas(corte,0,-25)) R.reclamar.push({s,ultimo:null,total:0});
+  });
+  return R;
+}
+async function suscVerQuienPaga(){
+  const box=document.getElementById('comisPagadasDetalle'), res=document.getElementById('comisPagadasResumen'); if(!box) return;
+  res.innerHTML=''; box.innerHTML='<div style="padding:14px;text-align:center;color:var(--text3);">Revisando pagos…</div>';
+  try{
+    const partidas=await gAll('comisiones_aspel_partidas','fecha,doc,descripcion,numserie,monto');
+    const R=suscAnalizarPagos(window._cartSuscripciones||[],partidas);
+    if(!R.corte){box.innerHTML='<div style="padding:14px;font-size:12px;">Aún no hay anexos cargados.</div>';return;}
+    const nom=s=>solEsc((window._cartClientes||[]).find(c=>c.id===s.cliente_id)?.razon_social||s.razon_social_reportada||'—');
+    const blo=(t,d,c,L,ab)=>`<details ${ab?'open':''} style="border:1px solid var(--border);border-left:4px solid ${c};border-radius:8px;margin-bottom:8px;padding:8px 12px;"><summary style="cursor:pointer;font-size:13px;font-weight:700;">${t} (${L.length})</summary><div style="font-size:11px;color:var(--text3);margin:4px 0;">${d}</div>${L.map(x=>`<div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 0;border-top:1px solid var(--border);"><span><b>${nom(x.s)}</b><br><span style="color:var(--text3);">${solEsc(x.s.numserie)} · ${solEsc(suscDescripcion(x.s))}</span></span><span style="text-align:right;white-space:nowrap;">${x.ultimo?'último pago '+fmtFecha(x.ultimo):'renovó '+fmtFecha(x.s.fecha_ultima_renovacion)}<br><b>${x.total?fmt(x.total):''}</b></span></div>`).join('')}</details>`;
+    box.innerHTML=`<div style="font-size:12px;color:var(--text2);background:var(--surface-2,#f8f9fa);border-radius:8px;padding:10px 12px;margin-bottom:10px;">Calculado con los anexos que has subido: del <b>${fmtFecha(R.desde)}</b> al <b>${fmtFecha(R.corte)}</b>. Sube los más nuevos para tenerlo al día. Los NOI Asistente gratis no se cuentan.</div>`+
+      blo('🛑 Dejaron de pagarnos','Antes llegaba su comisión y el siguiente pago ya no llegó.','#C0392B',R.dejaron,true)+
+      blo('❓ Renovaron y no ha llegado la comisión','Pregúntale a la marca por estas series.','#B8740A',R.reclamar,true)+
+      blo('✅ Sí nos pagan','Su comisión está al corriente.','#27AE60',R.pagan,false);
+  }catch(e){box.innerHTML=`<div style="color:var(--red);font-size:12px;">Error: ${solEsc(e.message||e)}</div>`;}
 }
 
 async function procesarComisionesPagadas(){
@@ -20603,7 +20635,7 @@ async function procesarComisionesPagadas(){
     sb.from('suscripciones_cartera').select('*').order('fecha_proxima_renovacion')
   ]);
   window._cartClientes=clientesFrescos||window._cartClientes||[];
-  window._cartSuscripciones=suscripcionesFrescas||window._cartSuscripciones||[];
+  window._cartSuscripciones=(suscripcionesFrescas||window._cartSuscripciones||[]).filter(s=>!s.historico);
 
   // Agrupar por cliente (solo filas "Pagado" cuentan como confirmación).
   const porCliente={};
@@ -20636,6 +20668,17 @@ async function procesarComisionesPagadas(){
 
   const autoAplicables=[];
   const revisionManual=[];
+  // Jp, 2026-12-28: el "Doc." del Excel es el mismo del anexo en PDF, que sí trae la
+  // serie. Con eso se sabe exactamente qué serie pagaron; el nombre queda de respaldo.
+  const serieDeDoc={}; try{ (await gAll('comisiones_aspel_partidas','doc,numserie')).forEach(p=>{ if(p.doc&&p.numserie) (serieDeDoc[p.doc]=serieDeDoc[p.doc]||new Set()).add(p.numserie.toUpperCase()); }); }catch(e){}
+  const pagoPorSusc={};
+  Object.values(porCliente).forEach(g=>{ g.filas=g.filas.filter(f=>{
+    const ss=serieDeDoc[String(f.doc||'').trim()]; if(!ss||f.estatus!=='Pagado'||!f.fecha) return true;
+    const ls=suscripciones.filter(s=>ss.has((s.numserie||'').toUpperCase())); if(!ls.length) return true;
+    ls.forEach(s=>{const x=pagoPorSusc[s.id]=pagoPorSusc[s.id]||{s,fecha:'',monto:0}; if(f.fecha>x.fecha) x.fecha=f.fecha; x.monto+=(f.monto||0)/ls.length;}); return false; }); });
+  Object.keys(porCliente).forEach(k=>{ if(!porCliente[k].filas.length) delete porCliente[k]; });
+  Object.values(pagoPorSusc).forEach(x=>{ const c=clientes.find(c=>c.id===x.s.cliente_id);
+    autoAplicables.push({suscId:x.s.id,cliente:(c?.razon_social||x.s.razon_social_reportada||'')+' · '+x.s.numserie,fechaUltimaRenovacion:x.fecha,fechaProximaRenovacion:x.s.periodicidad?suscSumarPeriodo(x.fecha,x.s.periodicidad):null,montoTotal:x.monto}); });
 
   Object.values(porCliente).forEach(grupo=>{
     const pagados=grupo.filas.filter(f=>f.estatus==='Pagado'&&f.fecha);
@@ -20664,7 +20707,7 @@ async function procesarComisionesPagadas(){
 
   resumen.innerHTML=`
     <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
-      <button onclick="guardarComisionesPagadas()" style="background:#2980B9;color:#fff;border:none;border-radius:6px;padding:7px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">✅ Aplicar ${autoAplicables.length} renovaciones</button>
+      <button onclick="guardarComisionesPagadas()" style="background:#2980B9;color:#fff;border:none;border-radius:6px;padding:7px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">✅ Aplicar ${autoAplicables.length} pagos</button>
     </div>
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px;">
       <div class="card" style="padding:14px;"><div style="font-size:11px;color:var(--text3);">Clientes en archivo</div><div style="font-size:20px;font-weight:700;color:var(--text);">${Object.keys(porCliente).length}</div></div>
@@ -20673,7 +20716,7 @@ async function procesarComisionesPagadas(){
     </div>`;
 
   detalle.innerHTML=`
-    ${autoAplicables.length?`<div style="font-size:12px;font-weight:700;color:#27AE60;margin:10px 0 6px;">✓ Se marcarán como renovadas</div>
+    ${autoAplicables.length?`<div style="font-size:12px;font-weight:700;color:#27AE60;margin:10px 0 6px;">✓ Pagos con serie identificada</div>
     <div style="display:grid;gap:4px;margin-bottom:14px;">${autoAplicables.map(r=>`
       <div style="font-size:11px;padding:5px 8px;border-bottom:1px solid var(--border);">${r.cliente} <span style="color:var(--text3);">(pagado ${fmtFecha(r.fechaUltimaRenovacion)}${r.montoTotal?' · '+fmt(r.montoTotal):''})</span></div>`).join('')}</div>`:''}
     ${revisionManual.length?`<div style="font-size:12px;font-weight:700;color:var(--gold);margin:10px 0 6px;">⚠ Van a la cola de revisión manual</div>
@@ -20686,11 +20729,13 @@ async function guardarComisionesPagadas(){
   const revisionManual=window._comisPagadasManual||[];
   if(!autoAplicables.length&&!revisionManual.length){alert('No hay nada que guardar.');return;}
   for(const r of autoAplicables){
-    const {error}=await sb.from('suscripciones_cartera').update({
-      estado:'renovada',
-      fecha_ultima_renovacion:r.fechaUltimaRenovacion,
-      ...(r.fechaProximaRenovacion?{fecha_proxima_renovacion:r.fechaProximaRenovacion}:{})
-    }).eq('id',r.suscId);
+    // El portal manda en las fechas: un pago viejo nunca las regresa hacia atrás.
+    const s0=(window._cartSuscripciones||[]).find(x=>x.id===r.suscId)||{}, up={};
+    if(r.fechaUltimaRenovacion>(s0.fecha_ultima_renovacion||'')) up.fecha_ultima_renovacion=r.fechaUltimaRenovacion;
+    if(r.fechaProximaRenovacion&&r.fechaProximaRenovacion>(s0.fecha_proxima_renovacion||'')) up.fecha_proxima_renovacion=r.fechaProximaRenovacion;
+    if((up.fecha_proxima_renovacion||s0.fecha_proxima_renovacion||'')>=todayLocal()) up.estado='renovada';
+    if(!Object.keys(up).length) continue;
+    const {error}=await sb.from('suscripciones_cartera').update(up).eq('id',r.suscId);
     if(error){alert(`Error al actualizar ${r.cliente}: ${error.message}`);return;}
   }
   // Jp, 2026-10-21: antes estos casos se perdían al cerrar el modal — ahora
@@ -21880,7 +21925,7 @@ async function renderDirectorGeneral(){
     gSafe(gAll('pipeline_vendedor','estatus,monto_total,subtotal',q=>q.eq('anio',y).eq('mes',m).in('estatus',['Cerrada-Ganada','Cerrado-Ganado'])),[]),
     gSafe(gAll('solicitudes_factura','id,estado,devuelta_motivo,created_at,pago_validado,factura_folio',q=>q.in('estado',['solicitada','pendiente_pago','pago_validado'])),[]),
     gSafe(gAll('clientes_polizas','id,estatus,fecha_inicio,fecha_vencimiento,horas_totales,horas_consumidas,resguardo_periodicidad_dias_override,polizas_catalogo(categoria,resguardo_periodicidad_dias)',q=>q.neq('estatus','CERRADA')),[]),
-    gSafe(gAll('suscripciones_cartera','estado,fecha_proxima_renovacion,alerta_posible_perdida,por_validar'),[]),
+    gSafe(gAll('suscripciones_cartera','estado,fecha_proxima_renovacion,alerta_posible_perdida,por_validar',q=>q.eq('historico',false).not('sin_costo','is',true)),[]),
     gSafe(gAll('academia_generaciones','id,clave,fecha_fin,archivado_manual,curso:curso_id(modalidad,tipo)'),[]),
     gSafe(gAll('academia_inscripciones','id,created_at,generacion_id,estatus_final,atendido_at,origen',q=>q.eq('origen','facturacion').is('atendido_at',null)),[]),
     gSafe(gAll('circulo_membresias','estado,fecha_vencimiento',q=>q.eq('estado','activa')),[]),
@@ -23941,7 +23986,7 @@ async function renderTeleClientes(){
   // ¿cuánto lleva sin que nadie lo contacte?
   const [{data:clientes},{data:suscripciones},{data:vendedoresList}]=await Promise.all([
     sb.from('clientes_cartera').select('*,cliente_padre:cliente_padre_id(id,razon_social,num_cliente)').in('id',ids).order('razon_social'),
-    sb.from('suscripciones_cartera').select('*').in('cliente_id',ids),
+    sb.from('suscripciones_cartera').select('*').in('cliente_id',ids).eq('historico',false),
     sb.from('usuarios').select('id,nombre')
   ]);
   // Jp, 2026-11-18: el contexto se pide APARTE y por lotes. Con una campaña de
@@ -23978,12 +24023,12 @@ async function renderTeleClientes(){
     const llam=(llamTodas||[]).filter(l=>l.cliente_id===cl.id);
     return {
       ...cl,
-      _suscripciones:(suscripciones||[]).filter(s=>s.cliente_id===cl.id),
+      _suscripciones:(suscripciones||[]).filter(s=>s.cliente_id===cl.id&&!s.historico),
       _ctx:cuentaContexto(cl,sis,ops,proy,llam)
     };
   });
   window._cartClientes=clientesList;
-  window._cartSuscripciones=suscripciones||[];
+  window._cartSuscripciones=(suscripciones||[]).filter(s=>!s.historico);
   window._carteraVendedores=vendedoresList||[];
   window._teleCampActiva=campActiva;
 
@@ -45993,6 +46038,17 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'suscripciones-nuevas-2026-12-28',
+    titulo:'Suscripciones: más claro y con histórico',
+    roles:['vendedor','director','administracion'],
+    texto:{
+      vendedor:'Ahora cada serie dice su versión, por ejemplo "NOI 11 · suscripción semestral". Si tu cliente cambió de versión o ya la dejó, usa "📦 Al histórico" y deja de salir en tus pendientes. En la ficha del cliente también ves sus compras de timbres.',
+      director:'Suscripciones quedó con 3 botones: 📥 Portal del distribuidor, 💳 Comisiones pagadas y 🔎 Comparar con la marca. Los timbres ya no salen como series y los NOI Asistente de regalo se cuentan aparte.',
+      administracion:'Suscripciones quedó con 3 botones: 📥 Portal del distribuidor, 💳 Comisiones pagadas y 🔎 Comparar con la marca. Los timbres ya no salen como series y los NOI Asistente de regalo se cuentan aparte.',
+    },
+    doc:'b2c3d4e5-f6a7-4b81-9c02-d3e4f5a6b719',
+  },
   {
     id:'licencias-antivirus-office-2026-12-28',
     titulo:'Nuevo: cotiza antivirus y Microsoft 365',
