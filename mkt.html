@@ -183,7 +183,7 @@ async function renderComunicados(){
   const {data,error}=await sb.from('comunicados').select('*').order('fecha_sugerida').order('grupo',{ascending:false});
   if(error){ root.innerHTML='<div class="center card">No se pudieron cargar los comunicados: '+esc(error.message)+'</div>'; return; }
   _com=data||[];
-  root.innerHTML=`<div style="margin-bottom:14px;"><div style="font-size:20px;font-weight:700;">✉️ Comunicados</div>
+  root.innerHTML=`<div style="margin-bottom:14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;"><div style="font-size:20px;font-weight:700;">✉️ Comunicados</div>${comBtn('👥 Clientes por póliza','comListas()')}</div>
     <div class="muted" style="font-size:13px;">Correos para clientes y para el equipo. Sigue los pasos en orden: nada se envía hasta que lo programes.</div></div>`
     +_com.map((c,i)=>{ const f=c.fecha_sugerida; return ((!i||_com[i-1].fecha_sugerida!==f)&&f?`<div style="font-size:13px;font-weight:700;color:var(--text2);margin:20px 0 9px;">${esc(String(c.titulo).split(' · ')[0])} · ${fFecha(f)}</div>`:'')+comTarjeta(c); }).join('');
 }
@@ -293,6 +293,33 @@ async function comHacerlo(clave){
     if(!p.ok) return fin(comMal(p.error)+(fallas.length?`<div class="muted" style="font-size:12px;margin-top:8px;">${fallas.slice(0,5).map(f=>esc(f.correo+': '+f.error)).join('<br>')}</div>`:''));
     fin(`<div style="font-size:14px;line-height:1.6;">✓ Quedó programado para el <b>${comHora(para.toISOString())}</b>. Le llega a <b>${p.destinatarios}</b> personas.</div>${p.no_cargados.length?`<div class="muted" style="font-size:12px;margin-top:8px;">No se pudieron cargar: ${p.no_cargados.map(esc).join(', ')}</div>`:''}`);
   }catch(e){ fin(comMal('Algo falló: '+(e?.message||e))); }
+}
+// ─── Clientes por nivel de póliza (Jp, 2026-12-29) ─────────────────────────
+// Se arma al abrirla con lo que haya en ese momento: no hay lista que actualizar.
+let _comG=null;
+const COM_G={N1:['N1','Elite y Aliado'],N2:['N2','Infinito'],N3:['N3','Mi Empresa'],N4:['N4','Profesionista'],N5:['N5','Emprendedor'],OTRAS:['Otras','Sin nivel'],RESG:['Resguardo','Solo resguardo'],VENC:['Vencidas','Sin renovar'],CURSOS:['Alumnos','Cursos desde 2026']};
+async function comListas(){
+  comVentana('👥 Clientes por póliza',COM_GIRA+'Armando las listas…</div>','860px');
+  const j=await comApi('listas',{}); const c=document.getElementById('comCuerpo'); if(!c) return;
+  if(!j.ok){ c.innerHTML=comMal(j.error); return; }
+  _comG={...j,ver:Object.keys(COM_G).find(k=>j.grupos[k]),q:''}; comPintaG();
+}
+function comFilasG(){ const q=_comG.q.toLowerCase(); return (_comG.grupos[_comG.ver]||[]).filter(x=>!q||[x.quien,x.correo,x.poliza,x.vendedor].join(' ').toLowerCase().includes(q)); }
+function comPintaG(){
+  const g=_comG,c=document.getElementById('comCuerpo'); if(!c) return;
+  c.innerHTML=`<div class="muted" style="font-size:13px;margin-bottom:12px;">Cada cliente sale una vez, en su nivel más alto. La lista se arma sola cada vez que la abres.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">${Object.keys(COM_G).filter(k=>g.grupos[k]).map(k=>`<button onclick="_comG.ver='${k}';comPintaG()" style="flex:1;min-width:96px;text-align:left;background:${g.ver===k?'#E6F4F1':'#fff'};border:1px solid ${g.ver===k?'var(--teal-d)':'rgba(13,34,64,.15)'};border-radius:10px;padding:9px 11px;cursor:pointer;font-family:Inter,sans-serif;"><div style="font-size:12px;font-weight:700;color:var(--text);">${COM_G[k][0]}</div><div style="font-size:20px;font-weight:700;color:${k==='VENC'?'#C0392B':'var(--teal-d)'};">${g.grupos[k].length}</div><div style="font-size:11px;color:var(--text2);">${COM_G[k][1]}</div></button>`).join('')}</div>
+    ${g.ver==='VENC'?`<div class="muted" style="font-size:12.5px;margin-bottom:10px;">Su póliza ya venció. Siguen recibiendo comunicados ${g.gracia} días, por si renuevan; después salen solos. Si renuevan, regresan solos.</div>`:''}
+    <div style="display:flex;gap:9px;margin-bottom:10px;flex-wrap:wrap;"><input id="comGQ" placeholder="Buscar cliente, correo o vendedor" value="${esc(g.q)}" oninput="_comG.q=this.value;comPintaGF()" style="flex:1;min-width:200px;padding:9px 11px;border:1px solid rgba(13,34,64,.2);border-radius:9px;font:14px Inter,sans-serif;">${comBtn('📋 Copiar para Excel','comCopiaG(this)')}</div>
+    <div id="comGF" style="max-height:44vh;overflow:auto;"></div>`;
+  comPintaGF();
+}
+function comPintaGF(){
+  document.getElementById('comGF').innerHTML=comFilasG().map(x=>{ const v=x.vence&&x.vence<_comG.hoy; return `<div style="display:flex;justify-content:space-between;gap:12px;padding:9px 2px;border-top:1px solid var(--border);font-size:13px;"><div style="min-width:0;overflow-wrap:anywhere;"><b>${esc(x.quien||'Sin nombre')}</b><br>${x.correo?`<span class="muted">${esc(x.correo)}</span>`:'<span style="color:#C0392B;">Sin correo: no le llegan los comunicados</span>'}${x.no_contactar?'<br><span style="color:#B7791F;">Marcado como no contactar</span>':''}</div>${x.poliza?`<div style="text-align:right;flex:none;max-width:45%;"><b>${esc(x.poliza)}</b><br><span style="color:${v?'#C0392B':'var(--text2)'};">${x.vence?(v?'Venció el ':'Vence el ')+x.vence.split('-').reverse().join('/'):''}</span>${x.vendedor?`<br><span class="muted">${esc(x.vendedor)}</span>`:''}</div>`:''}</div>`; }).join('')||'<div class="muted" style="padding:16px 2px;font-size:13px;">Nadie en esta lista.</div>';
+}
+async function comCopiaG(btn){
+  const limpio=t=>String(t||'').replace(/[\t\r\n]+/g,' '), t=['Lista\tCliente\tCorreo\tTeléfono\tPóliza\tVence\tVendedor',...comFilasG().map(x=>[COM_G[_comG.ver][0],x.quien,x.correo,x.telefono,x.poliza,x.vence,x.vendedor].map(limpio).join('\t'))].join('\n');
+  try{ await navigator.clipboard.writeText(t); btn.textContent='✓ Copiada. Pégala en Excel'; }catch(e){ btn.textContent='No se pudo copiar'; }
 }
 // ─── Resultados de cada comunicado (Jp, 2026-12-29) ─────────────────────────
 let _comRes=null;

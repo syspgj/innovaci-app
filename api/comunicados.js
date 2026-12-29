@@ -14,6 +14,7 @@
 //   estado     { clave }                    -> estado real en Resend
 //   cancelar   { clave }                    -> cancela uno programado
 //   resultados { clave }                    -> a quién le llegó, rebotes, spam y bajas
+//   listas     {}                           -> clientes por nivel de atención y alumnos
 //   activar_resultados {}                   -> crea el aviso de Resend (una sola vez)
 // NUNCA devuelve ni imprime claves.
 
@@ -267,8 +268,16 @@ function correoDe(t) {
 }
 
 // ---------------------------------------------------------------- a quién
+// Jp, 2026-12-29: la lista se arma con lo que haya en la app cada vez. Las
+// pólizas nuevas y renovadas entran solas desde el CRM, pero a quien no renueva
+// nadie le cambia el estatus: sale solo a los 30 días de vencida su póliza.
+const GRACIA_DIAS = 30;
+const hoyMx = () => new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10);
+const haceDias = (n) => new Date(Date.parse(hoyMx() + 'T00:00:00Z') - n * 86400000).toISOString().slice(0, 10);
+const siguePoliza = (p) => !p.fecha_vencimiento || p.fecha_vencimiento >= haceDias(GRACIA_DIAS);
+
 async function listaPolizas() {
-  const pol = await sbTodo('clientes_polizas?estatus=eq.VIGENTE&select=id,cliente_nombre,contacto_correo,cuenta:clientes_cartera!cliente_cartera_id(razon_social,contacto_principal,correo_principal,email,no_contactar)');
+  const pol = (await sbTodo('clientes_polizas?estatus=eq.VIGENTE&select=id,cliente_nombre,contacto_correo,fecha_vencimiento,cuenta:clientes_cartera!cliente_cartera_id(razon_social,contacto_principal,correo_principal,email,no_contactar)')).filter(siguePoliza);
   const m = new Map(); let sinCorreo = 0;
   for (const p of pol) {
     const c = p.cuenta || {};
@@ -283,6 +292,31 @@ async function listaPolizas() {
     else if (nombre && ya.nombre && ya.nombre !== nombre) ya.nombre = ''; // un correo para dos personas
   }
   return { filas: [...m.values()], sinCorreo };
+}
+// Una fila por cliente, en el nivel más alto de sus pólizas vigentes.
+async function listasPorNivel() {
+  const [pol, cur] = await Promise.all([
+    sbTodo('clientes_polizas?estatus=eq.VIGENTE&select=id,cliente_nombre,cliente_cartera_id,contacto_correo,contacto_telefono,vendedor,fecha_vencimiento,plan:polizas_catalogo!poliza_catalogo_id(nombre,categoria,prioridad_codigo),cuenta:clientes_cartera!cliente_cartera_id(razon_social,correo_principal,email,no_contactar)'),
+    listaCursos(),
+  ]);
+  const hoy = hoyMx(), m = new Map();
+  for (const p of pol) {
+    const c = p.cuenta || {}, k = p.cliente_cartera_id || plano(p.cliente_nombre).toUpperCase(), plan = p.plan || {};
+    const x = m.get(k) || m.set(k, { quien: c.razon_social || p.cliente_nombre || '', correo: '', telefono: '', vendedor: '', no_contactar: !!c.no_contactar, pols: [] }).get(k);
+    x.correo = x.correo || correoDe(p.contacto_correo) || correoDe(c.correo_principal) || correoDe(c.email);
+    x.telefono = x.telefono || p.contacto_telefono || ''; x.vendedor = x.vendedor || p.vendedor || '';
+    x.pols.push({ nombre: plan.nombre || 'Sin plan', vence: p.fecha_vencimiento, viva: !p.fecha_vencimiento || p.fecha_vencimiento >= hoy, grupo: plan.categoria === 'RESGUARDO' ? 'RESG' : plan.prioridad_codigo || 'OTRAS' });
+  }
+  const orden = ['N1', 'N2', 'N3', 'N4', 'N5', 'OTRAS', 'RESG'], g = {};
+  for (const x of m.values()) {
+    const vivas = x.pols.filter((p) => p.viva), usa = vivas.length ? vivas : x.pols;
+    usa.sort((a, b) => orden.indexOf(a.grupo) - orden.indexOf(b.grupo));
+    const { pols, ...d } = x;
+    (g[vivas.length ? usa[0].grupo : 'VENC'] = g[vivas.length ? usa[0].grupo : 'VENC'] || []).push({ ...d, poliza: [...new Set(usa.map((p) => p.nombre))].join(' + '), vence: usa[0].vence });
+  }
+  g.CURSOS = cur.filas.map((x) => ({ quien: x.quien, correo: x.correo, telefono: '', vendedor: '', poliza: '', vence: null }));
+  for (const k of Object.keys(g)) g[k].sort((a, b) => a.quien.localeCompare(b.quien, 'es'));
+  return g;
 }
 async function listaCursos() {
   const [ins, ped] = await Promise.all([
@@ -473,6 +507,7 @@ export default async function handler(req, res) {
     const u = await director(req);
     if (!u) return mal('Sólo Dirección puede usar los comunicados.', 403);
     const b = req.body && typeof req.body === 'object' ? req.body : JSON.parse(req.body || '{}');
+    if (b.accion === 'listas') return res.status(200).json({ ok: true, grupos: await listasPorNivel(), hoy: hoyMx(), gracia: GRACIA_DIAS });
     if (b.accion === 'activar_resultados') return RESEND ? res.status(200).json(await activarResultados()) : mal('Falta la clave de Resend en Vercel.');
     const clave = String(b.clave || '');
     if (!Object.hasOwn(PLANTILLAS, clave)) return mal('Ese comunicado no existe.', 400);
