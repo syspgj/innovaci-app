@@ -19156,7 +19156,7 @@ async function renovAsignar(clienteId,vid){
   const c=(window._cartClientes||[]).find(x=>x.id===clienteId); if(c) c.vendedor_asignado=vid; uiToast('✓ Vendedor asignado'); renderRenovaciones();
 }
 async function renovAvisoCambiar(on){
-  if(on&&!confirm('Cada mañana, de lunes a sábado, a cada vendedor le llegará un correo con sus clientes por renovar. Tú recibes copia. ¿Lo enciendo?')) return;
+  if(on&&!confirm('Cada mañana, en días laborales (lunes a viernes, sin festivos), a cada vendedor le llegará un correo con sus clientes por renovar. Tú recibes copia. ¿Lo enciendo?')) return;
   const {error}=await sb.from('suscripciones_ajustes').upsert({clave:'aviso_diario',valor:{activo:on},updated_at:new Date().toISOString(),updated_por:userProfile.nombre},{onConflict:'clave'});
   if(error){alert(error.message);return;} uiToast(on?'🔔 Correo diario encendido':'🔕 Correo diario apagado'); renderRenovaciones();
 }
@@ -19359,7 +19359,7 @@ async function regresarDeHistorico(suscId){
 }
 function fcHistoricoHtml(lista){
   if(!lista.length) return '<div style="font-size:12px;color:var(--text3);font-style:italic;">Aún no hay series en el histórico.</div>';
-  const tag={reemplazada:['🔁 Cambió de versión','#8E44AD'],perdida:['❌ La dejó','#C0392B']};
+  const tag={reemplazada:['🔁 Cambió de versión','#8E44AD'],perdida:['❌ La dejó','#C0392B'],licencia:['💿 Licencia comprada','#126F9B']};
   return lista.map(s=>{const [t,c]=tag[s.historico_tipo]||['📦 Histórico','#777'];return `<div style="border:1px solid var(--border);border-radius:var(--radsm);padding:10px 12px;margin-bottom:6px;background:#fafafa;">
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><b style="font-size:12px;font-family:'JetBrains Mono',monospace;color:var(--text2);">${solEsc(s.numserie||'—')}</b>
       <span style="font-size:11px;color:var(--text2);">${solEsc(suscDescripcion(s))}</span>
@@ -20620,11 +20620,14 @@ function suscLeerInfoServicio(info){
 function suscAnalizarExcelPortal(filas,todas,clientes,archivo,hoy){
   const N=x=>String(x||'').toUpperCase().replace(/\s/g,'');
   const R={acciones:{},renovadas:[],atrasadas:[],faltantes:[],enHistorico:[],nuevas:[],timbres:[],leidas:0,archivo};
-  const F=new Map(); let ultimo='';
+  const F=new Map(), lic=new Set(), asis=new Set(); let ultimo='';
+  const L=x=>String(x||'').toUpperCase().replace(/[^A-ZÑ&0-9]/g,''), cta=new Map(clientes.map(c=>[c.id,c]));
   filas.forEach(f=>{
     const tipo=String(f['Tipo Servicio']||'').trim().toUpperCase(), i=suscLeerInfoServicio(f['Información del servicio']);
     const ini=parseFechaExcelSerial(f['Contrato']), fin=parseFechaExcelSerial(f['Vigencia']); if(ini&&ini>ultimo&&ini<=hoy) ultimo=ini;
     if(/SELLADO/.test(tipo)||i.paquete){ R.timbres.push({paquete:i.paquete,timbres:(String(f['Servicio']||'').match(/([\d,]+)\s*Timbres/i)||[])[1]||null,rfc:i.rfc||N(f['RFC']),contacto:f['Empresa']||f['Contacto'],fecha:ini}); return; }
+    if(/^LICENC/.test(tipo)&&i.serie) lic.add(i.serie); // compradas: son permanentes, no se pierden ni se renuevan
+    if(/^SUSCRIPCI/.test(tipo)&&/asist/i.test(f['Servicio']||'')){ asis.add(L(f['RFC'])); asis.add(L(f['Empresa'])); }
     if(!/^SUSCRIPCI/.test(tipo)||!i.serie) return; // las licencias de compra única van en "Cárgalas aquí"
     F.set(i.serie,{...i,rfc:N(f['RFC']),ini,fin,producto:String(f['Servicio']||'').trim()||null,empresa:f['Empresa']?String(f['Empresa']).trim():null});
   });
@@ -20640,13 +20643,16 @@ function suscAnalizarExcelPortal(filas,todas,clientes,archivo,hoy){
   todas.forEach(s=>{
     if(!s.numserie) return;
     const f=F.get(N(s.numserie));
+    // NOI Asistente comprado con clave (DASN…): en el portal sale con la serie que eligió el cliente.
+    const c0=cta.get(s.cliente_id);
+    if(!f&&(lic.has(N(s.numserie))||(suscEsAsistente(s)&&[L(s.rfc_reportado),L(c0?.rfc),L(c0?.razon_social)].some(x=>x.length>6&&asis.has(x))))) return;
     if(!f){
       if(!s.historico&&R.fresco&&R.completo&&suscEsAspelSiigoNoi(s)&&!s.alerta_posible_perdida) R.acciones[s.id]={alerta_posible_perdida:true,alerta_posible_perdida_fecha:hoy,alerta_posible_perdida_origen:archivo};
       if(!s.historico&&R.fresco&&R.completo&&suscEsAspelSiigoNoi(s)) R.faltantes.push(s);
       return;
     }
     const p={}, va=(k,v)=>{ if(v&&v!==s[k]) p[k]=v; };
-    va('version',f.version?.replace(/\.0+$/,'')); va('usuarios',f.usuarios); va('empleados',f.empleados); 
+    if(!suscEsAsistente(s)) va('version',f.version?.replace(/\.0+$/,'')); va('usuarios',f.usuarios); va('empleados',f.empleados); 
     // El portal a veces dice "Mensual" en contratos de varios meses: ahí se respeta lo que ya había.
     const largo=f.ini&&f.fin&&(new Date(f.fin)-new Date(f.ini))/86400000>45;
     if(f.plan&&(!s.periodicidad||(f.fin>(s.fecha_proxima_renovacion||'')&&!(f.plan==='mensual'&&largo)))) va('periodicidad',f.plan);
@@ -20671,7 +20677,7 @@ function suscAnalizarExcelPortal(filas,todas,clientes,archivo,hoy){
   filas.forEach(f=>{
     const r=N(f['RFC']); if(!r||ya.has(r)) return; const c=clientes.find(x=>N(x.rfc)===r&&!x.fusionada_en_id); if(!c) return; ya.add(r);
     const p={}, va=(k,v)=>{ v=String(v||'').trim(); if(v&&!String(c[k]||'').trim()) p[k]=v; };
-    const ms=String(f['Email']||'').split(/[,;\s]+/).filter(x=>/@/.test(x)), d=String(f['Dirección']||'');
+    const ms=String(f['Email']||'').split(/[,;\s]+/).filter(x=>/@/.test(x)&&!/@innovaci\.com/i.test(x)), d=String(f['Dirección']||'');
     va('contacto_principal',f['Contacto']); va('telefono',f['Teléfono']); va('correo_principal',ms[0]); if(ms[1]) va('otro_correo',ms[1]);
     if(!String(c.direccion_calle||'').trim()){ va('direccion_calle',(d.match(/Calle\s+(.*?),\s*Colonia/i)||[])[1]); va('direccion_colonia',(d.match(/Colonia\s+(.*?),/i)||[])[1]); va('direccion_cp',(d.match(/C\.?P\.?\s*(\d{5})/i)||[])[1]); }
     if(Object.keys(p).length) R.contactos.push({id:c.id,p});
@@ -44024,6 +44030,7 @@ async function solAcadCerrarInscritoAuto(rows){
       .select('id,shopify_pedido_id,origen_solicitud_id,created_at')
       .in('shopify_pedido_id',pedIds);
     if(!ins||!ins.length) return;
+    const porAvisar=[];
     const porPedido={};
     ins.forEach(i=>{ if(i.shopify_pedido_id) (porPedido[i.shopify_pedido_id]=porPedido[i.shopify_pedido_id]||[]).push(i); });
     for(const r of pend){
@@ -44036,6 +44043,20 @@ async function solAcadCerrarInscritoAuto(rows){
       r.academia=nuevo;
       const sueltas=lista.filter(i=>!i.origen_solicitud_id).map(i=>i.id);
       if(sueltas.length){ try{ await sb.from('academia_inscripciones').update({origen_solicitud_id:r.id}).in('id',sueltas); }catch(e){} }
+      if(!r.telegram_capacitacion_at) porAvisar.push({r,ids:lista.map(i=>i.id)});
+    }
+    // Jp, 2026-12-29 (pedido #1852): al marcarla aqui como inscrita,
+    // solInscribirAcademia ya no corre y era la unica que avisaba a Capacitacion:
+    // las compras de la tienda se quedaban en "Aun no enviado a Telegram" hasta
+    // que alguien picaba el boton. Se avisa solo UNA vez, en este momento; el
+    // endpoint no repite inscripciones ya avisadas. Si falla, queda el boton.
+    if(porAvisar.length){
+      const {data:sess}=await sb.auth.getSession();
+      const tk=sess?.session?.access_token||'';
+      const envios=porAvisar.map(({r,ids})=>fetch('/api/academia-avisar-asignacion',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+tk},body:JSON.stringify({solicitud_id:r.id,inscripcion_ids:ids})})
+        .then(x=>x.json()).then(j=>{ if(j.ok&&j.enviado_at) r.telegram_capacitacion_at=j.enviado_at; else if(!j.ok) console.warn('Aviso Telegram a Capacitación:',j.error); })
+        .catch(e=>console.warn('Aviso Telegram a Capacitación',e)));
+      await Promise.race([Promise.all(envios),new Promise(ok=>setTimeout(ok,6000))]); // no detiene la lista
     }
   }catch(e){ console.error('solAcadCerrarInscritoAuto',e); }
 }

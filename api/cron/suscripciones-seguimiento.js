@@ -3,9 +3,10 @@
 // Jp, 2026-12-29: "hay que hacerlo frecuentemente y presionar a los vendedores
 // para que serie que no se renueve, contacten al cliente para ver qué pasó".
 //
-// De lunes a sábado, 8:20 a. m. CDMX: un correo a cada vendedor con los clientes
+// En días laborales (lunes a viernes, sin festivos), 8:20 a. m. CDMX: un correo a cada vendedor con los clientes
 // que tienen que pagar y a los que todavía no les habla (o ya les toca volver a
-// hablar). Primero los de más dinero. Los lunes, resumen a Dirección.
+// hablar). Primero los de más dinero. Los lunes (o martes si el
+// lunes es festivo), resumen a Dirección.
 //
 // SOLO sale si Dirección lo encendió en Suscripciones → 🎯 Renovaciones
 // (suscripciones_ajustes.aviso_diario.activo).
@@ -35,6 +36,16 @@ function mas(f, m, d = 0) {
   x.setUTCDate(x.getUTCDate() + d);
   return x.toISOString().slice(0, 10);
 }
+// Días de descanso obligatorio en México (Ley Federal del Trabajo, art. 74).
+export function esFestivo(f) {
+  const [y, m, d] = f.split('-').map(Number);
+  if (['01-01', '05-01', '09-16', '12-25'].includes(f.slice(5))) return true;
+  const lunesN = (mes, n) => { const w = new Date(Date.UTC(y, mes - 1, 1)).getUTCDay(); return 1 + ((8 - w) % 7) + (n - 1) * 7; };
+  return (m === 2 && d === lunesN(2, 1)) || (m === 3 && d === lunesN(3, 3)) || (m === 11 && d === lunesN(11, 3));
+}
+export const diaSem = (f) => new Date(f + 'T12:00:00Z').getUTCDay();
+export const esLaboral = (f) => diaSem(f) >= 1 && diaSem(f) <= 5 && !esFestivo(f);
+
 async function leer(path) {
   let out = [];
   for (let i = 0; i < 20; i++) {
@@ -114,6 +125,7 @@ export default async function handler(req, res) {
     const aj = Object.fromEntries((await leer('suscripciones_ajustes?select=clave,valor')).map((x) => [x.clave, x.valor]));
     if (!prueba && !(aj.aviso_diario && aj.aviso_diario.activo)) return res.status(200).json({ ok: true, apagado: true });
     const hoy = hoyMx();
+    if (!prueba && !esLaboral(hoy)) return res.status(200).json({ ok: true, descanso: true });
     const [S, C, U, Z] = await Promise.all([
       leer('suscripciones_cartera?historico=eq.false&select=*&order=id'), leer('clientes_cartera?select=id,razon_social,rfc,vendedor_asignado,telefono,telefono_whatsapp&order=id'),
       leer('usuarios?activo=eq.true&select=id,nombre,email,rol'), leer('suscripciones_sistemas?select=id,clave')]);
@@ -132,7 +144,8 @@ export default async function handler(req, res) {
         enviados.push(usr[k].nombre);
       } catch (e) { errores.push(`${usr[k].nombre}: ${e.message}`); }
     }
-    if (prueba || new Date(hoy + 'T12:00:00Z').getUTCDay() === 1) { try { await correo(JP, `${prueba ? '[EJEMPLO] ' : ''}📊 Renovaciones: cómo va cada vendedor`, htmlResumen(g, avisoViejo)); } catch (e) { errores.push(e.message); } }
+    const tocaResumen = diaSem(hoy) === 1 || (diaSem(hoy) === 2 && esFestivo(mas(hoy, 0, -1)));
+    if (prueba || tocaResumen) { try { await correo(JP, `${prueba ? '[EJEMPLO] ' : ''}📊 Renovaciones: cómo va cada vendedor`, htmlResumen(g, avisoViejo)); } catch (e) { errores.push(e.message); } }
     return res.status(200).json({ ok: !errores.length, enviados, error: errores.join(' · ') || undefined });
   } catch (e) { return res.status(200).json({ ok: false, error: String((e && e.message) || e) }); }
 }
