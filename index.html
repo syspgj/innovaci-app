@@ -8905,6 +8905,17 @@ function solMatchSoftware(concepto){
 async function lswCrearCompra(r){
   await lswCargar();
   const its=lswDeConcepto(r.concepto); if(!its.length) return '';
+  // Segundo candado (Jp, 2026-12-30): si lo cobrado alcanza para más piezas que las del concepto, manda lo cobrado.
+  const revisa=[];
+  if(r.pipeline_vendedor_id) try{
+    const {data:n}=await sb.from('pipeline_vendedor').select('producto,tipo_servicio,subtotal,partidas').eq('id',r.pipeline_vendedor_id).maybeSingle();
+    const ps=Array.isArray(n?.partidas)?n.partidas.filter(p=>p&&p.producto):[];
+    if(n&&ps.every(p=>Number(p.subtotal)>0)){
+      const todas=[{producto:n.producto,subtotal:Number(n.subtotal)-ps.reduce((a,p)=>a+Number(p.subtotal),0)},...ps];
+      its.forEach(l=>{ const sub=todas.filter(p=>_lswN(p.producto)===_lswN(l.x.nombre)).reduce((a,p)=>a+Number(p.subtotal),0), u=pipeUnidadesEn(sub,l.x.precio/1.16);
+        if(u>l.cant){ l.cant=u; revisa.push(`Son ${u} de ${l.x.nombre} según lo que se cobró: confírmalo con el vendedor.`); } });
+    }
+  }catch(e){ console.error('cantidad por lo cobrado',e); }
   const {data:ya,error:eY}=await sb.from('compras_solicitudes').select('folio').eq('solicitud_factura_id',r.id).eq('es_licencia',true).neq('estado','cancelada').limit(1);
   if(eY) throw eY;
   if(ya&&ya.length) return `🛒 La compra de la licencia ya existía: ${ya[0].folio}.`;
@@ -8912,7 +8923,7 @@ async function lswCrearCompra(r){
   const {data:pv}=await sb.from('proveedores').select('id').eq('nombre',provs[0]).eq('activo',true).limit(1);
   const partidas=its.map(l=>({cantidad:l.cant,descripcion:l.x.nombre,codigo:l.x.codigo,sku:l.x.L.sku||null,url:l.x.L.url||null,costo_unitario:Number(l.x.L.costo)||0,familia:l.x.L.familia,anios:lswAnios(l.x)}));
   const monto=Math.round(partidas.reduce((a,p)=>a+p.costo_unitario*p.cantidad,0)*100)/100;
-  const notas=['Se creó sola al facturar. El costo es estimado: confírmalo al comprar.',r.pago_validado?'':'⚠️ El pago del cliente todavía no está validado.',provs.length>1?'Se compra en dos lugares: '+its.map(l=>l.x.L.marca+' en '+(l.x.L.proveedor||'Cyberpuerta')).join(', ')+'.':'',...new Set(its.map(l=>l.x.L.aviso||''))].filter(Boolean).join(' ');
+  const notas=[...revisa,'Se creó sola al facturar. El costo es estimado: confírmalo al comprar.',r.pago_validado?'':'⚠️ El pago del cliente todavía no está validado.',provs.length>1?'Se compra en dos lugares: '+its.map(l=>l.x.L.marca+' en '+(l.x.L.proveedor||'Cyberpuerta')).join(', ')+'.':'',...new Set(its.map(l=>l.x.L.aviso||''))].filter(Boolean).join(' ');
   const {data,error}=await sb.from('compras_solicitudes').insert({solicitud_factura_id:r.id,pipeline_vendedor_id:r.pipeline_vendedor_id||null,cliente_cartera_id:r.cliente_cartera_id||null,cliente_nombre:r.cliente_nombre,
     vendedor_id:r.vendedor_id,vendedor_nombre:r.vendedor_nombre,proveedor_id:pv&&pv[0]?pv[0].id:null,partidas,monto,es_licencia:true,crm_link:r.crm_link||null,notas,
     created_by:userProfile?.id||currentUser?.id,created_por_nombre:userProfile?.nombre||''}).select('*, proveedor:proveedor_id(nombre)').single();
@@ -12573,8 +12584,9 @@ function catProyElegir(){
 function pipePreciosHtml(sub,listaGuardada,id){
   const st="padding:6px 9px;border:1px solid var(--border);border-radius:var(--radsm);font-size:12px;width:100%;box-sizing:border-box;text-align:right;";
   const et="font-size:10px;color:var(--text3);font-weight:600;margin-bottom:2px;";
-  return `<div ${id?`id="${id}" `:''}class="pPartidaPrecios" ${listaGuardada?`data-listaguardada="${listaGuardada}"`:''} style="display:grid;grid-template-columns:1.1fr 0.8fr 1.1fr;gap:7px;align-items:end;margin-top:6px;">
-    <div><div style="${et}">Precio de lista</div><input class="ptLista" type="number" step="0.01" min="0" value="${listaGuardada||''}" placeholder="0.00" oninput="pipeListaCambio(this.closest('.pPartidaPrecios'))" style="${st}"></div>
+  return `<div ${id?`id="${id}" `:''}class="pPartidaPrecios" ${listaGuardada?`data-listaguardada="${listaGuardada}"`:''} style="display:grid;grid-template-columns:0.6fr 1.1fr 0.8fr 1.1fr;gap:7px;align-items:end;margin-top:6px;">
+    <div><div style="${et}">Cantidad</div><input class="ptCant" type="number" step="1" min="1" max="200" value="1" oninput="pipeCantCambio(this.closest('.pPartidaPrecios'))" title="Cuántas licencias, paquetes o servicios iguales vendes" style="${st}"></div>
+    <div><div style="${et}">Precio de lista c/u</div><input class="ptLista" type="number" step="0.01" min="0" value="${listaGuardada||''}" placeholder="0.00" oninput="pipeListaCambio(this.closest('.pPartidaPrecios'))" style="${st}"></div>
     <div class="ptDescWrap"><div style="${et}">Descuento %</div><input class="ptDesc" type="number" step="0.1" min="0" max="100" placeholder="0" oninput="pipeSubDesdeDesc(this.closest('.pPartidaPrecios'))" style="${st}"></div>
     <div><div style="${et}">Subtotal (sin IVA)</div><input class="ptMonto" type="number" step="0.01" min="0" value="${sub||''}" placeholder="0.00" oninput="pipeSubCambio(this.closest('.pPartidaPrecios'))" style="${st}"></div>
     <div class="ptDescNota" style="grid-column:1/-1;font-size:10px;margin-top:-2px;"></div>
@@ -12594,6 +12606,30 @@ function pipeListaCatalogo(sc){
   const l=catProyPrecio(tipo,nombre);
   return (l!=null&&l>0)?l:null;
 }
+// Jp, 2026-12-30: cantidad por partida. MARKER GRAPHICS vendió 3 Microsoft 365 en una sola partida y
+// Compras pidió 1. Se escribe la cantidad y al guardar se vuelve una partida por unidad, que es como
+// cuentan Facturación, Compras y las claves.
+function pipeCant(sc){ return Math.max(1,Math.min(200,parseInt(sc?.querySelector('.ptCant')?.value,10)||1)); }
+function pipeCantCambio(sc){
+  if(!sc) return;
+  const u=pipeListaDe(sc), elM=sc.querySelector('.ptMonto'), antes=Number(sc.dataset.cant)||1, n=pipeCant(sc);
+  const sub=parseFloat(elM?.value)||0;
+  sc.dataset.cant=n; if(u) sc.dataset.lista=Math.round(u*n*100)/100;
+  // si el subtotal ya traía el total de las n unidades, se respeta; si no, se multiplica
+  if(sub>0&&!(u&&n>1&&antes===1&&pipeUnidadesEn(sub,u)===n)) elM.value=Math.round(sub/antes*n*100)/100;
+  pipeDescDesdeSub(sc); pipeRecalcTotal();
+}
+// ¿El subtotal parece ser de varias unidades? (2 o más veces el precio de lista, con 15% de margen)
+function pipeUnidadesEn(sub,lista){
+  if(!(sub>0)||!(lista>0)) return 1;
+  const n=Math.round(sub/lista); return n>=2&&n<=200&&Math.abs(sub/n/lista-1)<=0.15?n:1;
+}
+function pipePartirEnUnidades(p,n){
+  if(!(n>1)) return [p];
+  const u=p.subtotal!=null?Math.round(p.subtotal/n*100)/100:null, out=[];
+  for(let i=0;i<n;i++) out.push({...p,subtotal:u==null?null:i<n-1?u:Math.round((p.subtotal-u*(n-1))*100)/100});
+  return out;
+}
 // Precio de lista vigente del bloque: el del catálogo, o el que se capturó a mano.
 function pipeListaDe(sc){
   if(!sc) return null;
@@ -12608,9 +12644,9 @@ function pipeListaDe(sc){
 function pipeListaCambio(sc){
   if(!sc) return;
   const v=parseFloat(sc.querySelector('.ptLista')?.value);
-  sc.dataset.lista=(v>0)?v:'';
+  sc.dataset.lista=(v>0)?Math.round(v*pipeCant(sc)*100)/100:'';
   const elM=sc.querySelector('.ptMonto');
-  if(v>0&&elM&&!(parseFloat(elM.value)>0)) elM.value=v;
+  if(v>0&&elM&&!(parseFloat(elM.value)>0)) elM.value=sc.dataset.lista;
   pipeDescDesdeSub(sc);
   pipeRecalcTotal();
 }
@@ -12634,7 +12670,7 @@ function pipePreciosPintar(sc,recalc){
     elL.title='Este producto no tiene precio en el catálogo: captúralo si quieres registrar el descuento';
     if(!(parseFloat(elL.value)>0)){ const g=parseFloat(sc.dataset.listaguardada); if(g>0) elL.value=g; }
   }
-  const lista=(parseFloat(elL.value)>0)?parseFloat(elL.value):null;
+  const lista=(parseFloat(elL.value)>0)?Math.round(parseFloat(elL.value)*pipeCant(sc)*100)/100:null;
   sc.dataset.lista=(lista!=null?lista:'');
   if(lista!=null&&!(parseFloat(elM.value)>0)) elM.value=lista;
   pipeDescDesdeSub(sc);
@@ -12644,7 +12680,9 @@ function pipeDescNota(sc,d,lista,sub){
   const n=sc.querySelector('.ptDescNota'); if(!n) return;
   if(lista==null){ n.innerHTML=sub>0?'<span style="color:var(--text3);">Captura el precio de lista si quieres registrar el descuento aplicado.</span>':''; return; }
   if(!(sub>0)){ n.innerHTML=''; return; }
-  if(d>0.05) n.innerHTML=`<span style="color:#B45309;">Descuento de <b>${fmt(lista-sub)}</b> sobre el precio de lista.</span>`;
+  const _u=pipeCant(sc)===1?pipeUnidadesEn(sub,lista):1;
+  if(_u>1) n.innerHTML=`<span style="color:#B45309;font-weight:700;">⚠️ Ese subtotal parece de ${_u} unidades. Si es así, pon ${_u} en Cantidad.</span>`;
+  else if(d>0.05) n.innerHTML=`<span style="color:#B45309;">Descuento de <b>${fmt(lista-sub)}</b> sobre el precio de lista.</span>`;
   else if(d<-0.05) n.innerHTML=`<span style="color:#1D5FA8;"><b>${fmt(sub-lista)}</b> por arriba del precio de lista.</span>`;
   else n.innerHTML=`<span style="color:#1E8449;">Precio de lista, sin descuento.</span>`;
 }
@@ -12733,18 +12771,30 @@ function pipeRenumerarPartidas(){
 }
 function pipeRepintarPartidas(){ document.querySelectorAll('#pPartidasLista .pPartida').forEach(r=>pipePartidaPintar(r,r.dataset.prod||'')); pipeRenumerarPartidas(); pipePreciosInicial(); }
 function pipeLeerPartidas(){
-  return [...document.querySelectorAll('#pPartidasLista .pPartida')].map(r=>{
+  // Antes de guardar: si un subtotal parece de varias unidades y la cantidad quedó en 1, se pregunta.
+  document.querySelectorAll('#pPartida1Precios,#pPartidasLista .pPartidaPrecios').forEach(sc=>{
+    const n=pipeCant(sc)===1?pipeUnidadesEn(parseFloat(sc.querySelector('.ptMonto')?.value)||0,pipeListaCatalogo(sc)):1; if(n<2) return;
+    const nom=pipeScopeProd(sc).nombre;
+    if(confirm(`"${nom}"\n\nEl subtotal es ${n} veces el precio de lista. ¿Son ${n} unidades?\n\nAceptar = sí, son ${n}\nCancelar = es solo una`)){ sc.querySelector('.ptCant').value=n; sc.dataset.cant=n; }
+  });
+  const sc1=document.getElementById('pPartida1Precios'), n1=pipeCant(sc1), prod1=(document.getElementById('pProducto')?.value||'').trim(), copias=[];
+  if(sc1&&n1>1&&prod1){
+    const sub=parseFloat(sc1.querySelector('.ptMonto')?.value)||null, L=pipeListaDe(sc1);
+    pipePartirEnUnidades({tipo_servicio:document.getElementById('pTipo')?.value||'',producto:prod1,subtotal:sub,precio_lista:L,descuento_pct:(L&&sub)?Math.round((1-sub/n1/L)*1000)/10:null},n1).slice(0,n1-1).forEach(x=>copias.push(x));
+  }
+  return copias.concat([...document.querySelectorAll('#pPartidasLista .pPartida')].map(r=>{
     const sc=r.querySelector('.pPartidaPrecios');
     const sub=parseFloat(r.querySelector('.ptMonto').value)||null;
     const lista=pipeListaDe(sc);
-    return {
+    const n=pipeCant(sc);
+    return pipePartirEnUnidades({
       tipo_servicio:r.querySelector('.ptTipo').value,
       producto:(r.querySelector('.ptInp').value||'').trim(),
       subtotal:sub,
       precio_lista:lista,
-      descuento_pct:(lista&&sub)?Math.round((1-sub/lista)*1000)/10:null,
-    };
-  }).filter(x=>x.producto);
+      descuento_pct:(lista&&sub)?Math.round((1-sub/n/lista)*1000)/10:null,
+    },n);
+  }).flat().filter(x=>x.producto));
 }
 // Jp, 2026-12-03: "valoración y demostración no son un producto, son una
 // etapa de la negociación — ahí no les tendría que pedir producto".
@@ -45259,11 +45309,11 @@ async function srAgregarPartida(pt){
   const row=lista.lastElementChild; pipePartidaPintar(row, pt&&pt.producto!==undefined?pt.producto:undefined);
 }
 function srLeerPartidas(){
-  return [...document.querySelectorAll('#srPartidasLista .pPartida')].map(r=>({
+  return [...document.querySelectorAll('#srPartidasLista .pPartida')].map(r=>pipePartirEnUnidades({
     tipo_servicio:r.querySelector('.ptTipo').value,
     producto:(r.querySelector('.ptInp').value||'').trim(),
     subtotal:parseFloat(r.querySelector('.ptMonto').value)||null,
-  })).filter(x=>x.producto);
+  },pipeCant(r))).flat().filter(x=>x.producto);
 }
 // Jp, 2026-11-28: al corregir una solicitud devuelta por "no coincide la razón
 // social", el vendedor necesitaba poder cambiar a qué razón social se factura.
@@ -46852,6 +46902,17 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'negocios-cantidad-2026-12-30',
+    titulo:'Negocios: ahora cada partida lleva cantidad',
+    roles:['vendedor','telemarketing','director'],
+    texto:{
+      vendedor:'Si vendes 3 licencias iguales, elige el producto y pon 3 en Cantidad. Ya no metas las 3 en un solo subtotal: Compras pedía solo una. Al guardar verás una partida por cada pieza, es normal.',
+      telemarketing:'Si son varias piezas iguales, elige el producto y pon cuántas son en Cantidad. Al guardar verás una partida por cada pieza, es normal.',
+      director:'Las partidas de Negocios ya llevan cantidad, y la compra de licencias revisa que las piezas cuadren con lo cobrado.',
+    },
+    doc:'a1b2c3d4-e5f6-4a70-8b91-c2d3e4f5a608',
+  },
   {
     id:'compras-serie-cda-2026-12-30',
     titulo:'Compras: ya puedes poner la serie y el CDA después',
