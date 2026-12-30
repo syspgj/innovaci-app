@@ -62,10 +62,20 @@ async function correo(to, subject, html, bcc) {
 
 export function toca(s) {
   const v = s.fecha_proxima_renovacion; if (!v) return null;
+  if (s.renta) return v;
   const p = (s.periodicidad || '').toLowerCase(), m = p === 'anual' ? 12 : p === 'semestral' ? 6 : 0;
   if (!m || !s.fecha_ultima_renovacion) return v;
   const x = mas(s.fecha_ultima_renovacion, m);
   return x < v && dif(v, x) <= 62 ? x : v;
+}
+// Series de la empresa que renta un cliente: se le cobran a él, así que le tocan a
+// su vendedor. Igual que rentasPorCobrar en index.html.
+export function conRentas(S, det, enProceso) {
+  return S.map((s) => {
+    const d = det[s.id];
+    if (!s.interna || !d || d.uso !== 'cliente' || !d.cliente_id || ['cancelar', 'suspendida'].includes(d.plan) || enProceso.has(s.numserie)) return s;
+    return { ...s, interna: false, renta: true, sin_costo: false, cliente_id: d.cliente_id, fecha_proxima_renovacion: d.hasta || s.fecha_proxima_renovacion, monto: null, rfc_reportado: null, razon_social_reportada: null };
+  });
 }
 export function pendientes(todas, hoy, rfcDe = {}, nomDe = {}) {
   const n0 = (x) => String(x || '').toUpperCase().replace(/[^A-ZÑ&0-9]/g, '');
@@ -74,8 +84,8 @@ export function pendientes(todas, hoy, rfcDe = {}, nomDe = {}) {
   const pc = {};
   vivas.forEach((s) => llaves(s).forEach((k) => (pc[k] = pc[k] || []).push(s)));
   const nueva = (s) => {
-    if (!s.version || !s.sistema_id || /asist/i.test(s.producto || '')) return false;
-    return llaves(s).flatMap((k) => pc[k]).some((n) => n.id !== s.id && n.sistema_id === s.sistema_id && parseFloat(n.version) > parseFloat(s.version) &&
+    if (s.renta || !s.version || !s.sistema_id || /asist/i.test(s.producto || '')) return false;
+    return llaves(s).flatMap((k) => pc[k]).some((n) => n.id !== s.id && !n.renta && n.sistema_id === s.sistema_id && parseFloat(n.version) > parseFloat(s.version) &&
       (!s.fecha_ultima_renovacion || !n.fecha_ultima_renovacion || n.fecha_ultima_renovacion >= s.fecha_ultima_renovacion));
   };
   const out = [];
@@ -88,7 +98,7 @@ export function pendientes(todas, hoy, rfcDe = {}, nomDe = {}) {
     const seg = s.seg_at && s.seg_at.slice(0, 10) >= mas(t, 0, -45);
     out.push({ s, toca: t, dias, falta: !seg || (s.seg_proximo && s.seg_proximo <= hoy) });
   });
-  return out.sort((a, b) => (b.s.monto || 0) - (a.s.monto || 0) || a.dias - b.dias);
+  return out.sort((a, b) => (b.s.renta ? 1 : 0) - (a.s.renta ? 1 : 0) || (b.s.monto || 0) - (a.s.monto || 0) || a.dias - b.dias);
 }
 
 const CORTO = { NOI: 'NOI', COI: 'COI', SAE: 'SAE', BANCO: 'Banco', PROD: 'PROD', FE: 'FACTURe', CAJA: 'Caja', NOI_ASISTENTE: 'NOI Asistente' };
@@ -99,7 +109,7 @@ function htmlVendedor(nombre, L, cta, sis) {
   const fila = (x) => {
     const c = cta[x.s.cliente_id] || {}, tel = c.telefono_whatsapp || c.telefono;
     const q = `${CORTO[(sis[x.s.sistema_id] || {}).clave] || x.s.producto || ''}${x.s.version ? ' ' + x.s.version : ''}`;
-    return `<div style="padding:11px 0;border-bottom:1px solid #eee;"><div style="font-size:14px;font-weight:700;">${esc(c.razon_social || x.s.razon_social_reportada)} ${x.s.monto ? `<span style="color:#1a7a4a;">${pesos(x.s.monto)}</span>` : ''}</div><div style="font-size:12.5px;color:#5b6b7a;margin-top:2px;">${esc(q)} · ${esc(x.s.numserie)}${tel ? ' · 📱 ' + esc(tel) : ''}</div><div style="font-size:12.5px;margin-top:2px;color:${x.dias < 0 ? '#C0392B' : '#B8740A'};font-weight:700;">${x.dias < 0 ? `Tocaba pagar hace ${-x.dias} días (${fecha(x.toca)})` : x.dias === 0 ? 'Toca pagar hoy' : `Toca pagar en ${x.dias} días (${fecha(x.toca)})`}</div>${x.s.seg_nota ? `<div style="font-size:12px;color:#5b6b7a;margin-top:2px;">Lo último: ${esc(x.s.seg_nota)}</div>` : ''}</div>`;
+    return `<div style="padding:11px 0;border-bottom:1px solid #eee;"><div style="font-size:14px;font-weight:700;">${esc(c.razon_social || x.s.razon_social_reportada)} ${x.s.monto ? `<span style="color:#1a7a4a;">${pesos(x.s.monto)}</span>` : ''}</div><div style="font-size:12.5px;color:#5b6b7a;margin-top:2px;">${x.s.renta ? '🤝 Se la rentamos · ' : ''}${esc(q)} · ${esc(x.s.numserie)}${tel ? ' · 📱 ' + esc(tel) : ''}</div><div style="font-size:12.5px;margin-top:2px;color:${x.dias < 0 ? '#C0392B' : '#B8740A'};font-weight:700;">${x.dias < 0 ? `Tocaba pagar hace ${-x.dias} días (${fecha(x.toca)})` : x.dias === 0 ? 'Toca pagar hoy' : `Toca pagar en ${x.dias} días (${fecha(x.toca)})`}</div>${x.s.seg_nota ? `<div style="font-size:12px;color:#5b6b7a;margin-top:2px;">Lo último: ${esc(x.s.seg_nota)}</div>` : ''}</div>`;
   };
   return marco(`Hoy te toca hablarle a ${f.length} cliente${f.length === 1 ? '' : 's'}`, `${pesos(total)} por renovar`, `<p style="font-size:14px;line-height:1.55;margin:0 0 8px;">Hola ${esc((nombre || '').split(' ')[0])}. Estos clientes tienen que renovar y falta saber qué van a hacer. Háblales y anota en la app qué te dijeron.</p>${top.map(fila).join('')}${f.length > 15 ? `<p style="font-size:12.5px;color:#5b6b7a;">Y ${f.length - 15} más en la app.</p>` : ''}`);
 }
@@ -144,9 +154,11 @@ export default async function handler(req, res) {
     const [S, C, U, Z] = await Promise.all([
       leer('suscripciones_cartera?historico=eq.false&select=*&order=id'), leer('clientes_cartera?select=id,razon_social,rfc,vendedor_asignado,telefono,telefono_whatsapp&order=id'),
       leer('usuarios?activo=eq.true&select=id,nombre,email,rol'), leer('suscripciones_sistemas?select=id,clave')]);
+    const det = Object.fromEntries((await leer('suscripciones_internas?select=*')).map((x) => [x.suscripcion_id, x]));
+    const enProceso = new Set((await leer('compras_solicitudes?aspel=not.is.null&estado=in.(solicitada,autorizada,pagada)&select=aspel')).map((x) => x.aspel.serie).filter(Boolean));
     const cta = Object.fromEntries(C.map((c) => [c.id, c])), usr = Object.fromEntries(U.map((u) => [u.id, u])), sis = Object.fromEntries(Z.map((z) => [z.id, z]));
     const por = {};
-    pendientes(S, hoy, Object.fromEntries(C.map((c) => [c.id, c.rfc])), Object.fromEntries(C.map((c) => [c.id, c.razon_social]))).forEach((x) => { const v = (cta[x.s.cliente_id] || {}).vendedor_asignado; const k = v && usr[v] ? v : 'sin'; (por[k] = por[k] || []).push(x); });
+    pendientes(conRentas(S, det, enProceso), hoy, Object.fromEntries(C.map((c) => [c.id, c.rfc])), Object.fromEntries(C.map((c) => [c.id, c.razon_social]))).forEach((x) => { const v = (cta[x.s.cliente_id] || {}).vendedor_asignado; const k = v && usr[v] ? v : 'sin'; (por[k] = por[k] || []).push(x); });
     const g = Object.entries(por).map(([k, L]) => ({ n: k === 'sin' ? '⚠ Sin vendedor' : usr[k].nombre, t: L.length, m: L.reduce((t, x) => t + (+x.s.monto || 0), 0), f: L.filter((x) => x.falta).length })).sort((a, b) => b.m - a.m);
     const viejo = aj.ultimo_portal && aj.ultimo_portal.fecha ? dif(hoy, aj.ultimo_portal.fecha) : 99, avisoViejo = viejo > 7 ? viejo : 0;
     const enviados = [], errores = [];
@@ -162,7 +174,6 @@ export default async function handler(req, res) {
     const tocaResumen = diaSem(hoy) === 1 || (diaSem(hoy) === 2 && esFestivo(mas(hoy, 0, -1)));
     if (prueba || tocaResumen) { try {
       const seg = await leer(`suscripciones_seguimiento?created_at=gte.${mas(hoy, 0, -7)}&select=cliente_id,resultado,nota,usuario_nombre,created_at&order=created_at.desc`);
-      const det = Object.fromEntries((await leer('suscripciones_internas?select=*')).map((x) => [x.suscripcion_id, x]));
       const extra = htmlExtra(seg, cta, propiasPorVer(S, det, hoy));
       await correo(JP, `${prueba ? '[EJEMPLO] ' : ''}📊 Renovaciones: cómo va cada vendedor`, htmlResumen(g, avisoViejo, extra)); } catch (e) { errores.push(e.message); } }
     return res.status(200).json({ ok: !errores.length, enviados, error: errores.join(' · ') || undefined });
