@@ -69,6 +69,7 @@ export default async function handler(req, res) {
       const que = partidas.map((x) => `${x.cantidad || 1} ${x.descripcion || ''}`).join('\n');
       const A = {
         solicitada: ['🛒 RENTA O SISTEMA ASPEL ' + (c.folio || ''), '', MOV[c.aspel.movimiento] || '', que, '', `Cliente: ${c.cliente_nombre || '—'}`, serie ? `Serie: ${serie}` : null, v.factura_folio ? `Venta: ${(v.factura_serie || '') + v.factura_folio} · ${mxn(v.monto_total)}` : null, c.notas ? `Nota: ${c.notas}` : null, '', `Solicita: ${c.created_por_nombre || c.vendedor_nombre || '—'}. Contéstala en Innovaci OS › Finanzas › Compras.`],
+        datos: ['🔑 YA ESTÁN LA SERIE O EL CDA', '', `${c.folio || ''} · ${c.cliente_nombre || '—'}`, serie ? `Serie: ${serie}` : 'Falta la serie.', c.aspel.cda ? 'El CDA está en la app.' : 'Falta el CDA.', '', 'Contéstala en Innovaci OS › Finanzas › Compras.'],
         recibida: ['✅ YA ESTÁ LISTA', '', `${c.folio || ''} · ${c.cliente_nombre || '—'}`, que, '', `Los datos están en Innovaci OS › Compras. ${c.vendedor_nombre || 'El vendedor'} le avisa al cliente.`],
         entregada: ['🚚 ENTREGADA AL CLIENTE', '', `${c.folio || ''} · ${c.cliente_nombre || '—'}`, `Entregó: ${c.entregada_por || '—'}.`],
       }[estado];

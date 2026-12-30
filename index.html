@@ -34956,7 +34956,7 @@ async function comCargar(){
     sb.from('compras_solicitudes').select('*, proveedor:proveedor_id(nombre,rfc,banco,cuenta,clabe,contacto_nombre,contacto_correo), venta:solicitud_factura_id(factura_serie,factura_folio,monto_total,concepto)').order('created_at',{ascending:false}).limit(200),
     sb.from('proveedores').select('*').eq('activo',true).order('nombre'),
   ]);
-  _comRows=rows||[]; _comProv=prov||[];
+  _comRows=comAspelNorm(rows)||[]; _comProv=prov||[];
 }
 function comMargen(c){
   const v=Number(c.venta&&c.venta.monto_total)||0, m=Number(c.monto)||0;
@@ -34999,7 +34999,7 @@ async function renderComprasVendedor(){
     // TODAS las ventas cobradas y la lista era inservible.
     sb.from('catalogo_items').select('nombre,codigo').eq('requiere_compra',true),
   ]);
-  _comRows=compras||[]; _comProv=prov||[];
+  comAspelNorm(compras); _comRows=compras||[]; _comProv=prov||[];
   window._comReqNombres=(reqCompra||[]).map(x=>x.nombre).filter(Boolean);
   window._comReqLic=(reqCompra||[]).filter(x=>/^LIC-/.test(x.codigo||'')).map(x=>x.nombre);
   _solRows=ventas||[];   // comNuevaModal lee de aquí
@@ -35085,6 +35085,7 @@ function comTarjeta(c){
   const btn=(t,fn,bg)=>`<button onclick="uiUnSoloGuardado(this,function(){return ${fn};})" style="border:${bg?'none':'1px solid var(--border)'};background:${bg||'#fff'};color:${bg?'#fff':'var(--text2)'};border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">${t}</button>`;
   const paso=[];
   if(asp&&c.estado==='solicitada'&&esDir) paso.push(btn('✅ Ya quedó: contestar',`comAspelResponder('${c.id}')`,'#0F766E'));
+  if(asp&&c.estado==='solicitada'&&asp.movimiento!=='renta_nueva'&&(esVend||esDir)){ const falta=!asp.serie||!asp.cda; paso.push(btn(falta?'🔑 Poner serie y CDA':'✏️ Corregir serie o CDA',`comAspelDatos('${c.id}')`,falta?'#7C3AED':'')); }
   if(asp&&c.estado==='recibida'&&esDir) paso.push(btn('✏️ Corregir respuesta',`comAspelResponder('${c.id}')`));
   if(!asp&&c.estado==='solicitada'&&esDir) paso.push(btn('✅ Autorizar',`comAvanzar('${c.id}','autorizada')`,'#1B4D6E'));
   if(c.estado==='autorizada'&&esDir) paso.push(btn('💳 Marcar pagada',`comPagarModal('${c.id}')`,'#7C3AED'));
@@ -35487,6 +35488,33 @@ async function comAspelEnviar(solicitudId){
   alert(`✅ Solicitud ${data.folio} enviada a Dirección.\n\nCuando esté lista te sale un aviso arriba con los datos para tu cliente.`);
   if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor(); else solRefrescar();
 }
+// Jp, 2026-12-30: la serie y el CDA se pueden poner o corregir DESPUÉS de haber pedido, mientras Dirección no conteste.
+function comAspelNorm(rows){ (rows||[]).forEach(c=>{ if(c.aspel&&!c.respuesta&&['autorizada','pagada'].includes(c.estado)) c.estado='solicitada'; }); return rows; } // autorizadas con la versión vieja de la app: siguen por hacer
+function comAspelDatos(id){
+  const c=_comRows.find(x=>x.id===id); if(!c||!c.aspel) return; const a=c.aspel, m=COM_ASPEL[a.movimiento]||{};
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">🔑 Serie y CDA</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px;">${solEsc(c.cliente_nombre||'')} · ${solEsc(c.folio||'')} · ${solEsc(m.t||'')}<br>${(c.partidas||[]).map(p=>`${p.cantidad} × ${solEsc(p.descripcion)}`).join('<br>')}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;">
+      ${solFld('Número de serie',`<input id="cdSerie" autocomplete="off" value="${solEsc(a.serie||'')}" style="${SOL_INPUT_STYLE}text-transform:uppercase;">`)}
+      ${solFld('CDA',`<input id="cdCda" autocomplete="off" value="${solEsc(a.cda||'')}" style="${SOL_INPUT_STYLE}">`)}</div>
+    ${solFld('Foto o PDF donde se vean (opcional)',`<input id="cdArch" type="file" accept="image/*,.pdf" style="font-size:12px;">${a.archivo_path?'<div style="font-size:11px;color:var(--text3);margin-top:3px;">Ya hay un archivo. Si eliges otro, lo cambia.</div>':''}`)}
+    <div style="font-size:11.5px;color:var(--text3);margin-bottom:12px;">Son los datos que el cliente tiene hoy. Si todavía te falta uno, guarda el que tengas y regresa después.</div>
+    <div style="display:flex;gap:8px;"><button onclick="uiUnSoloGuardado(this,function(){return comAspelDatosOk('${id}');})" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Guardar</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`,520);
+}
+async function comAspelDatosOk(id){
+  const c=_comRows.find(x=>x.id===id); if(!c||!c.aspel) return;
+  const v=x=>(document.getElementById(x)?.value||'').trim(), f=document.getElementById('cdArch')?.files?.[0];
+  const a={...c.aspel,serie:v('cdSerie').toUpperCase().replace(/[\s-]/g,'')||null,cda:v('cdCda')||null};
+  if(!a.serie&&!a.cda&&!f) return alert('Pon la serie, el CDA o sube la foto.');
+  if((COM_ASPEL[a.movimiento]||{}).serie&&!a.serie) return alert('Pon el número de serie que hay que renovar.');
+  if(f){ try{ a.archivo_path=await solSubirArchivo(f,id,'datos-aspel'); }catch(e){ return alert('No se pudo subir el archivo: '+(e.message||e)); } }
+  const {data,error}=await sb.from('compras_solicitudes').update({aspel:a,updated_at:new Date().toISOString()}).eq('id',id).is('respuesta',null).select('id');
+  if(error) return alert('No se pudo guardar: '+error.message);
+  if(!data||!data.length) return alert('Dirección ya contestó esta solicitud. Actualiza la pantalla para ver los datos.');
+  c.aspel=a; solCerrarModal(); comAvisarTelegram(id,'datos');
+  if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor(); else renderFinCompras();
+  uiToast('✓ Datos guardados',true);
+}
 // Dirección contesta: ya la renovó o ya la compró.
 function comAspelResponder(id){
   const c=_comRows.find(x=>x.id===id); if(!c||!c.aspel) return;
@@ -35542,7 +35570,7 @@ async function comAspelResponderOk(id){
 function comAspelHtml(c){
   const a=c.aspel; if(!a) return ''; const L=c.respuesta;
   const dato=(l,v)=>v?`<div style="margin-top:4px;">${l}: <span style="font-family:'JetBrains Mono',monospace;font-weight:700;word-break:break-all;">${solEsc(v)}</span> <button data-copia="${solEsc(v)}" onclick="timCopiar(this.dataset.copia)" style="border:1px solid var(--border);background:#fff;border-radius:5px;font-size:10px;padding:1px 7px;cursor:pointer;">Copiar</button></div>`:'';
-  if(!L) return `<div style="background:#f7f5fd;border:1px solid #d5cbf3;border-radius:8px;padding:8px 11px;margin-top:7px;font-size:12px;"><b>${solEsc(COM_ASPEL[a.movimiento]?.t||'')}</b>${dato('Serie',a.serie)}${dato('CDA',a.cda)}<div class="comPropia" data-serie="${solEsc(a.serie||'')}" data-cliente="${c.cliente_cartera_id||''}"></div></div>`;
+  if(!L) return `<div style="background:#f7f5fd;border:1px solid #d5cbf3;border-radius:8px;padding:8px 11px;margin-top:7px;font-size:12px;"><b>${solEsc(COM_ASPEL[a.movimiento]?.t||'')}</b>${dato('Serie',a.serie)}${dato('CDA',a.cda)}${a.movimiento!=='renta_nueva'&&(!a.serie||!a.cda)?`<div style="margin-top:4px;color:#B8740A;font-weight:700;">⚠️ Falta ${!a.serie&&!a.cda?'la serie y el CDA':!a.serie?'la serie':'el CDA'}</div>`:''}${a.archivo_path?`<button onclick="solVerArchivo('${solEsc(a.archivo_path)}')" style="margin-top:6px;border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:6px;padding:4px 11px;font-size:11px;font-weight:700;cursor:pointer;">📎 Ver la foto de los datos</button>`:''}<div class="comPropia" data-serie="${solEsc(a.serie||'')}" data-cliente="${c.cliente_cartera_id||''}"></div></div>`;
   return `<div style="background:#eef6f6;border:1px solid #9fd3d0;border-radius:8px;padding:8px 11px;margin-top:7px;font-size:12px;">🔑 <b>Datos para el cliente</b>${dato('Serie',L.serie)}${dato('CDA',L.cda)}
     ${L.vence?`<div style="margin-top:4px;">Vence el <b>${fmtFecha(L.vence)}</b></div>`:''}${L.mensaje?`<div style="margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere;">${solEsc(L.mensaje)}</div>`:''}
     ${L.archivo_path?`<button onclick="solVerArchivo('${solEsc(L.archivo_path)}')" style="margin-top:7px;border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:6px;padding:4px 11px;font-size:11px;font-weight:700;cursor:pointer;">📎 Ver el archivo</button>`:''}</div>`;
@@ -46824,6 +46852,16 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'compras-serie-cda-2026-12-30',
+    titulo:'Compras: ya puedes poner la serie y el CDA después',
+    roles:['vendedor','director'],
+    texto:{
+      vendedor:'Si pediste una renta o actualización de Aspel y te faltó la serie o el CDA, entra a 🛒 Compras y usa el botón 🔑 Poner serie y CDA. También puedes subir una foto. A Dirección le llega el aviso.',
+      director:'En las rentas y actualizaciones de Aspel, el vendedor ya puede poner o corregir la serie y el CDA después de pedirla. Te llega aviso a Telegram.',
+    },
+    doc:'a1b2c3d4-e5f6-4a70-8b91-c2d3e4f5a608',
+  },
   {
     id:'politicas-comerciales-cotizacion-2026-12-30',
     titulo:'Tus cotizaciones ya llevan las políticas comerciales',
