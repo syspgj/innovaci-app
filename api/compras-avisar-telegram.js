@@ -61,6 +61,24 @@ export default async function handler(req, res) {
     const estado = String(body.estado || c.estado);
     const partidas = Array.isArray(c.partidas) ? c.partidas : [];
 
+    // Rentas y sistemas Aspel: sin costo ni datos de pago; los hace Dirección en el
+    // portal. El CDA no se manda al chat, se ve en la app.
+    const MOV = { renovar: 'Renovar la serie que ya le rentamos', renta_nueva: 'Renta nueva, todavía no tiene serie', actualizar: 'Actualizar su licencia', usuarios: 'Agregar usuarios a su licencia' };
+    if (c.aspel) {
+      const serie = (c.respuesta && c.respuesta.serie) || c.aspel.serie;
+      const que = partidas.map((x) => `${x.cantidad || 1} ${x.descripcion || ''}`).join('\n');
+      const A = {
+        solicitada: ['🛒 RENTA O SISTEMA ASPEL ' + (c.folio || ''), '', MOV[c.aspel.movimiento] || '', que, '', `Cliente: ${c.cliente_nombre || '—'}`, serie ? `Serie: ${serie}` : null, v.factura_folio ? `Venta: ${(v.factura_serie || '') + v.factura_folio} · ${mxn(v.monto_total)}` : null, c.notas ? `Nota: ${c.notas}` : null, '', `Solicita: ${c.created_por_nombre || c.vendedor_nombre || '—'}. Contéstala en Innovaci OS › Finanzas › Compras.`],
+        recibida: ['✅ YA ESTÁ LISTA', '', `${c.folio || ''} · ${c.cliente_nombre || '—'}`, que, '', `Los datos están en Innovaci OS › Compras. ${c.vendedor_nombre || 'El vendedor'} le avisa al cliente.`],
+        entregada: ['🚚 ENTREGADA AL CLIENTE', '', `${c.folio || ''} · ${c.cliente_nombre || '—'}`, `Entregó: ${c.entregada_por || '—'}.`],
+      }[estado];
+      if (!A) return res.status(200).json({ ok: true, omitido: true });
+      const e1 = await enviar(A.filter((x) => x !== null).join('\n'), estado === 'solicitada' ? null : c.telegram_message_id);
+      if (!e1.ok) return res.status(200).json({ ok: false, error: e1.error });
+      if (estado === 'solicitada' && e1.message_id) await sbPatch(`compras_solicitudes?id=eq.${id}`, { telegram_message_id: e1.message_id });
+      return res.status(200).json({ ok: true, message_id: e1.message_id });
+    }
+
     // Primer aviso: todo lo necesario para pagar.
     if (estado === 'solicitada') {
       const L = [];

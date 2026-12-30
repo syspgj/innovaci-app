@@ -8971,13 +8971,13 @@ async function lswEntregar(id){
 async function mostrarAvisoLicSoftware(){
   document.getElementById('licSwBar')?.remove();
   if(!userProfile||!['vendedor','telemarketing'].includes(userProfile.rol)) return;
-  const {data}=await sb.from('compras_solicitudes').select('id,folio,cliente_nombre,partidas,licencias').eq('vendedor_id',userProfile.id).eq('es_licencia',true).eq('estado','recibida').eq('licencia_vista',false);
+  const {data}=await sb.from('compras_solicitudes').select('id,folio,cliente_nombre,partidas,licencias,aspel,respuesta').eq('vendedor_id',userProfile.id).or('es_licencia.eq.true,aspel.not.is.null').eq('estado','recibida').eq('licencia_vista',false);
   if(!data||!data.length) return;
   _lswBar=data;
   const cont=document.createElement('div'); cont.id='licSwBar'; cont.style.cssText='padding:10px 24px 0;';
   cont.innerHTML=data.map(c=>`<div id="licSw_${c.id}" style="background:#eef6f6;border:1px solid #9fd3d0;border-left:4px solid var(--teal);border-radius:10px;padding:10px 14px;margin-bottom:8px;font-size:13px;">
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><span style="font-size:18px;">🔑</span><div style="flex:1;min-width:240px;"><b>Ya llegó la licencia de ${solEsc(c.cliente_nombre)}</b><br><span style="font-size:11.5px;color:var(--text2);">Entrégasela al cliente y márcala en 🛒 Compras.</span></div>
-    <button onclick="lswBarEntendido('${c.id}')" style="background:var(--teal);color:#fff;border:none;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">Entendido</button></div>${lswClavesHtml(c)}</div>`).join('');
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><span style="font-size:18px;">🔑</span><div style="flex:1;min-width:240px;"><b>${c.aspel?'Ya está lista la serie de':'Ya llegó la licencia de'} ${solEsc(c.cliente_nombre)}</b><br><span style="font-size:11.5px;color:var(--text2);">Entrégasela al cliente y márcala en 🛒 Compras.</span></div>
+    <button onclick="lswBarEntendido('${c.id}')" style="background:var(--teal);color:#fff;border:none;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">Entendido</button></div>${lswClavesHtml(c)}${comAspelHtml(c)}</div>`).join('');
   const tabs=document.getElementById('tabsBar'); if(tabs&&tabs.parentNode) tabs.parentNode.insertBefore(cont,tabs);
 }
 async function lswBarEntendido(id){
@@ -34886,8 +34886,8 @@ function comMargen(c){
 // Se compara el concepto de la venta contra el nombre del producto del catálogo,
 // normalizando acentos y signos, igual que el resto del app.
 function comNrm(t){return String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();}
-function comVentaRequiereCompra(v,sinLicencias){
-  const lic=new Set(sinLicencias?(window._comReqLic||[]):[]);
+function comVentaRequiereCompra(v,sinLicencias,sinAspel){
+  const lic=new Set([...(sinLicencias?(window._comReqLic||[]):[]),...(sinAspel?(window._comReqNombres||[]).filter(n=>comAspelDe(n)):[])]);
   const nombres=(window._comReqNombres||[]).filter(n=>!lic.has(n));
   if(!nombres.length) return false;
   const partidas=Array.isArray(v.partidas)?v.partidas.map(x=>x&&(x.producto||x.concepto)||'').join(' '):'';
@@ -34916,9 +34916,10 @@ async function renderComprasVendedor(){
   window._comReqNombres=(reqCompra||[]).map(x=>x.nombre).filter(Boolean);
   window._comReqLic=(reqCompra||[]).filter(x=>/^LIC-/.test(x.codigo||'')).map(x=>x.nombre);
   _solRows=ventas||[];   // comNuevaModal lee de aquí
-  const conCompra=new Set((compras||[]).filter(c=>c.estado!=='cancelada'&&!c.es_licencia).map(c=>c.solicitud_factura_id));
+  const conAspel=new Set((compras||[]).filter(c=>c.estado!=='cancelada'&&c.aspel).map(c=>c.solicitud_factura_id));
+  const conCompra=new Set((compras||[]).filter(c=>c.estado!=='cancelada'&&!c.es_licencia&&!c.aspel).map(c=>c.solicitud_factura_id));
   const conLic=new Set((compras||[]).filter(c=>c.estado!=='cancelada'&&c.es_licencia).map(c=>c.solicitud_factura_id)); // la de licencias se crea sola
-  const sinCompra=(ventas||[]).filter(v=>!conCompra.has(v.id)&&comVentaRequiereCompra(v,conLic.has(v.id)));
+  const sinCompra=(ventas||[]).filter(v=>!conCompra.has(v.id)&&comVentaRequiereCompra(v,conLic.has(v.id),conAspel.has(v.id)));
   const pendientes=(compras||[]).filter(c=>!['entregada','cancelada'].includes(c.estado));
   const porEntregar=(compras||[]).filter(c=>c.estado==='recibida');
 
@@ -34941,7 +34942,7 @@ async function renderComprasVendedor(){
     <div style="font-size:12px;color:var(--text2);margin-top:2px;">Cuando se lo des al cliente, márcalo abajo con “Entregada al cliente”.</div></div>`:''}
 
   <div style="font-size:13px;font-weight:800;color:var(--navy);margin:0 0 7px;">Ventas cobradas que todavía no tienen compra (${sinCompra.length})</div>
-  <div style="font-size:11.5px;color:var(--text3);margin-bottom:8px;">Solo las tuyas, ya facturadas y con el pago validado, y <b>solo las que incluyen un producto que hay que comprarle al proveedor</b> (hoy: los biométricos, los antivirus y Microsoft 365). La compra de licencias se crea sola al facturar; si alguna aparece aquí, pídela con el botón. Si falta algún producto en esta lista, pídele a Dirección que lo marque en Finanzas → Catálogo.</div>
+  <div style="font-size:11.5px;color:var(--text3);margin-bottom:8px;">Solo las tuyas, ya facturadas y con el pago validado, y <b>solo las que incluyen algo que hay que comprar o renovar</b> (hoy: biométricos, rentas y sistemas Aspel, antivirus y Microsoft 365). La compra de licencias se crea sola al facturar; si alguna aparece aquí, pídela con el botón. Si falta algún producto en esta lista, pídele a Dirección que lo marque en Finanzas → Catálogo.</div>
   ${sinCompra.map(filaVenta).join('')||'<div style="font-size:12px;color:var(--text3);padding:10px;">No tienes ventas cobradas pendientes de compra.</div>'}
 
   <div style="font-size:13px;font-weight:800;color:var(--navy);margin:18px 0 7px;">Tus solicitudes de compra (${(compras||[]).length})</div>
@@ -34984,9 +34985,11 @@ async function renderFinCompras(){
     ${btnF('abiertas','Abiertas ('+abiertas.length+')')}${btnF('autorizar','⏳ Por autorizar ('+porAut.length+')')}${btnF('pagar','💳 Por pagar ('+porPagar.length+')')}${btnF('recibir','📦 Por recibir ('+porRecibir.length+')')}${btnF('entregar','🚚 Por entregar ('+porEntregar.length+')')}${btnF('todas','Historial ('+_comRows.length+')')}
   </div>
   ${lista.map(comTarjeta).join('')||'<div style="font-size:12px;color:var(--text3);padding:14px;text-align:center;">No hay compras en esta vista.</div>'}`;
+  comAspelPropias().catch(e=>console.error('serie propia',e));
 }
 function comTarjeta(c){
-  const e=COM_ESTADOS[c.estado]||COM_ESTADOS.solicitada;
+  const e={...(COM_ESTADOS[c.estado]||COM_ESTADOS.solicitada)}, asp=c.aspel;
+  if(asp&&c.estado==='solicitada') e.l='Por hacer'; if(asp&&c.estado==='recibida') e.l='Lista · avisar al cliente';
   const p=c.proveedor||{}, v=c.venta||{};
   const mg=comMargen(c);
   const parts=Array.isArray(c.partidas)?c.partidas:[];
@@ -34994,10 +34997,12 @@ function comTarjeta(c){
   const esVend=c.vendedor_id===(userProfile?.id||currentUser?.id);
   const btn=(t,fn,bg)=>`<button onclick="uiUnSoloGuardado(this,function(){return ${fn};})" style="border:${bg?'none':'1px solid var(--border)'};background:${bg||'#fff'};color:${bg?'#fff':'var(--text2)'};border-radius:6px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;">${t}</button>`;
   const paso=[];
-  if(c.estado==='solicitada'&&esDir) paso.push(btn('✅ Autorizar',`comAvanzar('${c.id}','autorizada')`,'#1B4D6E'));
+  if(asp&&c.estado==='solicitada'&&esDir) paso.push(btn('✅ Ya quedó: contestar',`comAspelResponder('${c.id}')`,'#0F766E'));
+  if(asp&&c.estado==='recibida'&&esDir) paso.push(btn('✏️ Corregir respuesta',`comAspelResponder('${c.id}')`));
+  if(!asp&&c.estado==='solicitada'&&esDir) paso.push(btn('✅ Autorizar',`comAvanzar('${c.id}','autorizada')`,'#1B4D6E'));
   if(c.estado==='autorizada'&&esDir) paso.push(btn('💳 Marcar pagada',`comPagarModal('${c.id}')`,'#7C3AED'));
   if(c.estado==='pagada'&&esDir) paso.push(c.es_licencia?btn('🔑 Llegó la clave',`lswClaveModal('${c.id}')`,'#0F766E'):btn('📦 Llegó el producto',`comAvanzar('${c.id}','recibida')`,'#0F766E'));
-  if(c.estado==='recibida'&&(esVend||esDir)) paso.push(btn('🚚 Entregada al cliente',c.es_licencia?`lswEntregar('${c.id}')`:`comAvanzar('${c.id}','entregada')`,'#166534'));
+  if(c.estado==='recibida'&&(esVend||esDir)) paso.push(btn('🚚 Entregada al cliente',asp?`comAspelEntregar('${c.id}')`:c.es_licencia?`lswEntregar('${c.id}')`:`comAvanzar('${c.id}','entregada')`,'#166534'));
   if(!['entregada','cancelada'].includes(c.estado)&&esDir) paso.push(btn('Cancelar',`comCancelar('${c.id}')`));
   return `<div style="background:#fff;border:1px solid var(--border);border-left:4px solid ${e.c};border-radius:10px;padding:11px 14px;margin-bottom:9px;">
     <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -35012,26 +35017,26 @@ function comTarjeta(c){
       🏭 ${solEsc(p.nombre||'sin proveedor')}${c.factura_proveedor?' · factura '+solEsc(c.factura_proveedor):''}${c.cotizacion_proveedor?' · cotiz. '+solEsc(c.cotizacion_proveedor):''}
       ${c.vendedor_nombre?' · vende '+solEsc(c.vendedor_nombre):''}
     </div>
-    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px;font-size:12px;">
+    <div style="display:${asp&&(!esDir||!Number(c.monto))?'none':'flex'};gap:14px;flex-wrap:wrap;margin-top:6px;font-size:12px;">
       <span><b style="color:#991b1b;">Costo ${fmt(c.monto)}</b></span>
       ${mg?`<span>Venta ${fmt(mg.venta)}</span><span><b style="color:#166534;">Utilidad ${fmt(mg.util)} (${mg.pct.toFixed(1)}%)</b></span>`:''}
     </div>
     ${c.estado!=='solicitada'?`<div style="font-size:10.5px;color:var(--text3);margin-top:5px;">
-      ${c.autorizada_at?'✅ Autorizó '+solEsc(c.autorizada_por||'')+' · '+fmtFecha(String(c.autorizada_at).slice(0,10)):''}
-      ${c.pagada_at?' · 💳 Pagó '+solEsc(c.pagada_por||'')+' · '+fmtFecha(String(c.pagada_at).slice(0,10))+(c.pago_referencia?' ('+solEsc(c.pago_referencia)+')':''):''}
-      ${c.recibida_at?' · 📦 Recibida '+fmtFecha(String(c.recibida_at).slice(0,10)):''}
+      ${c.autorizada_at&&!asp?'✅ Autorizó '+solEsc(c.autorizada_por||'')+' · '+fmtFecha(String(c.autorizada_at).slice(0,10)):''}
+      ${c.pagada_at&&!asp?' · 💳 Pagó '+solEsc(c.pagada_por||'')+' · '+fmtFecha(String(c.pagada_at).slice(0,10))+(c.pago_referencia?' ('+solEsc(c.pago_referencia)+')':''):''}
+      ${c.recibida_at?(asp?'✅ Lista ':' · 📦 Recibida ')+fmtFecha(String(c.recibida_at).slice(0,10)):''}
       ${c.entregada_at?' · 🚚 Entregada '+solEsc(c.entregada_por||'')+' · '+fmtFecha(String(c.entregada_at).slice(0,10)):''}
     </div>`:''}
     ${c.notas?`<div style="font-size:11px;color:var(--text3);margin-top:4px;font-style:italic;">${solEsc(c.notas)}</div>`:''}
-    ${c.es_licencia&&(esVend||esDir)?lswClavesHtml(c):''}
+    ${c.es_licencia&&(esVend||esDir)?lswClavesHtml(c):''}${asp&&(esVend||esDir)?comAspelHtml(c):''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
       ${paso.join('')}
       ${c.es_licencia&&c.estado==='recibida'&&esDir?btn('✏️ Corregir clave',`lswClaveModal('${c.id}')`):''}
       ${c.factura_xml_path?btn('📄 XML del proveedor',`solVerArchivo('${solEsc(c.factura_xml_path)}')`):''}
       ${c.factura_pdf_path?btn('📕 PDF del proveedor',`solVerArchivo('${solEsc(c.factura_pdf_path)}')`):''}
       ${c.comprobante_pago_path?btn('📎 Comprobante de pago',`solVerArchivo('${solEsc(c.comprobante_pago_path)}')`):''}
-      ${esDir&&c.estado!=='solicitada'&&!c.comprobante_pago_path?btn('📎 Subir comprobante',`comSubirComprobante('${c.id}')`):''}
-      ${(!c.factura_xml_path||!c.factura_pdf_path)&&c.estado!=='cancelada'?btn('🧾 Subir factura del proveedor',`comFacturaModal('${c.id}')`,'#B45309'):''}
+      ${esDir&&!asp&&c.estado!=='solicitada'&&!c.comprobante_pago_path?btn('📎 Subir comprobante',`comSubirComprobante('${c.id}')`):''}
+      ${(!c.factura_xml_path||!c.factura_pdf_path)&&c.estado!=='cancelada'&&(!asp||(esDir&&c.estado!=='solicitada'))?btn('🧾 Subir factura del proveedor',`comFacturaModal('${c.id}')`,'#B45309'):''}
       ${esDir&&p.clabe?btn('🏦 Datos de depósito',`comDatosDeposito('${c.id}')`):''}
       ${userProfile?.rol==='director'?btn('🕘 Historial',`bitHistorialModal('compras_solicitudes','${c.id}',${JSON.stringify(solEsc((c.folio||'')+' · '+(c.cliente_nombre||'')))})`):''}
     </div></div>`;
@@ -35047,6 +35052,12 @@ function comComentarCrm(c,estado){
     pagada:'💳 PAGADA AL PROVEEDOR',recibida:'📦 PRODUCTO RECIBIDO',
     entregada:'🚚 PRODUCTO ENTREGADO AL CLIENTE',cancelada:'🚫 COMPRA CANCELADA'}[estado];
   if(!enc) return;
+  if(c.aspel){
+    const t={solicitada:'🛒 SE PIDIÓ A DIRECCIÓN',recibida:'✅ YA ESTÁ LISTA',entregada:'🚚 ENTREGADA AL CLIENTE'}[estado]; if(!t) return;
+    const x=[t,c.folio||'',COM_ASPEL[c.aspel.movimiento]?.t||'',parts,(c.respuesta?.serie||c.aspel.serie)?'Serie: '+(c.respuesta?.serie||c.aspel.serie):'',c.respuesta?.vence?'Vence: '+fmtFecha(c.respuesta.vence):''].filter(Boolean).join('\n');
+    try{ pipeComentarioCrmLibre(c.pipeline_vendedor_id,x,c.vendedor_id); }catch(e){ console.error('comentario compra CRM',e); }
+    return;
+  }
   const L=[enc,'',c.folio||'',parts].filter(Boolean);
   L.push(`Proveedor: ${p.nombre||'—'}`);
   L.push(`Costo: ${fmt(c.monto)}`);
@@ -35316,10 +35327,155 @@ async function comLeerXml(){
     msg.textContent='No pude leer el XML. Captura el monto y el folio a mano; el archivo se guarda igual.';
   }
 }
+// ── Rentas y sistemas Aspel (Jp, 2026-12-29) ───────────────────────────────
+// Aquí no hay factura ni pago a un proveedor: el vendedor dice qué hay que hacer
+// (renovar la serie que se le renta, actualizar su licencia…), Dirección lo hace en
+// el portal de Aspel y contesta con los datos. Se guarda en compras_solicitudes:
+// `aspel` = lo que pidió el vendedor · `respuesta` = lo que contestó Dirección.
+// NOI Asistente y Siigo Fiscal NO entran: esos llevan su propio camino.
+const COM_ASPEL={
+  renovar:{l:'🔁 Renovar la serie que ya le rentamos',t:'Renovar la serie que ya le rentamos',prov:'Grupo Innovaci',serie:true,renta:true},
+  renta_nueva:{l:'🆕 Renta nueva: todavía no tiene serie',t:'Renta nueva, el cliente todavía no tiene serie',prov:'Grupo Innovaci',renta:true},
+  actualizar:{l:'⬆️ Actualizar su licencia',t:'Actualizar su licencia',prov:'Aspel'},
+  usuarios:{l:'👥 Agregar usuarios a su licencia',t:'Agregar usuarios a su licencia',prov:'Aspel'},
+};
+function comAspelDe(concepto){
+  const t=comNrm(concepto);
+  if(/\brenta (anual|semestral|mensual)\b/.test(t)&&!/asistente|servidor/.test(t)) return 'renovar';
+  if(!/\baspel (coi|noi|sae|banco|prod|caja)\b/.test(t)) return null;
+  if(/actualizacion de version|usuario adicional en actualizacion/.test(t)) return 'actualizar';
+  return /usuario nuevo/.test(t)?'usuarios':null;
+}
+async function comAspelModal(solicitudId){
+  const r=(_solRows||[]).find(x=>x.id===solicitudId); if(!r) return;
+  const {data:ya,error}=await sb.from('compras_solicitudes').select('folio,estado').eq('solicitud_factura_id',r.id).not('aspel','is',null).neq('estado','cancelada').limit(1);
+  if(error) return alert('No se pudo revisar si ya estaba pedida: '+error.message);
+  if(ya&&ya.length){ if(confirm(`Esta venta ya tiene su solicitud: ${ya[0].folio}. Búscala en 🛒 Compras.\n\n¿Quieres pedir OTRO producto de esta misma venta?`)) comNuevaModal(solicitudId,true); return; }
+  const mov=comAspelDe(r.concepto)||'renovar', esRenta=!!COM_ASPEL[mov].renta;
+  const ops=Object.keys(COM_ASPEL).filter(k=>!!COM_ASPEL[k].renta===esRenta);
+  const lineas=Object.entries(String(r.concepto||'').split(/\s\+\s/).map(x=>x.trim()).filter(Boolean).reduce((m,x)=>{m[x]=(m[x]||0)+1;return m;},{})).map(([x,n])=>n+' '+x).join('\n');
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">🛒 Pedir a Dirección</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px;">${solEsc(r.cliente_nombre||'')} · venta ${solEsc((r.factura_serie||'')+(r.factura_folio||''))} por ${fmt(r.monto_total)}</div>
+    <div style="font-size:11px;font-weight:600;color:var(--text2);margin-bottom:4px;">¿Qué hay que hacer?</div>
+    <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px;">${ops.map(k=>`<label style="border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:12.5px;cursor:pointer;"><input type="radio" name="caMov" value="${k}" ${k===mov?'checked':''} onchange="comAspelCambia()"> ${COM_ASPEL[k].l}</label>`).join('')}</div>
+    <div id="caProv" style="font-size:12px;color:var(--text2);margin-bottom:10px;"></div>
+    <div id="caSerieBox"><div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;">
+      ${solFld('Número de serie',`<input id="caSerie" autocomplete="off" style="${SOL_INPUT_STYLE}text-transform:uppercase;">`)}
+      ${solFld('CDA que tiene asignado',`<input id="caCda" autocomplete="off" style="${SOL_INPUT_STYLE}">`)}</div>
+      <div id="caSerieMsg" style="font-size:10.5px;color:var(--text3);margin:-6px 0 10px;"></div></div>
+    ${solFld('Producto y cantidad',`<textarea id="caPart" rows="3" style="${SOL_INPUT_STYLE}">${solEsc(lineas)}</textarea>`)}
+    ${solFld('Nota para Dirección (opcional)',`<textarea id="caNota" rows="2" style="${SOL_INPUT_STYLE}"></textarea>`)}
+    <div style="font-size:11.5px;color:var(--text3);margin-bottom:12px;">No necesitas costo ni factura del proveedor. Cuando esté listo te sale un aviso arriba con los datos para el cliente.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;"><button onclick="uiUnSoloGuardado(this,function(){return comAspelEnviar('${solicitudId}');})" style="background:var(--teal);color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">Enviar a Dirección</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button><button onclick="comNuevaModal('${solicitudId}',true)" style="background:none;border:none;color:var(--text3);font-size:11.5px;text-decoration:underline;cursor:pointer;">Es otro producto, con otro proveedor</button></div>`,560);
+  comAspelCambia();
+}
+function comAspelCambia(){
+  const m=COM_ASPEL[document.querySelector('input[name=caMov]:checked')?.value]; if(!m) return;
+  document.getElementById('caProv').innerHTML='🏭 Proveedor: <b>'+m.prov+'</b>';
+  document.getElementById('caSerieBox').style.display=m.renta&&!m.serie?'none':'block';
+  document.getElementById('caSerieMsg').textContent=m.serie?'La serie es obligatoria: es la que Dirección va a renovar.':'Si la tienes a la mano, ponla. No es obligatoria.';
+}
+async function comAspelEnviar(solicitudId){
+  const r=(_solRows||[]).find(x=>x.id===solicitudId); if(!r) return;
+  const v=id=>(document.getElementById(id)?.value||'').trim();
+  const mov=document.querySelector('input[name=caMov]:checked')?.value, m=COM_ASPEL[mov]; if(!m) return alert('Elige qué hay que hacer.');
+  const usaSerie=!m.renta||m.serie, serie=usaSerie?v('caSerie').toUpperCase().replace(/[\s-]/g,''):'', cda=usaSerie?v('caCda'):'', txt=v('caPart');
+  if(m.serie&&!serie) return alert('Pon el número de serie que hay que renovar.');
+  if(m.serie&&!cda&&!confirm('No pusiste el CDA que tiene asignado.\n\n¿Enviar así?')) return;
+  if(!txt) return alert('Escribe el producto y la cantidad.');
+  const partidas=txt.split('\n').map(l=>l.trim()).filter(Boolean).map(l=>{const q=l.match(/^(\d{1,3})\s+(.*)$/);return q?{cantidad:parseInt(q[1],10),descripcion:q[2]}:{cantidad:1,descripcion:l};});
+  const {data:pv}=await sb.from('proveedores').select('id').eq('nombre',m.prov).eq('activo',true).limit(1);
+  const {data,error}=await sb.from('compras_solicitudes').insert({
+    solicitud_factura_id:r.id,pipeline_vendedor_id:r.pipeline_vendedor_id||null,cliente_cartera_id:r.cliente_cartera_id||null,cliente_nombre:r.cliente_nombre,
+    vendedor_id:r.vendedor_id,vendedor_nombre:r.vendedor_nombre,proveedor_id:pv&&pv[0]?pv[0].id:null,partidas,monto:0,
+    aspel:{movimiento:mov,serie:serie||null,cda:cda||null},crm_link:r.crm_link||null,notas:v('caNota')||null,
+    created_by:userProfile?.id||currentUser?.id,created_por_nombre:userProfile?.nombre||''}).select('*, proveedor:proveedor_id(nombre)').single();
+  if(error) return alert('No se pudo enviar: '+error.message);
+  solCerrarModal(); comAvisarTelegram(data.id,'solicitada'); comComentarCrm(data,'solicitada');
+  alert(`✅ Solicitud ${data.folio} enviada a Dirección.\n\nCuando esté lista te sale un aviso arriba con los datos para tu cliente.`);
+  if(currentVendTab==='compras'&&typeof renderComprasVendedor==='function') renderComprasVendedor(); else solRefrescar();
+}
+// Dirección contesta: ya la renovó o ya la compró.
+function comAspelResponder(id){
+  const c=_comRows.find(x=>x.id===id); if(!c||!c.aspel) return;
+  const m=COM_ASPEL[c.aspel.movimiento]||{}, L=c.respuesta||{}, nuevo=c.estado==='solicitada';
+  let vence=L.vence||'';
+  if(!vence&&m.renta){ const t=comNrm((c.partidas||[]).map(p=>p.descripcion).join(' ')), d=new Date(todayLocal()+'T12:00:00'); d.setMonth(d.getMonth()+(/mensual/.test(t)?1:/semestral/.test(t)?6:12)); vence=d.toISOString().slice(0,10); }
+  solModal(`<div style="font-size:15px;font-weight:700;margin-bottom:2px;">${nuevo?'✅ Ya quedó: contestarle al vendedor':'✏️ Corregir la respuesta'}</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px;">${solEsc(c.cliente_nombre||'')} · ${solEsc(c.folio||'')} · ${solEsc(m.t||'')}<br>${(c.partidas||[]).map(p=>`${p.cantidad} × ${solEsc(p.descripcion)}`).join('<br>')}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;">
+      ${solFld('Número de serie',`<input id="crSerie" value="${solEsc(L.serie||c.aspel.serie||'')}" style="${SOL_INPUT_STYLE}text-transform:uppercase;">`)}
+      ${solFld('CDA',`<input id="crCda" value="${solEsc(L.cda||c.aspel.cda||'')}" style="${SOL_INPUT_STYLE}">`)}</div>
+    ${m.renta?solFld('Vence el',`<input id="crVence" type="date" value="${vence}" style="${SOL_INPUT_STYLE}">`,'Revísala con la fecha que te da el portal.'):''}
+    ${solFld('Mensaje para el vendedor',`<textarea id="crMsg" rows="4" placeholder="Puedes pegar aquí los datos que llegan en el correo de Aspel." style="${SOL_INPUT_STYLE}">${solEsc(L.mensaje||'')}</textarea>`)}
+    ${solFld('Imagen o PDF (opcional)',`<input id="crArch" type="file" accept="image/*,.pdf" style="font-size:12px;">${L.archivo_path?'<div style="font-size:11px;color:var(--text3);margin-top:3px;">Ya hay un archivo. Si eliges otro, lo cambia.</div>':''}`)}
+    ${c.fact_egreso_id?'':`<div style="border:1px solid var(--border);border-radius:9px;padding:10px 12px;margin-bottom:12px;">${solFld('¿Cuánto te costó, con IVA? (opcional)',`<input id="crCosto" type="number" step="0.01" min="0" value="${Number(c.monto)||''}" style="${SOL_INPUT_STYLE}">`,'El vendedor no ve este dato.')}
+      <label style="display:flex;gap:7px;align-items:flex-start;font-size:12px;"><input type="checkbox" id="crEgreso" checked><span>Si pongo el costo, registrar también el egreso en Finanzas.</span></label></div>`}
+    <div style="display:flex;gap:8px;"><button onclick="uiUnSoloGuardado(this,function(){return comAspelResponderOk('${id}');})" style="background:#0F766E;color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:12px;cursor:pointer;">${nuevo?'Guardar y avisar al vendedor':'Guardar'}</button><button onclick="solCerrarModal()" style="background:#fff;border:1px solid var(--border);border-radius:7px;padding:8px 14px;font-size:12px;cursor:pointer;">Cancelar</button></div>`,540);
+}
+async function comAspelResponderOk(id){
+  const c=_comRows.find(x=>x.id===id); if(!c) return;
+  const v=x=>(document.getElementById(x)?.value||'').trim(), m=COM_ASPEL[c.aspel.movimiento]||{}, f=document.getElementById('crArch')?.files?.[0];
+  const resp={serie:v('crSerie').toUpperCase().replace(/[\s-]/g,'')||null,cda:v('crCda')||null,vence:v('crVence')||null,mensaje:v('crMsg')||null,archivo_path:(c.respuesta||{}).archivo_path||null};
+  if(m.renta&&!resp.serie) return alert('Pon el número de serie.');
+  if(m.renta&&!resp.vence) return alert('Pon hasta cuándo queda vigente.');
+  if(!m.renta&&!resp.mensaje&&!f&&!resp.archivo_path) return alert('Escribe un mensaje o sube la imagen con los datos.');
+  if(f){ try{ resp.archivo_path=await solSubirArchivo(f,id,'respuesta-aspel'); }catch(e){ return alert('No se pudo subir el archivo: '+(e.message||e)); } }
+  const costo=parseFloat(v('crCosto'))||0, ahora=new Date().toISOString(), quien=userProfile?.nombre||'—', extra={respuesta:resp,licencia_vista:false};
+  if(!c.fact_egreso_id&&costo>0){
+    extra.monto=costo;
+    if(document.getElementById('crEgreso')?.checked){
+      const h=todayLocal(), {data:eg,error}=await sb.from('fact_egresos').insert({anio:+h.slice(0,4),mes:+h.slice(5,7),fecha_factura:h,fecha_pago:h,proveedor:'Aspel',
+        concepto:(c.partidas||[]).map(x=>`${x.cantidad||1} × ${x.descripcion||''}`).join(' + '),rubro:'PROVEEDOR INNOVACI',total:costo,status:'pagada',tiene_factura:false,notas:`Compra ${c.folio||''} para ${c.cliente_nombre||''}`}).select('id').single();
+      if(error) alert('La respuesta sí se va a guardar, pero NO se pudo registrar el egreso: '+error.message); else extra.fact_egreso_id=eg.id;
+    }
+  }
+  if(!c.autorizada_at) Object.assign(extra,{autorizada_at:ahora,autorizada_por:quien,pagada_at:ahora,pagada_por:quien});
+  if(c.estado==='solicitada') await comAvanzar(id,'recibida',extra);
+  else { const {error}=await sb.from('compras_solicitudes').update({...extra,updated_at:ahora}).eq('id',id); if(error) return alert('No se pudo guardar: '+error.message); Object.assign(c,extra); renderFinCompras(); }
+  if(c.respuesta!==resp) return;           // comAvanzar ya avisó del error
+  solCerrarModal();
+  // Si la serie es de la empresa, su ficha en 🏢 Suscripciones Aspel queda al día (solo Jp).
+  if(m.renta&&esJp()){ try{
+    const {data:su}=await sb.from('suscripciones_cartera').select('id').eq('interna',true).eq('numserie',resp.serie).limit(1);
+    if(su&&su[0]){
+      const a=await sb.from('suscripciones_cartera').update({fecha_ultima_renovacion:todayLocal(),fecha_proxima_renovacion:resp.vence,updated_at:ahora}).eq('id',su[0].id);
+      const p={uso:'cliente',quien:c.cliente_nombre,para_que:(c.partidas||[]).map(x=>x.descripcion).join(' + ').slice(0,120),hasta:resp.vence,plan:'renovar'};
+      const b=await sb.from('suscripciones_internas').upsert({suscripcion_id:su[0].id,...p,updated_at:ahora},{onConflict:'suscripcion_id'});
+      if(a.error||b.error) throw a.error||b.error;
+      await sb.from('suscripciones_internas_historial').insert({suscripcion_id:su[0].id,...p});
+    }
+  }catch(e){ alert('La respuesta quedó guardada, pero no se actualizó la serie en 🏢 Suscripciones Aspel: '+(e.message||e)); } }
+}
+function comAspelHtml(c){
+  const a=c.aspel; if(!a) return ''; const L=c.respuesta;
+  const dato=(l,v)=>v?`<div style="margin-top:4px;">${l}: <span style="font-family:'JetBrains Mono',monospace;font-weight:700;word-break:break-all;">${solEsc(v)}</span> <button data-copia="${solEsc(v)}" onclick="timCopiar(this.dataset.copia)" style="border:1px solid var(--border);background:#fff;border-radius:5px;font-size:10px;padding:1px 7px;cursor:pointer;">Copiar</button></div>`:'';
+  if(!L) return `<div style="background:#f7f5fd;border:1px solid #d5cbf3;border-radius:8px;padding:8px 11px;margin-top:7px;font-size:12px;"><b>${solEsc(COM_ASPEL[a.movimiento]?.t||'')}</b>${dato('Serie',a.serie)}${dato('CDA',a.cda)}<div class="comPropia" data-serie="${solEsc(a.serie||'')}"></div></div>`;
+  return `<div style="background:#eef6f6;border:1px solid #9fd3d0;border-radius:8px;padding:8px 11px;margin-top:7px;font-size:12px;">🔑 <b>Datos para el cliente</b>${dato('Serie',L.serie)}${dato('CDA',L.cda)}
+    ${L.vence?`<div style="margin-top:4px;">Vence el <b>${fmtFecha(L.vence)}</b></div>`:''}${L.mensaje?`<div style="margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere;">${solEsc(L.mensaje)}</div>`:''}
+    ${L.archivo_path?`<button onclick="solVerArchivo('${solEsc(L.archivo_path)}')" style="margin-top:7px;border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:6px;padding:4px 11px;font-size:11px;font-weight:700;cursor:pointer;">📎 Ver el archivo</button>`:''}</div>`;
+}
+// Solo Jp: dice a nombre de quién está la serie, para saber en qué escritorio entrar.
+async function comAspelPropias(){
+  if(!esJp()) return;
+  const els=[...document.querySelectorAll('.comPropia')].filter(e=>e.dataset.serie); if(!els.length) return;
+  const [{data},z]=await Promise.all([sb.from('suscripciones_cartera').select('*,cuenta:clientes_cartera!cliente_id(razon_social)').eq('interna',true).in('numserie',[...new Set(els.map(e=>e.dataset.serie))]),
+    window._suscSistemas?.length?{data:window._suscSistemas}:sb.from('suscripciones_sistemas').select('*')]);
+  window._suscSistemas=z.data||[];
+  els.forEach(e=>{ const s=(data||[]).find(x=>x.numserie===e.dataset.serie), hoy=todayLocal();
+    e.innerHTML=s?`<div style="margin-top:6px;color:#126F9B;">🏢 Está en el escritorio de <b>${solEsc(s.cuenta?.razon_social||'—')}</b> · ${solEsc(suscNombreVersion(s))} · ${s.fecha_proxima_renovacion<hoy?'<b style="color:#C0392B;">venció':'vence'} el ${fmtFecha(s.fecha_proxima_renovacion)}${s.fecha_proxima_renovacion<hoy?'</b>':''} <span style="color:var(--text3);">(solo tú ves esto)</span></div>`
+      :'<div style="margin-top:6px;color:#B8740A;">⚠️ Esa serie no está en tu lista de series de la empresa. Revísala con el vendedor.</div>'; });
+}
+async function comAspelEntregar(id){
+  if(!confirm('¿El cliente ya tiene su sistema activado y funcionando?')) return;
+  await comAvanzar(id,'entregada',{licencia_vista:true});
+}
 function comNuevaModal(solicitudId,omitirLic){
   window._comXml=null;
   const r=(_solRows||[]).find(x=>x.id===solicitudId);
   if(!r) return alert('No encuentro la venta.');
+  // Rentas y sistemas Aspel: los renueva o compra Dirección en el portal (Jp, 2026-12-29).
+  if(!omitirLic&&comAspelDe(r.concepto)) return comAspelModal(solicitudId);
   if(!omitirLic&&typeof r.concepto==='string'){
     lswCargar().then(async()=>{
       if(!lswDeConcepto(r.concepto).length) return comNuevaModal(solicitudId,true);
@@ -46576,6 +46732,17 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'compras-rentas-aspel-2026-12-29',
+    titulo:'Nuevo: pide aquí las rentas y actualizaciones de Aspel',
+    roles:['vendedor','director','administracion'],
+    texto:{
+      vendedor:'Cuando vendas una renta (COI, NOI, SAE o Banco) o una actualización de Aspel, ya facturada y pagada, pídela en 🛒 Compras. Si es una renovación, pon la serie y el CDA que ya tiene el cliente. No necesitas costo ni factura. Cuando esté lista te sale un aviso arriba con los datos para tu cliente.',
+      director:'En Finanzas → 🛒 Compras te llegan las rentas y actualizaciones de Aspel. Haces la renovación o la compra en el portal y contestas con el botón ✅ Ya quedó: puedes pegar los datos del correo o subir una imagen. Al vendedor le llega el aviso.',
+      administracion:'En Finanzas → 🛒 Compras ahora también salen las rentas y actualizaciones de Aspel. Las hace Dirección en el portal y contesta ahí mismo.',
+    },
+    doc:'a1b2c3d4-e5f6-4a70-8b91-c2d3e4f5a608',
+  },
   {
     id:'constancias-solas-2026-12-29',
     titulo:'Cursos en vivo nuevos: la constancia se hace y se manda sola',
