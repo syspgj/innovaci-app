@@ -1,10 +1,10 @@
 // api/respond-escribir.js
 //
 // Jp, 2026-12-31 — escribe en Respond.io el nombre y correo correctos del
-// contacto y qué cursos tiene. Primera etapa: SOLO el contacto de prueba de Jp
-// (candado IDS_PERMITIDOS, aquí en el servidor). No manda mensajes a nadie.
+// contacto y qué cursos tiene. Etapa 2: el contacto de prueba de Jp y un lote
+// de 10 (candado IDS_PERMITIDOS, aquí en el servidor). No manda mensajes a nadie.
 //
-// POST /api/respond-escribir  { accion: 'ver' | 'escribir' | 'deshacer' }
+// POST /api/respond-escribir  { accion: 'ver' | 'escribir' | 'deshacer', respond_id }
 // Solo Dirección (sesión de Supabase con rol director).
 //
 // Formato tomado del SDK oficial @respond-io/typescript-sdk 1.4.0:
@@ -15,6 +15,8 @@
 //
 // Reglas:
 //   · Correo: solo se llena si está vacío. Si es distinto, se avisa y no se toca.
+//   · Si el nombre de Respond no se parece al del alumno, no se toca: hay
+//     teléfonos que usa otra persona (quien compró, la oficina, un familiar).
 //   · "Alumno" = está inscrito pero no hay señal de que él haya pagado (Círculo,
 //     cortesía, beneficio, curso de empresa o pedido a nombre de otra persona).
 //   · Antes de escribir se guarda copia en respond_escrituras, para deshacer.
@@ -26,7 +28,8 @@ const RESPOND_BASE = (process.env.RESPOND_API_BASE || 'https://api.respond.io/v2
 const SURL = process.env.SUPABASE_URL;
 const SKEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-const IDS_PERMITIDOS = [379841166]; // contacto de prueba de Jp
+const IDS_PERMITIDOS = [379841166, // contacto de prueba de Jp
+  510302753, 409151813, 409659396, 425570592, 432015745, 450176519, 531411858, 568044835, 547795607, 400613257]; // lote de 10
 
 const CAMPOS = {
   compro_curso: 'Sí = compró. Alumno = está inscrito, pero no pagó él. Lo llena Innovaci OS.',
@@ -81,14 +84,24 @@ async function leer(id) {
 const tel10 = (t) => { const d = String(t || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; };
 const mail = (m) => String(m || '').trim().toLowerCase();
 const plano = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const PARTICULAS = new Set(['de', 'del', 'la', 'las', 'los', 'y']);
 export function partirNombre(n) {
-  let s = String(n || '').replace(/\s+/g, ' ').trim();
-  if (s && (s === s.toUpperCase() || s === s.toLowerCase())) {
-    s = s.toLowerCase().replace(/(^|\s)(\S)/g, (_, a, b) => a + b.toUpperCase()).replace(/\s(De|Del|La|Las|Los|Y)(?=\s)/g, (x) => x.toLowerCase());
-  }
-  const p = s.split(' ');
+  const p = String(n || '').replace(/\s+/g, ' ').trim().split(' ').map((w, i) => {
+    if (i && PARTICULAS.has(w.toLowerCase())) return w.toLowerCase();
+    // Solo se arreglan las palabras TODO EN MAYÚSCULAS o todo en minúsculas.
+    return w.length > 1 && !w.includes('.') && (w === w.toUpperCase() || w === w.toLowerCase()) ? w[0].toUpperCase() + w.slice(1).toLowerCase() : w;
+  });
   const k = p.length >= 3 ? p.length - 2 : 1;
   return { firstName: p.slice(0, k).join(' '), lastName: p.slice(k).join(' ') };
+}
+// ¿El nombre de Respond puede ser esta persona? Basta una palabra igual o un
+// diminutivo que empiece igual (Cris / Cristina).
+export function mismaPersona(enRespond, enApp) {
+  const w = (t) => plano(t).replace(/[^a-z ]/g, ' ').split(' ').filter((x) => x.length >= 3 && !PARTICULAS.has(x));
+  const A = w(enRespond); const B = w(enApp);
+  // "María López" y "María Pérez" no son la misma: un nombre muy común no basta.
+  const comun = new Set(['maria', 'jose', 'juan', 'luis', 'ana', 'guadalupe']);
+  return A.some((x) => B.some((y) => (x === y && (A.length === 1 || !comun.has(x))) || (x.slice(0, 3) === y.slice(0, 3) && A.length === 1)));
 }
 
 // ── Qué cursos tiene y si los compró él ──────────────────────────────────
@@ -129,6 +142,8 @@ async function armarPlan(contacto) {
   if (!suyos.length) return { error: 'Ese contacto no aparece como alumno en Academia.' };
   if (new Set(suyos.map((p) => plano(p.nombre))).size > 1) return { error: 'Ese teléfono o correo lo comparten varios alumnos. Hay que revisarlo a mano.' };
   const persona = suyos.find((p) => mail(p.mail)) || suyos[0];
+  const actual = [contacto.firstName, contacto.lastName].filter(Boolean).join(' ');
+  if (!mismaPersona(actual, persona.nombre)) return { error: `En Respond se llama "${actual}" y el alumno es "${persona.nombre.trim()}". Parecen personas distintas: no lo toco.` };
   const ins = await sb('GET', `academia_inscripciones?participante_id=in.(${suyos.map((p) => p.id).join(',')})&select=id,tipo,origen,acceso_revocado_at,generacion_id,shopify_pedido_id,origen_solicitud_id`);
   const ids = (k) => [...new Set(ins.map((i) => i[k]).filter(Boolean))];
   const traer = (tabla, l, sel) => (l.length ? sb('GET', `${tabla}?id=in.(${l.join(',')})&select=${sel}`) : []);
@@ -145,6 +160,8 @@ async function armarPlan(contacto) {
 
   const avisos = [];
   const envio = { ...partirNombre(persona.nombre) };
+  // Mismo nombre, solo cambian acentos: se queda el de Respond si está bien escrito.
+  if (plano(actual) === plano(persona.nombre) && actual !== actual.toUpperCase() && actual !== actual.toLowerCase()) { envio.firstName = contacto.firstName || ''; envio.lastName = contacto.lastName || ''; }
   if (mail(persona.mail) && !m) envio.email = mail(persona.mail);
   else if (mail(persona.mail) && m !== mail(persona.mail)) avisos.push('El correo de Respond es distinto al de la app. No lo cambio.');
   envio.custom_fields = [
@@ -215,7 +232,7 @@ export default async function handler(req, res) {
 
     const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
     const id = Number(b.respond_id || IDS_PERMITIDOS[0]);
-    if (!IDS_PERMITIDOS.includes(id)) return res.status(403).json({ ok: false, error: 'Por ahora solo se puede probar con el contacto de Jp.' });
+    if (!IDS_PERMITIDOS.includes(id)) return res.status(403).json({ ok: false, error: 'Ese contacto no está en la lista de prueba.' });
     const ruta = `/contact/${encodeURIComponent('id:' + id)}`;
     const quien = { hecho_por: usr.id, hecho_por_nombre: usr.nombre };
 
