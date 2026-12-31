@@ -474,9 +474,18 @@ async function actualizarFilaDocumento(id, cambios) {
   });
 }
 
+const _SB_AUTH_URL = process.env.SUPABASE_URL || 'https://ydwouspzneacxfixlmmv.supabase.co';
+async function _sesionValida(req){
+  try{
+    const a = req.headers.authorization || req.headers.Authorization || '';
+    const t = a.startsWith('Bearer ') ? a.slice(7) : '';
+    if(!t) return false;
+    const r = await fetch(`${_SB_AUTH_URL}/auth/v1/user`, { headers: { Authorization: `Bearer ${t}`, apikey: process.env.SUPABASE_SERVICE_ROLE_KEY || '' } });
+    return r.ok;
+  }catch(e){ return false; }
+}
 export default async function handler(req, res) {
-  const auth = req.headers['authorization'];
-  if (!auth) return res.status(401).json({ ok: false, error: 'No autorizado' });
+  if (!(await _sesionValida(req))) return res.status(401).json({ ok: false, error: 'No autorizado' });
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Método no soportado' });
 
   try {

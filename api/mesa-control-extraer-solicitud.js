@@ -25,7 +25,18 @@
 // package.json — es una función serverless suelta, mismo patrón "sin
 // build" que el resto del repo.
 
+const _SB_AUTH_URL = process.env.SUPABASE_URL || 'https://ydwouspzneacxfixlmmv.supabase.co';
+async function _sesionValida(req){
+  try{
+    const a = req.headers.authorization || req.headers.Authorization || '';
+    const t = a.startsWith('Bearer ') ? a.slice(7) : '';
+    if(!t) return false;
+    const r = await fetch(`${_SB_AUTH_URL}/auth/v1/user`, { headers: { Authorization: `Bearer ${t}`, apikey: process.env.SUPABASE_SERVICE_ROLE_KEY || '' } });
+    return r.ok;
+  }catch(e){ return false; }
+}
 export default async function handler(req, res) {
+  if(!(await _sesionValida(req))) return res.status(401).json({ ok:false, error:'Sesion no valida' });
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Método no permitido.' });
     return;
