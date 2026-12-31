@@ -40625,6 +40625,45 @@ function abrirConciliacionBanco(){
   mkModal('modalConcBanco','🏦 Conciliación con banco',html,null,'Cerrar',true);
 }
 
+const _concFecha=dia=>`${currentYear}-${String(currentMonth).padStart(2,'0')}-${String(dia).padStart(2,'0')}`;
+// Una pareja por cargo: primero lo ya conciliado, luego el folio escrito en el
+// banco, el monto exacto y la fecha más cercana. Tolerancia de 1 peso.
+function concCasarEgresos(cargos,egresos){
+  const norm=t=>String(t||'').toUpperCase().replace(/\s+/g,'');
+  const op=[];
+  cargos.forEach((mb,i)=>{
+    const cb=norm(mb.concepto), f=Date.parse(_concFecha(mb.dia)+'T12:00:00');
+    egresos.forEach((r,j)=>{
+      const dif=Math.abs((Number(r.total)||0)-mb.cargo); if(dif>1.001) return;
+      const mismo=r.concepto_banco&&norm(r.concepto_banco).slice(0,40)===cb.slice(0,40);
+      const folio=norm(r.folio), porFolio=folio.length>=4&&(cb.includes(folio)||(/-(\d{6,})$/.test(folio)&&cb.endsWith(folio.match(/-(\d{6,})$/)[1])));
+      const fr=Date.parse((r.fecha_pago||r.fecha_factura||'')+'T12:00:00');
+      const dias=isNaN(fr)?99:Math.abs(f-fr)/864e5;
+      op.push({mb,r,i,j,dif,dias:Math.round(dias),seguro:mismo||porFolio,p:(mismo?0:1e6)+(porFolio?0:1e5)+(r.conciliado&&!mismo?5e4:0)+(dif<0.005?0:1e4)+dias});
+    });
+  });
+  op.sort((a,b)=>a.p-b.p||a.i-b.i||a.j-b.j);
+  const ui=new Set(),uj=new Set(),out=[];
+  op.forEach(o=>{ if(ui.has(o.i)||uj.has(o.j)) return; ui.add(o.i); uj.add(o.j); out.push(o); });
+  return out;
+}
+async function ligarMovsBanco(){
+  const L=window._concPorLigar||[], sel=[...document.querySelectorAll('.concLigar:checked')].map(c=>L[+c.dataset.idx]).filter(Boolean);
+  if(!sel.length){ alert('Marca al menos una factura para ligar.'); return; }
+  const b=document.getElementById('btnConcLigar'); if(b){b.disabled=true;b.textContent='Ligando…';}
+  let bien=0; const mal=[];
+  for(const {mb,r} of sel){
+    const cambio={conciliado:true,fecha_pago:_concFecha(mb.dia)};
+    if(!r.concepto_banco) cambio.concepto_banco=mb.concepto.slice(0,400);
+    const {error}=await sb.from('fact_egresos').update(cambio).eq('id',r.id);
+    if(error){ mal.push((r.folio||r.proveedor||'')+': '+error.message); continue; }
+    bien++;
+    const row=(window._feRows||[]).find(x=>x.id===r.id); if(row) Object.assign(row,cambio);
+    try{ await egAprenderUno(mb.concepto,r.proveedor,r.rubro); }catch(e){}
+  }
+  alert(bien+' factura(s) ligada(s) con el banco.'+(mal.length?'\n\nNo se pudieron ligar:\n'+mal.join('\n'):''));
+  await procesarExcelBanco();
+}
 async function procesarExcelBanco(){
   const file=document.getElementById('bancoExcel')?.files?.[0];
   if(!file)return;
@@ -40680,13 +40719,17 @@ async function procesarExcelBanco(){
   };
 
   // Cruce por monto (tolerancia ±1 peso)
-  const enBancoNoSistema=[]; let cuadrados=0; let agrupadosCount=0;
-  cargosBanco.forEach(mb=>{
-    if(estaAgrupado(mb)){agrupadosCount++;cuadrados++;return;} // ya conciliado vía agrupación
-    const match=egRegistrados.find(r=>!r._usado&&Math.abs((r.total||0)-mb.cargo)<=1);
-    if(match){match._usado=true;cuadrados++;}
-    else enBancoNoSistema.push(mb);
-  });
+  // Jp, 2026-12-31: antes tomaba la primera con ese monto y solo la contaba; la
+  // liga nunca se guardaba. Ahora elige la mejor pareja y ofrece ligarlas.
+  let agrupadosCount=0;
+  const porCasar=cargosBanco.filter(mb=>{ if(estaAgrupado(mb)){agrupadosCount++;return false;} return true; });
+  const parejas=concCasarEgresos(porCasar,egRegistrados);
+  parejas.forEach(p=>{p.r._usado=true;});
+  const casados=new Set(parejas.map(p=>p.mb));
+  const enBancoNoSistema=porCasar.filter(mb=>!casados.has(mb));
+  const cuadrados=parejas.length+agrupadosCount;
+  const porLigar=parejas.filter(p=>!p.r.conciliado);
+  window._concPorLigar=porLigar;
   const enSistemaNoBanco=egRegistrados.filter(r=>!r._usado);
   const faltanteMonto=enBancoNoSistema.reduce((s,m)=>s+m.cargo,0);
 
@@ -40735,6 +40778,17 @@ async function procesarExcelBanco(){
 
   detalle.innerHTML=`
     <datalist id="concProvList">${egProvLista().map(p=>`<option value="${p}">`).join('')}</datalist>
+    ${porLigar.length?`
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+      <div style="font-size:12px;font-weight:700;color:#15803d;">🔗 Encontradas en el banco, falta ligarlas (${porLigar.length})</div>
+      <button id="btnConcLigar" onclick="ligarMovsBanco()" style="background:#27AE60;color:#fff;border:none;border-radius:5px;padding:5px 12px;font-size:11px;font-weight:700;cursor:pointer;font-family:'Inter',sans-serif;">🔗 Ligar las marcadas</button>
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:16px;">
+      <thead><tr style="background:#dcfce7;"><th style="padding:6px 8px;width:28px;"></th><th style="padding:6px 8px;text-align:center;">Día</th><th style="padding:6px 8px;text-align:right;">Banco</th><th style="padding:6px 8px;text-align:left;">Concepto (banco)</th><th style="padding:6px 8px;text-align:left;">Factura o egreso</th></tr></thead>
+      <tbody>${porLigar.map((p,k)=>{ const e=t=>String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;'); const duda=!p.seguro&&(p.dias>31||p.dif>0.5);
+        const nota=[p.dif>=0.005?'en la app dice '+fmt(p.r.total):'',!p.seguro&&p.dias>31?'las fechas están muy separadas, revísala':''].filter(Boolean).join(' · ');
+        return `<tr style="border-bottom:1px solid var(--border);"><td style="padding:5px 8px;text-align:center;"><input type="checkbox" class="concLigar" data-idx="${k}" ${duda?'':'checked'} style="cursor:pointer;"></td><td style="padding:5px 8px;text-align:center;">${p.mb.dia}</td><td style="padding:5px 8px;text-align:right;font-weight:700;">${fmt(p.mb.cargo)}</td><td style="padding:5px 8px;color:var(--text2);font-size:10px;">${e(p.mb.concepto.slice(0,75))}</td><td style="padding:5px 8px;"><b>${e((p.r.proveedor||'(sin proveedor)').slice(0,45))}</b><div style="font-size:10px;color:var(--text3);">${e(p.r.folio||'sin folio')}${p.r.fecha_factura?' · '+p.r.fecha_factura:''}</div>${nota?`<div style="font-size:10px;color:#b45309;">⚠ ${nota}</div>`:''}</td></tr>`; }).join('')}</tbody>
+    </table>`:''}
     ${enBancoNoSistema.length>0?`
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
       <div style="font-size:12px;font-weight:700;color:#b45309;">⚠️ En banco pero NO registrados (${enBancoNoSistema.length})</div>
