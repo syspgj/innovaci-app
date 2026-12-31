@@ -15589,7 +15589,7 @@ async function renderCarteraVendedor(){
   mc.classList.remove('full-width'); // Jp, 2026-10-14: si antes se visitó una vista ancha (ej. Proyección) y no se regresó al ancho normal, Cartera se quedaba "ensanchada" — forzar el modo compacto siempre al entrar.
   mc.innerHTML='<div class="loading"><div class="spinner"></div> Cargando cartera...</div>';
   const limiteActividad=new Date(Date.now()-CARTERA_DIAS_SIN_SEGUIMIENTO*86400000).toISOString();
-  const [clientes,{data:suscripciones},{data:vendedores},{data:sistemas},{data:sistemasCartera},{data:proyectosActivos},{data:pipeActivo}]=await Promise.all([
+  const [clientes,{data:suscripciones},{data:vendedores},{data:sistemas},{data:sistemasCartera},{data:proyectosActivos},{data:pipeActivo},{data:polsNivel}]=await Promise.all([
     carteraFetchTodosClientes('*,cliente_padre:cliente_padre_id(id,razon_social,num_cliente)'), // Jp, 2026-10-05: paginado — ver carteraFetchTodosClientes arriba.
     sb.from('suscripciones_cartera').select('*').order('fecha_proxima_renovacion'),
     sb.from('usuarios').select('id,nombre').or('rol.eq.vendedor,tambien_vendedor.eq.true').order('nombre'), // Jp, 2026-10-05: el filtro "Todos los vendedores" traía TODOS los usuarios (Capacitación, Administración, asesores, mesa de control...) — ahora solo rol='vendedor'.
@@ -15600,7 +15600,8 @@ async function renderCarteraVendedor(){
     // — un proyecto en curso es la fuente real de "¿tiene póliza activa?"
     // (ver conversación del 2026-10-14, casos ACTIA/ASPID/Nenes/Ramtav).
     sb.from('proyectos_crm').select('cliente_cartera_id,nombre_proyecto,tipo_proyecto,estatus_proyecto,nivel_prioridad,nivel_label').eq('activo',true).not('cliente_cartera_id','is',null),
-    sb.from('pipeline_vendedor').select('cliente_cartera_id,updated_at').not('cliente_cartera_id','is',null).gte('updated_at',limiteActividad) // Jp, 2026-10-13: Oportunidades tocadas en los últimos 90 días cuentan como seguimiento, no solo updated_at de la ficha.
+    sb.from('pipeline_vendedor').select('cliente_cartera_id,updated_at').not('cliente_cartera_id','is',null).gte('updated_at',limiteActividad), // Jp, 2026-10-13: Oportunidades tocadas en los últimos 90 días cuentan como seguimiento, no solo updated_at de la ficha.
+    sb.from('clientes_polizas').select('cliente_cartera_id,fecha_vencimiento,nivel_ampliado,polizas_catalogo(prioridad_codigo,prioridad_nombre)').eq('estatus','VIGENTE').not('cliente_cartera_id','is',null)
   ]);
   window._cartClientes=clientes||[];
   window._cartSuscripciones=(suscripciones||[]).filter(s=>!s.historico);
@@ -15613,11 +15614,13 @@ async function renderCarteraVendedor(){
   // nivel, se queda con el de nivel más alto (N1 antes que N5) para el
   // distintivo y el orden de la lista.
   const NIVEL_ORDEN_CARTERA={N1:1,N2:2,N3:3,N4:4,N5:5};
+  const nivelesEsp=polNivelesEspeciales(polsNivel);
   window._cartClientes.forEach(cl=>{
     cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id&&!s.historico);
     cl._sistemas=(sistemasCartera||[]).filter(s=>s.cliente_cartera_id===cl.id);
     cl._proyectosActivos=(proyectosActivos||[]).filter(p=>p.cliente_cartera_id===cl.id);
     cl._mejorProyecto=cl._proyectosActivos.slice().sort((a,b)=>(NIVEL_ORDEN_CARTERA[a.nivel_prioridad]||99)-(NIVEL_ORDEN_CARTERA[b.nivel_prioridad]||99))[0]||null;
+    cartSubirNivel(cl,nivelesEsp);
   });
   const totalPendientesVincular=(suscripciones||[]).filter(s=>!s.cliente_id&&!s.historico).length;
   const productos=[...new Set((suscripciones||[]).map(s=>s.producto).filter(Boolean))].sort();
@@ -15667,7 +15670,7 @@ const CARTERA_DIAS_SIN_SEGUIMIENTO=90; // Jp, 2026-10-06: umbral para "Sin segui
 // Orden de prioridad de atención: póliza vigente primero (N1 Black → N5 Gray),
 // sin póliza al final — Jp, 2026-10-13 ("primero mis clientes de póliza, y
 // dentro de ellos por nivel").
-const CARTERA_PRIORIDAD_ORDEN={N1:1,N2:2,N3:3,N4:4,N5:5};
+const CARTERA_PRIORIDAD_ORDEN={'N1+':0.5,N1:1,N2:2,N3:3,N4:4,N5:5};
 function carteraPrioridadScore(cl){
   // Jp, 2026-10-14: la prioridad real ahora sale del proyecto (póliza) activo
   // en CRM, no del campo estático _polizaVigente — ver cl._mejorProyecto,
@@ -15795,7 +15798,7 @@ function fichaClienteCartera(cl,sub){
           <span style="font-size:11px;color:var(--text3);">${cl.num_cliente||'—'}</span>
           <span style="font-size:14px;font-weight:600;color:var(--text);">${cl.razon_social||'Sin nombre'}</span>
           ${cl.rfc?`<span style="font-size:10px;color:var(--text3);">${cl.rfc}</span>`:''}
-          ${nivelPoliza?(()=>{const col=POLIZA_NIVEL_COLOR[nivelPoliza]||'var(--navy)';return `<span title="Proyecto activo: ${cl._mejorProyecto?.nombre_proyecto||cl._mejorProyecto?.tipo_proyecto||''}" class="pipe-badge" style="font-size:10px;background:${col};color:#fff;">🛡 ${nivelPoliza} ${POLIZA_NIVEL_ETIQUETA[nivelPoliza]||''}</span>`;})():''}
+          ${nivelPoliza?(()=>{const col=POLIZA_NIVEL_COLOR[nivelPoliza]||'var(--navy)';return `<span title="Proyecto activo: ${cl._mejorProyecto?.nombre_proyecto||cl._mejorProyecto?.tipo_proyecto||''}" class="pipe-badge" style="font-size:10px;background:${col};color:#fff;${nivelPoliza==='N1+'?'box-shadow:0 0 0 2px #E3B341;':''}">🛡 ${nivelPoliza} ${POLIZA_NIVEL_ETIQUETA[nivelPoliza]||''}</span>`;})():''}
         </div>
         <div style="margin-top:4px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
           ${cl.contacto_principal?`<span style="font-size:12px;font-weight:600;color:var(--text2);">👤 ${cl.contacto_principal}</span>`:''}
@@ -16688,7 +16691,7 @@ async function abrirFichaClienteModal(clienteId){
       <div style="font-size:22px;font-weight:700;color:#fff;margin-top:2px;">${cl.razon_social||'Sin nombre'}</div>
       <div style="font-size:12px;color:rgba(255,255,255,0.7);margin-top:2px;">${cl.rfc||'Sin RFC'} · <strong style="color:#fff;font-weight:700;">${cl.tipo_cliente?carteraTipoClienteLabel(cl.tipo_cliente):'Sin tipo'}</strong>${cl.rating?' · Rating: '+cl.rating:''}</div>
     </div>
-    ${cl._mejorProyecto?.nivel_prioridad?(()=>{const cod=cl._mejorProyecto.nivel_prioridad;const col=POLIZA_NIVEL_COLOR[cod]||'#fff';return `<span title="Proyecto activo: ${cl._mejorProyecto.nombre_proyecto||cl._mejorProyecto.tipo_proyecto||''}" style="flex-shrink:0;background:${col};color:#fff;border-radius:var(--radpill);padding:6px 14px;font-size:12px;font-weight:700;">🛡 Prioridad ${cod} · ${POLIZA_NIVEL_ETIQUETA[cod]||''}</span>`;})():''}
+    ${cl._mejorProyecto?.nivel_prioridad?(()=>{const cod=cl._mejorProyecto.nivel_prioridad;const col=POLIZA_NIVEL_COLOR[cod]||'#fff';return `<span title="Proyecto activo: ${cl._mejorProyecto.nombre_proyecto||cl._mejorProyecto.tipo_proyecto||''}" style="flex-shrink:0;background:${col};color:#fff;border-radius:var(--radpill);padding:6px 14px;font-size:12px;font-weight:700;${cod==='N1+'?'box-shadow:0 0 0 2px #E3B341;':''}">🛡 Prioridad ${cod} · ${POLIZA_NIVEL_ETIQUETA[cod]||''}</span>`;})():''}
     <button type="button" onclick="abrirCuentaEnCrm('${(cl.num_cliente||'').replace(/'/g,'')}')" style="background:#1D5FA8;color:#fff;border:none;border-radius:var(--radsm);padding:9px 16px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;white-space:nowrap;align-self:center;">🔗 Abrir en CRM ↗</button>
     <span id="respondSlot_fc_${clienteId}" style="align-self:center;"></span>
   </div>
@@ -18875,7 +18878,7 @@ async function renderDirectorCartera(containerId){
     sb.from('suscripciones_sistemas').select('*').eq('activo',true).order('orden'),
     // Jp, 2026-10-07: datos para los filtros "Clientes de póliza / servicios eventuales / cursos / inactivos"
     // del dashboard de Cartera de cuentas — ver renderDirCarteraAuditoria.
-    sb.from('clientes_polizas').select('cliente_cartera_id,poliza_catalogo_id,polizas_catalogo(nombre,categoria,prioridad_codigo,prioridad_nombre)').eq('estatus','VIGENTE').not('cliente_cartera_id','is',null),
+    sb.from('clientes_polizas').select('cliente_cartera_id,poliza_catalogo_id,fecha_vencimiento,nivel_ampliado,polizas_catalogo(nombre,categoria,prioridad_codigo,prioridad_nombre)').eq('estatus','VIGENTE').not('cliente_cartera_id','is',null),
     sb.from('servicios_historicos').select('cliente_cartera_id').is('poliza_numero',null).not('cliente_cartera_id','is',null),
     sb.from('academia_generaciones').select('cliente_cartera_id,curso:curso_id(tipo)').not('cliente_cartera_id','is',null),
     // Jp, 2026-11-20: el distintivo de nivel (N1 Black…) sale de proyectos_crm activo
@@ -18893,6 +18896,8 @@ async function renderDirectorCartera(containerId){
   // Academia ligadas a un diplomado o curso 24/7 (no empresarial/taller/desde-cero);
   // criterio confirmado con Jp. "Inactivo" = cliente sin póliza vigente, sin servicio
   // eventual registrado, sin curso, y sin suscripción reclamada/en revisión/renovada.
+  const nivelesEsp=polNivelesEspeciales(polizasVig);
+  (polizasVig||[]).forEach(polConNivelReal);
   const servEventualSet=new Set((servHist||[]).map(s=>s.cliente_cartera_id));
   const cursosSet=new Set((generaciones||[]).filter(g=>academiaTipoNorm(g.curso?.tipo)==='diplomado').map(g=>g.cliente_cartera_id));
   (clientes||[]).forEach(cl=>{
@@ -18900,6 +18905,7 @@ async function renderDirectorCartera(containerId){
     cl._polizaVigente=(polizasVig||[]).find(p=>p.cliente_cartera_id===cl.id)||null;
     cl._proyectosActivos=(proyectosActivos||[]).filter(p=>p.cliente_cartera_id===cl.id);
     cl._mejorProyecto=cl._proyectosActivos.slice().sort((a,b)=>(({N1:1,N2:2,N3:3,N4:4,N5:5}[a.nivel_prioridad]||99)-({N1:1,N2:2,N3:3,N4:4,N5:5}[b.nivel_prioridad]||99)))[0]||null;
+    cartSubirNivel(cl,nivelesEsp);
     cl._servEventual=servEventualSet.has(cl.id);
     cl._cursos=cursosSet.has(cl.id);
     cl._suscActiva=(cl._suscripciones||[]).some(s=>['reclamada','en_revision','renovada'].includes(s.estado));
@@ -21756,8 +21762,37 @@ async function verDetalleAnexoAspel(anexoId){
 // Jp, 2026-10-07: colores oficiales por nivel de póliza (imagen de referencia
 // "Niveles de prioridad, asignación y primer contacto"): N1 Black, N2 Blue,
 // N3 Gold, N4 Green, N5 Gray.
-const POLIZA_NIVEL_COLOR={N1:'#1A1F29',N2:'#1D5FA8',N3:'#E0A324',N4:'#1D9E75',N5:'#9AA3AB'};
-const POLIZA_NIVEL_ETIQUETA={N1:'Black',N2:'Blue',N3:'Gold',N4:'Green',N5:'Gray'};
+const POLIZA_NIVEL_COLOR={'N1+':'#1A1F29',N1:'#1A1F29',N2:'#1D5FA8',N3:'#E0A324',N4:'#1D9E75',N5:'#9AA3AB'};
+const POLIZA_NIVEL_ETIQUETA={'N1+':'Plus',N1:'Black',N2:'Blue',N3:'Gold',N4:'Green',N5:'Gray'};
+// Nivel REAL de una póliza (Jp, 2026-12-31): el del catálogo no basta.
+//  · Aliado Empresa y Prime son N1+ (el catálogo guarda N1 y lo dice en el nombre).
+//  · Mi Empresa e Infinito pueden pagar una ampliación (clientes_polizas.nivel_ampliado);
+//    sube solo la prioridad y sus tiempos, no los beneficios (Políticas 2027, 10.2).
+const NIVEL_ORDEN={'N1+':0.5,N1:1,N2:2,N3:3,N4:4,N5:5};
+const NIVEL_AMPLIADO_DATOS={N1:{prioridad_nombre:'Crítico',resp_horas_min:2,resp_horas_max:4},N2:{prioridad_nombre:'Preferente',resp_horas_min:4,resp_horas_max:6}};
+function polNivelReal(c){
+  const cat=c?.polizas_catalogo; if(!cat) return cat;
+  const base=/N1\+/.test(cat.prioridad_nombre||'')?'N1+':cat.prioridad_codigo, amp=c.nivel_ampliado;
+  if(amp&&NIVEL_AMPLIADO_DATOS[amp]&&NIVEL_ORDEN[amp]<(NIVEL_ORDEN[base]||99)) return {...cat,...NIVEL_AMPLIADO_DATOS[amp],prioridad_codigo:amp,nivel_base:base};
+  return {...cat,prioridad_codigo:base};
+}
+function polConNivelReal(c){ if(c&&c.polizas_catalogo) c.polizas_catalogo=polNivelReal(c); return c; }
+function polAmpliadaTxt(cat){ return cat?.nivel_base?` · ⬆ ampliada (su póliza es ${cat.nivel_base})`:''; }
+// Mapa cuenta → mejor nivel real, solo de las pólizas donde cambia (ampliadas y N1+).
+function polNivelesEspeciales(pols){
+  const m={}, hoy=todayLocal();
+  (pols||[]).forEach(p=>{
+    if(!p.cliente_cartera_id||(p.fecha_vencimiento&&p.fecha_vencimiento<hoy)) return;
+    const k=polNivelReal(p); if(!k||!(k.nivel_base||k.prioridad_codigo==='N1+')) return;
+    if(!m[p.cliente_cartera_id]||NIVEL_ORDEN[k.prioridad_codigo]<NIVEL_ORDEN[m[p.cliente_cartera_id]]) m[p.cliente_cartera_id]=k.prioridad_codigo;
+  });
+  return m;
+}
+// El distintivo de Cartera sale del proyecto del CRM; aquí se sube si la póliza está ampliada o es N1+.
+function cartSubirNivel(cl,mapa){
+  const n=mapa[cl.id], p=cl._mejorProyecto;
+  if(n&&p?.nivel_prioridad&&NIVEL_ORDEN[n]<(NIVEL_ORDEN[p.nivel_prioridad]||99)) cl._mejorProyecto={...p,nivel_prioridad:n};
+}
 
 // Jp, 2026-10-07: segmento único (como un "radio") en vez de 4 checkboxes
 // independientes — un cliente de póliza, al dar clic en otra tarjeta, cambia
@@ -21794,7 +21829,7 @@ function renderDirCarteraAuditoria(){
     </div>`;
   // Chips de prioridad de póliza (N1-N5) — colores provisionales (en gris/neutro)
   // hasta que Jp mande la imagen de referencia con los colores oficiales por nivel.
-  const prioridadesPoliza=[...new Map((clientes||[]).filter(cl=>cl._polizaVigente?.polizas_catalogo).map(cl=>cl._polizaVigente.polizas_catalogo).map(p=>[p.prioridad_codigo,p])).values()].filter(p=>p.prioridad_codigo).sort((a,b)=>(a.prioridad_codigo||'').localeCompare(b.prioridad_codigo||''));
+  const prioridadesPoliza=[...new Map((clientes||[]).filter(cl=>cl._polizaVigente?.polizas_catalogo).map(cl=>cl._polizaVigente.polizas_catalogo).map(p=>[p.prioridad_codigo,p])).values()].filter(p=>p.prioridad_codigo).sort((a,b)=>(NIVEL_ORDEN[a.prioridad_codigo]||99)-(NIVEL_ORDEN[b.prioridad_codigo]||99));
 
   mc.innerHTML=`
   <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:10px;">
@@ -30925,7 +30960,7 @@ async function renderOpsResumen(){
   // solo el badge que ya existía en "🎫 Servicios/tickets".
   const [{data:tickets,error},{data:asesores},{count:telegramPendientesCount},{data:polizasResguardo},{data:polizasPorVencer}]=await Promise.all([
     sb.from('servicios_ejecutados')
-      .select('*, clientes_polizas(cliente_nombre, polizas_catalogo(prioridad_codigo,prioridad_nombre,resp_horas_min,resp_horas_max))')
+      .select('*, clientes_polizas(cliente_nombre, nivel_ampliado, polizas_catalogo(prioridad_codigo,prioridad_nombre,resp_horas_min,resp_horas_max))')
       .order('created_at',{ascending:false}).limit(500),
     sb.from('usuarios').select('id,nombre').eq('rol','asesor').order('nombre'),
     sb.from('mesa_control_telegram_solicitudes').select('id',{count:'exact',head:true}).eq('estado','pendiente'),
@@ -30939,8 +30974,11 @@ async function renderOpsResumen(){
       .gte('fecha_vencimiento',todayLocal())
   ]);
   if(error){body.innerHTML=`<div style="padding:20px;color:var(--red);">Error cargando el resumen: ${error.message}. ¿Ya corriste el SQL de Operaciones Fase 1?</div>`;return;}
+  (tickets||[]).forEach(t=>polConNivelReal(t.clientes_polizas));
   window._opsTickets=tickets||[];
   window._opsAsesores=asesores||[];
+  // Orden de atención (Jp, 2026-12-31): primero el nivel; si empatan, el que llegó primero.
+  const porAtencion=(a,b)=>((NIVEL_ORDEN[a.clientes_polizas?.polizas_catalogo?.prioridad_codigo]||99)-(NIVEL_ORDEN[b.clientes_polizas?.polizas_catalogo?.prioridad_codigo]||99))||String(a.created_at||'').localeCompare(String(b.created_at||''));
 
   const today=todayLocal();
 
@@ -30998,14 +31036,14 @@ async function renderOpsResumen(){
   }
 
   const abiertos=(tickets||[]).filter(t=>['PENDIENTE','ASIGNADO','EN_CURSO'].includes(t.estatus));
-  const sinAsignar=(tickets||[]).filter(t=>t.estatus==='PENDIENTE');
+  const sinAsignar=(tickets||[]).filter(t=>t.estatus==='PENDIENTE').sort(porAtencion);
   const enCurso=(tickets||[]).filter(t=>t.estatus==='ASIGNADO'||t.estatus==='EN_CURSO');
   const porCerrar=(tickets||[]).filter(t=>(t.estatus==='CONCLUIDO'||t.estatus==='NO_CONCLUIDO')&&!t.ticket_cerrado);
   const vencidosSinReportar=enCurso.filter(t=>t.fecha_asignada&&t.fecha_asignada<today);
   const nuevasHoy=(tickets||[]).filter(t=>t.created_at&&t.created_at.slice(0,10)===today);
   const conSla=abiertos.map(t=>({t,sla:slaInfo(t)})).filter(x=>x.sla);
-  const slaRojo=conSla.filter(x=>x.sla.estado==='rojo').map(x=>x.t);
-  const slaNaranja=conSla.filter(x=>x.sla.estado==='naranja').map(x=>x.t);
+  const slaRojo=conSla.filter(x=>x.sla.estado==='rojo').map(x=>x.t).sort(porAtencion);
+  const slaNaranja=conSla.filter(x=>x.sla.estado==='naranja').map(x=>x.t).sort(porAtencion);
 
   // Pendientes por asesor: cuántos tickets tiene abiertos cada quien, cuántos
   // ya vencieron su fecha sin reportarse, y cuántos reportó pero Mesa de
@@ -32101,6 +32139,7 @@ async function abrirDetallePoliza(id){
     sb.from('usuarios').select('id,nombre').or('rol.eq.vendedor,tambien_vendedor.eq.true').eq('activo',true).order('nombre')
   ]);
   if(error||!c){alert('No se pudo cargar el detalle: '+(error?.message||'póliza no encontrada'));return;}
+  polConNivelReal(c);
   const est=opsEstadoPoliza(c);
   const cartera=c.clientes_cartera;
   // Jp, 2026-10-26: "el vendedor, por cierto, aparece de manera errónea,
@@ -32495,7 +32534,7 @@ async function abrirDetallePoliza(id){
           <div style="color:var(--text3);font-size:10px;margin-bottom:3px;">Tipo de póliza</div>
           <select id="dpCatalogo" style="${INP}" onchange="actualizarHorasEdicionPoliza()">
             <option value="">— Sin catálogo —</option>
-            ${cat.map(p=>`<option value="${p.id}" data-horas="${p.horas_incluidas||0}" ${p.id===c.poliza_catalogo_id?'selected':''}>${p.categoria} — ${p.nombre} (${p.modalidad})</option>`).join('')}
+            ${cat.map(p=>`<option value="${p.id}" data-horas="${p.horas_incluidas||0}" data-nombre="${p.nombre}" ${p.id===c.poliza_catalogo_id?'selected':''}>${p.categoria} — ${p.nombre} (${p.modalidad})</option>`).join('')}
           </select>
         </div>
         <div>
@@ -32523,6 +32562,10 @@ async function abrirDetallePoliza(id){
           <div style="color:var(--text3);font-size:10px;margin-bottom:3px;">Precio contratado</div>
           <input id="dpPrecio" type="number" step="0.01" value="${c.precio_contratado||0}" style="${INP}">
         </div>
+        ${esResg?'':`<div>
+          <div style="color:var(--text3);font-size:10px;margin-bottom:3px;">Ampliación de nivel (si la pagó)</div>
+          <select id="dpNivelAmpliado" style="${INP}">${polOpcionesAmpliacion(cat.find(p=>p.id===c.poliza_catalogo_id)?.nombre,c.nivel_ampliado)}</select>
+        </div>`}
       </div>
       <button id="dpBtnGuardar" onclick="guardarEdicionPoliza('${id}')" style="display:none;background:var(--teal);color:#fff;border:none;border-radius:6px;padding:7px 16px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">💾 Guardar cambios</button>
       </fieldset>
@@ -32539,7 +32582,7 @@ async function abrirDetallePoliza(id){
     </div>
 
     ${c.polizas_catalogo?`<div style="margin-bottom:12px;padding:10px 12px;background:var(--bg2,#f5f6f8);border-radius:6px;font-size:11px;">
-      ${c.polizas_catalogo.prioridad_codigo?`<div style="margin-bottom:4px;">🎯 <b>Prioridad ${c.polizas_catalogo.prioridad_codigo}</b> — ${c.polizas_catalogo.prioridad_nombre||''} · tiempo de respuesta ${c.polizas_catalogo.resp_horas_min}-${c.polizas_catalogo.resp_horas_max}h hábiles</div>`:''}
+      ${c.polizas_catalogo.prioridad_codigo?`<div style="margin-bottom:4px;">🎯 <b>Prioridad ${c.polizas_catalogo.prioridad_codigo}</b> — ${c.polizas_catalogo.prioridad_nombre||''} · tiempo de respuesta ${c.polizas_catalogo.resp_horas_min}-${c.polizas_catalogo.resp_horas_max}h hábiles${polAmpliadaTxt(c.polizas_catalogo)}</div>`:''}
       ${c.polizas_catalogo.horario_atencion?`<div style="margin-bottom:4px;">🕐 ${c.polizas_catalogo.horario_atencion}</div>`:''}
       ${c.resguardo_condiciones_texto
         ?`<div style="margin-bottom:4px;">💾 <b>Según el contrato/factura adjunta:</b> ${String(c.resguardo_condiciones_texto).replace(/</g,'&lt;')}${c.resguardo_condiciones_origen?`<br><span style="font-size:10px;color:var(--text3);">Leído de ${String(c.resguardo_condiciones_origen).replace(/</g,'&lt;')}</span>`:''}</div>`
@@ -32630,8 +32673,16 @@ function actualizarHorasEdicionPoliza(){
   const sel=document.getElementById('dpCatalogo');
   const opt=sel?.selectedOptions[0];
   const horasInput=document.getElementById('dpHorasTotales');
+  const amp=document.getElementById('dpNivelAmpliado');
+  if(amp&&opt) amp.innerHTML=polOpcionesAmpliacion(opt.dataset.nombre,amp.value);
   if(!opt||!horasInput) return;
   horasInput.value=opt.dataset.horas||0;
+}
+// Solo Mi Empresa (a N2 o N1) e Infinito (a N1) pueden ampliar su nivel.
+function polOpcionesAmpliacion(nombre,actual){
+  const ops={'Mi Empresa':['N2','N1'],'Infinito':['N1']}[nombre]||[];
+  if(!ops.length) return '<option value="">No aplica en esta póliza</option>';
+  return '<option value="">Sin ampliación</option>'+ops.map(n=>`<option value="${n}" ${n===actual?'selected':''}>Pagó para subir a ${n}</option>`).join('');
 }
 // Guarda los campos editables del detalle de póliza (Jp, 2026-09-09):
 // "ademas de lo anterior deben ser campos modificables" — tipo de póliza,
@@ -32819,6 +32870,7 @@ async function guardarEdicionPoliza(id){
     precio_contratado:parseFloat(document.getElementById('dpPrecio')?.value)||0,
     updated_at:new Date().toISOString()
   };
+  if(document.getElementById('dpNivelAmpliado')) payload.nivel_ampliado=document.getElementById('dpNivelAmpliado').value||null;
   if(document.getElementById('dpHorasTotales')) payload.horas_totales=parseFloat(document.getElementById('dpHorasTotales').value)||0;
   const {error}=await sb.from('clientes_polizas').update(payload).eq('id',id);
   if(error){alert('Error: '+error.message);return;}
@@ -33172,9 +33224,10 @@ async function abrirNuevoTicket(){
   const asesores=window._opsAsesores||[];
   await opsCargarMapasMinutos();
   const {data:contratosRaw}=await sb.from('clientes_polizas')
-    .select('id,cliente_nombre,cliente_cartera_id,numero_proyecto_crm,horas_totales,horas_consumidas,personas_autorizadas,fecha_inicio,fecha_vencimiento,poliza_numero_legacy,estatus,contacto_telefono,contacto_correo,polizas_catalogo(nombre,prioridad_codigo,prioridad_nombre,resp_horas_min,resp_horas_max)')
+    .select('id,cliente_nombre,cliente_cartera_id,numero_proyecto_crm,horas_totales,horas_consumidas,personas_autorizadas,fecha_inicio,fecha_vencimiento,poliza_numero_legacy,estatus,contacto_telefono,contacto_correo,nivel_ampliado,polizas_catalogo(nombre,prioridad_codigo,prioridad_nombre,resp_horas_min,resp_horas_max)')
     .eq('estatus','VIGENTE')
     .order('cliente_nombre');
+  (contratosRaw||[]).forEach(polConNivelReal);
   const contratos=(contratosRaw||[]).filter(c=>{
     const est=opsEstadoPoliza(c);
     return est.grupo==='vigente'||est.grupo==='porvencer'||est.grupo==='nueva';
@@ -33475,7 +33528,7 @@ function tkActualizarPreview(){
     ${c?.numero_proyecto_crm?`<div style="margin-bottom:6px;"><b>POL#:</b> ${c.numero_proyecto_crm}</div>`:''}
     <div style="margin-bottom:6px;"><b>Tipo:</b> ${tipoLabel[tipo]||'—'}</div>
     ${cat?.nombre?`<div style="margin-bottom:6px;"><b>Póliza:</b> ${cat.nombre}</div>`:''}
-    ${cat?.prioridad_nombre?`<div style="margin-bottom:6px;"><b>Prioridad:</b> ${cat.prioridad_nombre}${cat.prioridad_codigo?' ('+cat.prioridad_codigo+')':''}${(cat.resp_horas_min||cat.resp_horas_max)?` · resp. ${cat.resp_horas_min??'?'}–${cat.resp_horas_max??'?'}h`:''}</div>`:''}
+    ${cat?.prioridad_nombre?`<div style="margin-bottom:6px;"><b>Prioridad:</b> ${cat.prioridad_nombre}${cat.prioridad_codigo?' ('+cat.prioridad_codigo+')':''}${(cat.resp_horas_min||cat.resp_horas_max)?` · resp. ${cat.resp_horas_min??'?'}–${cat.resp_horas_max??'?'}h`:''}${polAmpliadaTxt(cat)}</div>`:''}
     <div style="margin-bottom:6px;"><b>Solicitado por:</b> ${solicitante||'—'}${contactoInfo}</div>
     <div style="margin-bottom:6px;"><b>Asesor:</b> ${asesorNombre}</div>
     <div style="margin-bottom:6px;"><b>Fecha:</b> ${fecha||'—'}${hora?' · '+hora:''}</div>
@@ -46933,6 +46986,19 @@ async function solFacturarGuardar(id){
 // se recuerda por usuario y navegador (localStorage, solo conveniencia).
 // ════════════════════════════════════════════════════════════════════════════
 const NOVEDADES=[
+  {
+    id:'nivel-ampliado-2026-12-31',
+    titulo:'Pólizas: ya se ve quién pagó por subir de nivel',
+    roles:['mesa_control','gerente_operaciones','asesor','vendedor','director'],
+    texto:{
+      mesa_control:'Si un cliente pagó para subir de nivel, su solicitud ya sale con el nivel nuevo. Aliado Empresa y Prime salen como N1+, y van antes que N1. Si dos clientes tienen el mismo nivel, primero va el que llegó primero.',
+      gerente_operaciones:'En el detalle de la póliza, con ✏️ Editar, marca si el cliente pagó ampliación de nivel. El tablero lo acomoda solo. Con el mismo nivel, va primero el que llegó primero.',
+      asesor:'El nivel que ves en cada servicio ya toma en cuenta si el cliente pagó para subir de nivel. N1+ va antes que N1.',
+      vendedor:'Si vendes una ampliación de nivel, avisa a Operaciones para que la marque en la póliza. Ya se ve en Cartera.',
+      director:'La app ya muestra las ampliaciones de nivel y el N1+. Se marcan en el detalle de la póliza, con ✏️ Editar.',
+    },
+    doc:'a825fba3-df32-4a4d-96a1-f34ea265f83f',
+  },
   {
     id:'negocios-cantidad-2026-12-30',
     titulo:'Negocios: ahora cada partida lleva cantidad',

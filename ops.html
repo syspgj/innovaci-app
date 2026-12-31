@@ -319,8 +319,8 @@ async function guardarServicio(id){
 // (la tabla del ticket) con estatus ASIGNADO y marca el pendiente como procesado.
 let _opsCatAsig=[], _asesores=[], _pendientes=[], _asignaciones=[], _opsFiltroTipo='todo', _opsTick=null, _polVig=[];
 // Nivel de póliza (igual que Cartera de cuentas): N1 Black · Crítico … N5 Gray · Básica
-const POLIZA_NIVEL_COLOR={N1:'#1A1F29',N2:'#1D5FA8',N3:'#E0A324',N4:'#1D9E75',N5:'#9AA3AB'};
-const POLIZA_NIVEL_ETIQUETA={N1:'Black',N2:'Blue',N3:'Gold',N4:'Green',N5:'Gray'};
+const POLIZA_NIVEL_COLOR={'N1+':'#1A1F29',N1:'#1A1F29',N2:'#1D5FA8',N3:'#E0A324',N4:'#1D9E75',N5:'#9AA3AB'};
+const POLIZA_NIVEL_ETIQUETA={'N1+':'Plus',N1:'Black',N2:'Blue',N3:'Gold',N4:'Green',N5:'Gray'};
 const _norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\([^)]*\)/g,'').replace(/[^a-z0-9 ]/g,'').replace(/\s+/g,' ').trim();
 // Resuelve la póliza VIGENTE de un servicio/solicitud (por id de póliza, por cuenta, o por nombre)
 // La póliza/nivel sale de proyectos_crm ACTIVO (misma fuente que Cartera de cuentas).
@@ -338,8 +338,24 @@ function _minRest(p){ const t=String(p&&p.tiempo_restante||'').toUpperCase(); if
 function _horasRest(p){ const mn=_minRest(p); return mn==null?null:Math.round(mn/60*100)/100; }
 const _horasRestTxt=p=>p?(p.tiempo_restante||p.horas_remotas_disponibles||''):'';
 function _polVigente(p){ if(!p) return false; if(!p.fecha_fin_prevista) return true; return String(p.fecha_fin_prevista).slice(0,10)>=new Date().toISOString().slice(0,10); }
-function _nivelBadge(niv){ if(!niv) return ''; const c=POLIZA_NIVEL_COLOR[niv]||'#555'; return `<span class="chip" style="background:${c};color:#fff;font-size:10px;">🛡 ${niv} ${POLIZA_NIVEL_ETIQUETA[niv]||''}</span>`; }
-const _nivOrden=niv=>niv?parseInt(String(niv).replace(/\D/g,''),10)||9:9;
+function _nivelBadge(niv){ if(!niv) return ''; const c=POLIZA_NIVEL_COLOR[niv]||'#555'; return `<span class="chip" style="background:${c};color:#fff;font-size:10px;${niv==='N1+'?'box-shadow:0 0 0 2px #E3B341;':''}">🛡 ${niv} ${POLIZA_NIVEL_ETIQUETA[niv]||''}</span>`; }
+const _nivOrden=niv=>niv==='N1+'?0.5:niv?parseInt(String(niv).replace(/\D/g,''),10)||9:9;
+// Nivel REAL (Jp, 2026-12-31): el proyecto del CRM no sabe si el cliente pagó una
+// ampliación ni distingue N1+. Se sube aquí con lo que dice la póliza en la app.
+function _subirNiveles(proys,pols){
+  const hoy=new Date().toLocaleDateString('en-CA'), m={};
+  (pols||[]).forEach(p=>{
+    if(!p.cliente_cartera_id||(p.fecha_vencimiento&&p.fecha_vencimiento<hoy)) return;
+    const c=p.polizas_catalogo||{}, plus=/N1\+/.test(c.prioridad_nombre||'');
+    const n=plus?'N1+':p.nivel_ampliado; if(!n) return;
+    if(!m[p.cliente_cartera_id]||_nivOrden(n)<_nivOrden(m[p.cliente_cartera_id])) m[p.cliente_cartera_id]=n;
+  });
+  Object.keys(m).forEach(id=>{
+    const x=proys.filter(p=>p.cliente_cartera_id===id&&p.nivel_prioridad).sort((a,b)=>_nivOrden(a.nivel_prioridad)-_nivOrden(b.nivel_prioridad))[0];
+    if(x&&_nivOrden(m[id])<_nivOrden(x.nivel_prioridad)){ x.nivel_base=x.nivel_prioridad; x.nivel_prioridad=m[id]; }
+  });
+  return proys;
+}
 // Flujo del servicio como tablero (CRM). Cada tarjeta avanza solo cuando se cumple su candado.
 const ETAPAS=[
   {k:'SOLICITUD', t:'Solicitudes', ic:'📥', c:'#6B7280'},
@@ -383,20 +399,22 @@ async function renderAsignaciones(){
   const m=document.getElementById('mod');
   m.innerHTML=`<div class="loading"><div class="spinner"></div> Cargando tablero…</div>`;
   try{
-    const [cat,ases,pend,asig,pol]=await Promise.all([
+    const [cat,ases,pend,asig,pol,polApp]=await Promise.all([
       _opsCatAsig.length?Promise.resolve({data:_opsCatAsig}):sb.from('operaciones_servicios_catalogo').select('*').eq('activo',true).order('orden').order('nombre'),
       sb.from('usuarios').select('id,nombre,rol').in('rol',['asesor','gerente_operaciones']).eq('activo',true).order('nombre'),
       sb.from('mesa_control_telegram_solicitudes').select('*').eq('estado','pendiente').order('created_at',{ascending:false}).limit(150),
       sb.from('servicios_ejecutados').select('*').order('fecha_asignada',{ascending:true,nullsFirst:false}).order('created_at',{ascending:false}).limit(400),
-      sb.from('proyectos_crm').select('id,cliente_cartera_id,nivel_prioridad,nivel_label,horas_remotas_disponibles,tiempo_restante,fecha_fin_prevista,nombre_proyecto,tipo_proyecto,cliente_cartera:cliente_cartera_id(razon_social,num_cliente)').eq('activo',true)
+      sb.from('proyectos_crm').select('id,cliente_cartera_id,nivel_prioridad,nivel_label,horas_remotas_disponibles,tiempo_restante,fecha_fin_prevista,nombre_proyecto,tipo_proyecto,cliente_cartera:cliente_cartera_id(razon_social,num_cliente)').eq('activo',true),
+      sb.from('clientes_polizas').select('cliente_cartera_id,fecha_vencimiento,nivel_ampliado,polizas_catalogo(prioridad_codigo,prioridad_nombre)').eq('estatus','VIGENTE').not('cliente_cartera_id','is',null)
     ]);
-    _opsCatAsig=cat.data||_opsCatAsig; _asesores=ases.data||[]; _pendientes=pend.data||[]; _polVig=pol.data||[];
+    _opsCatAsig=cat.data||_opsCatAsig; _asesores=ases.data||[]; _pendientes=pend.data||[]; _polVig=_subirNiveles(pol.data||[],polApp.data||[]);
     // Jp y cualquier staff también pueden tomar servicios: se agregan como asesor seleccionable.
     if(userProfile&&!_asesores.some(a=>a.id===userProfile.id)) _asesores=[{id:userProfile.id,nombre:userProfile.nombre,rol:userProfile.rol},..._asesores];
     _asignaciones=(asig.data||[]).filter(s=>!s.ticket_cerrado||estEtapa(s.estatus)==='CERRADO');
   }catch(e){ m.innerHTML=`<div class="center" style="color:var(--red);">No se pudo cargar: ${esc(e.message||e)}</div>`; return; }
   pintarAsignaciones();
 }
+function _ordenAtencion(l){ return l.slice().sort((a,b)=>(a.viejo-b.viejo)||(_nivOrden(a.niv)-_nivOrden(b.niv))||String(a.x.created_at||'').localeCompare(String(b.x.created_at||''))); }
 function _agCanalCorto(t){ t=t||''; if(/coordinacion/i.test(t)||/ventas-coord/i.test(t)) return 'Ventas-Coordinación'; if(/factura/i.test(t)) return 'Facturación'; if(/soporte/i.test(t)) return 'Coordinación Soporte'; return t.slice(0,32); }
 function opsFiltrarTipo(v){ _opsFiltroTipo=v; pintarAsignaciones(); }
 function opsActuarComo(v){ _actuarComo=v||null; pintarAsignaciones(); }
@@ -469,16 +487,20 @@ function pintarAsignaciones(){
   const pasaVista=s=>!vistaAsesorId||s.asesor_id===vistaAsesorId;
   const asigPorEtapa={}; ETAPAS.forEach(e=>asigPorEtapa[e.k]=[]);
   (_asignaciones||[]).filter(s=>pasaTipo(s)&&pasaVista(s)).forEach(s=>{ asigPorEtapa[estEtapa(s.estatus)].push(s); });
-  asigPorEtapa['SOLICITUD'].sort((a,b)=>_nivOrden(_nivelDe(_polizaDe(a)))-_nivOrden(_nivelDe(_polizaDe(b))));
-  // Solicitudes de Telegram: se ordenan por prioridad de póliza (N1 primero), luego por fecha.
-  const pendVis=(vistaAsesorId||_opsFiltroTipo==='evento')?[]:[..._pendientes].sort((a,b)=>{
-    const na=_nivOrden(_nivelDe(_polizaDe({cliente_nombre:(a.datos_extraidos||{}).cliente})));
-    const nb=_nivOrden(_nivelDe(_polizaDe({cliente_nombre:(b.datos_extraidos||{}).cliente})));
-    return na!==nb ? na-nb : (b.created_at||'').localeCompare(a.created_at||'');
-  });
+  // Orden de atención (Jp, 2026-12-31): primero el nivel (N1+ antes que N1); si
+  // empatan, el que llegó primero. Lo de más de 7 días va después, con aviso, para
+  // que las solicitudes viejas sin limpiar no tapen a las de hoy.
+  const pendVis=(vistaAsesorId||_opsFiltroTipo==='evento')?[]:_pendientes;
+  const hace7=new Date(Date.now()-7*86400000).toISOString();
+  const viejo=x=>x.created_at&&new Date(x.created_at).toISOString()<hace7;
+  const colaSol=_ordenAtencion([
+    ...pendVis.map(p=>({x:p,niv:_nivelDe(_polizaDe({cliente_nombre:(p.datos_extraidos||{}).cliente})),viejo:viejo(p),card:pendCard})),
+    ...asigPorEtapa['SOLICITUD'].map(s=>({x:s,niv:_nivelDe(_polizaDe(s)),viejo:viejo(s),card:servCard}))]);
   // Columnas
   const col=e=>{
-    const cards = e.k==='SOLICITUD' ? [...pendVis.map(pendCard), ...asigPorEtapa[e.k].map(servCard)] : asigPorEtapa[e.k].map(servCard);
+    const avisoViejo='<div style="font-size:11px;font-weight:700;color:var(--text3);padding:6px 4px 0;">🕓 Más de 7 días sin atender</div>';
+    const iV=colaSol.findIndex(o=>o.viejo);
+    const cards = e.k==='SOLICITUD' ? colaSol.map((o,i)=>(i===iV?avisoViejo:'')+o.card(o.x)) : asigPorEtapa[e.k].map(servCard);
     const n = (e.k==='SOLICITUD'?pendVis.length:0)+asigPorEtapa[e.k].length;
     return `<div style="flex:0 0 240px;min-width:240px;background:var(--surf2);border-radius:12px;padding:8px;">
       <div style="display:flex;align-items:center;gap:6px;padding:4px 6px 8px;position:sticky;top:0;">
@@ -534,6 +556,7 @@ function _polPanelHtml(pol){
   const niv=_nivelDe(pol), vig=_polVigente(pol), col=POLIZA_NIVEL_COLOR[niv]||'#555';
   return `<div style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:${col}14;border:1px solid ${col}44;font-size:12px;">
     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">${_nivelBadge(niv)} <b>${esc(pol.nombre_proyecto||'')}</b></div>
+    ${pol.nivel_base&&niv!=='N1+'?`<div style="margin-top:4px;">⬆ Pagó para subir de nivel (su póliza es ${esc(pol.nivel_base)})</div>`:''}
     <div style="margin-top:4px;">${vig?'✅ Vigente':'⚠️ <b>VENCIDA</b>'}${pol.fecha_fin_prevista?' · vence '+_opsFechaMx(pol.fecha_fin_prevista):''}</div>
     <div>⏱ ${_horasRestTxt(pol)||'—'}</div>
   </div>`;
