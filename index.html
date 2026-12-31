@@ -34492,10 +34492,11 @@ async function repCargar(anio,mes){
   // 6 meses de tendencia
   let ta=anio, tm=mes-5; while(tm<1){tm+=12;ta--;}
   const t1=repISO(ta,tm,1);
+  const leer=async(c,x,y)=>({data:(await catPaginar((a,b)=>sb.from('fact_ingresos').select(c+',estatus').gte('fecha',x).lte('fecha',y).order('fecha').order('id').range(a,b))).filter(facNoCancelada)});
   const [{data:cur},{data:prev},{data:tend},{data:us}]=await Promise.all([
-    sb.from('fact_ingresos').select('fecha,vendedor,rubro,total,concepto,cliente,pago_via_tienda,descuento').gte('fecha',d1).lte('fecha',d2).order('fecha'),
-    sb.from('fact_ingresos').select('total').gte('fecha',p1).lte('fecha',p2),
-    sb.from('fact_ingresos').select('fecha,total').gte('fecha',t1).lte('fecha',d2),
+    leer('fecha,vendedor,rubro,total,concepto,cliente,pago_via_tienda,descuento',d1,d2),
+    leer('total',p1,p2),
+    leer('fecha,total',t1,d2),
     sb.from('usuarios').select('nombre,rol'),
   ]);
   const rolDe={}; (us||[]).forEach(u=>{ if(u.nombre) rolDe[String(u.nombre).trim().toUpperCase()]=u.rol; });
@@ -36753,7 +36754,7 @@ async function renderAdminRubros(){
   ac.innerHTML='<div class="loading"><div class="spinner"></div></div>';
   const [{data:fe},{data:fi}]=await Promise.all([
     sb.from('fact_egresos').select('rubro,total,iva_retenido').eq('anio',currentYear).eq('mes',currentMonth),
-    sb.from('fact_ingresos').select('rubro,total,iva,cobrado').eq('anio',currentYear).eq('mes',currentMonth)
+    sb.from('fact_ingresos').select('rubro,total,iva,cobrado,estatus').eq('anio',currentYear).eq('mes',currentMonth)
   ]);
 
   // Egresos por rubro
@@ -36769,7 +36770,7 @@ async function renderAdminRubros(){
 
   // Ingresos por rubro
   const ingMap={};
-  (fi||[]).forEach(r=>{
+  (fi||[]).filter(facNoCancelada).forEach(r=>{
     const k=r.rubro||'SIN RUBRO';
     if(!ingMap[k]) ingMap[k]={total:0,cobrado:0,iva:0,count:0};
     ingMap[k].total+=(r.total||0);
@@ -37683,9 +37684,9 @@ function renderIngresosTabla(){
     return asc?(va>vb?1:va<vb?-1:0):(va<vb?1:va>vb?-1:0);
   });
 
-  const totalFact=fi.reduce((s,r)=>s+(r.total||0),0);
+  const totalFact=fi.filter(facNoCancelada).reduce((s,r)=>s+(r.total||0),0);
   const totalCob=fi.filter(r=>r.cobrado).reduce((s,r)=>s+(r.total||0),0);
-  const pendCob=fi.filter(r=>!r.cobrado).reduce((s,r)=>s+(r.total||0),0);
+  const pendCob=fi.filter(r=>!r.cobrado&&facNoCancelada(r)).reduce((s,r)=>s+(r.total||0),0);
   const totalIvaCob=fi.filter(r=>r.cobrado).reduce((s,r)=>s+(r.iva||0),0);
   const rubros=[...new Set(fi.map(r=>r.rubro).filter(Boolean))].sort();
   const vendedores=[...new Set(fi.map(r=>r.vendedor).filter(Boolean))].sort();
@@ -41998,8 +41999,8 @@ async function renderFinFlujo(){
   finLoading();
   const meses=['','Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
   const [{data:ingData},{data:egData}]=await Promise.all([
-    sb.from('fact_ingresos').select('mes,total,subtotal_final,cobrado,folio,vendedor,serie').eq('anio',currentYear),
-    sb.from('fact_egresos').select('mes,total,proveedor,folio,concepto,rubro').eq('anio',currentYear)
+    anioCompleto('fact_ingresos','mes,total,subtotal_final,cobrado,folio,vendedor,serie'),
+    anioCompleto('fact_egresos','mes,total,proveedor,folio,concepto,rubro')
   ]);
 
   const byMes=Array.from({length:13},(_,i)=>({
@@ -42215,9 +42216,9 @@ async function renderFinBalance(){
   const saldoInicialId=saldoRow?.id||null;
 
   const [ingR,gbR,feR]=await Promise.all([
-    sb.from('fact_ingresos').select('total,cobrado,subtotal_final,serie').eq('anio',currentYear),
+    anioCompleto('fact_ingresos','total,cobrado,subtotal_final,serie'),
     sb.from('gb_retenciones').select('monto_factura,monto_retencion').eq('anio',currentYear),
-    sb.from('fact_egresos').select('total,proveedor,folio,concepto').eq('anio',currentYear)
+    anioCompleto('fact_egresos','total,proveedor,folio,concepto')
   ]);
   // Clasificar fact_egresos
   let totalNom=0,totalImp=0,totalGBOp=0,totalEgGen=0;
@@ -42313,8 +42314,8 @@ async function renderFinBalance(){
   setTimeout(async()=>{
     // Cargar datos mensuales para las gráficas
     const [{data:ingM},{data:egM}]=await Promise.all([
-      sb.from('fact_ingresos').select('mes,total,cobrado').eq('anio',currentYear),
-      sb.from('fact_egresos').select('mes,total,proveedor,folio,concepto,rubro').eq('anio',currentYear)
+      anioCompleto('fact_ingresos','mes,total,cobrado'),
+      anioCompleto('fact_egresos','mes,total,proveedor,folio,concepto,rubro')
     ]);
     const ingPorMes=Array(13).fill(0), egPorMes=Array(13).fill(0);
     (ingM||[]).filter(r=>r.cobrado&&r.mes).forEach(r=>ingPorMes[r.mes]+=(r.total||0));
@@ -48045,6 +48046,16 @@ let _timOrden={c:'fecha_compra',asc:false}, _timBusca='', _timSols={};
 // ══════════════════════════════════════════════════════════════════════════════
 let _catItems=[],_catAlias=[],_catUso={},_catConceptos=[],_catVista='items',_catFam='',_catBusca='',_catSoloRev=false,_catOrden={c:'codigo',asc:true},_catBandBusca='';
 function catNorm(s){return String(s==null?'':s).toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ').trim();}
+// Facturas o egresos del año completo. Supabase entrega máximo 1,000 filas por
+// consulta y ya hay más: se leen por partes. Las facturas canceladas no cuentan.
+const facNoCancelada=r=>String(r.estatus||'').toUpperCase()!=='CANCELADA';
+async function anioCompleto(tabla,campos){
+  const ing=tabla==='fact_ingresos';
+  try{
+    const d=await catPaginar((a,b)=>sb.from(tabla).select(ing?campos+',estatus':campos).eq('anio',currentYear).order('id').range(a,b));
+    return {data:ing?d.filter(facNoCancelada):d};
+  }catch(e){ alert('No se pudieron leer todos los datos del año. Recarga la página antes de usar estos totales.'); return {data:[]}; }
+}
 async function catPaginar(q){ // q: función (from,to)=>query
   let all=[],from=0;
   for(;;){const {data,error}=await q(from,from+999);if(error)throw error;all=all.concat(data||[]);if(!data||data.length<1000)break;from+=1000;}
