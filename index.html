@@ -37983,11 +37983,78 @@ async function toggleTransferido(id,val){
   renderAdminGB();
 }
 
+// ── Lista fija de proveedores (Jp, 2026-12-31) ───────────────────────────────
+// Antes la lista salía de los egresos del mes y traía textos del banco. Ahora
+// vive en egresos_proveedores; la base también pone el nombre oficial al guardar.
+async function egCargarProveedores(forzar){
+  if(window._egProvs&&!forzar) return window._egProvs;
+  const {data,error}=await sb.from('egresos_proveedores').select('id,nombre,patrones,orden,activo').order('nombre');
+  if(error) console.warn('Sin lista fija de proveedores:',error.message);
+  return window._egProvs=error?[]:(data||[]);
+}
+function _egProvNorm(t){ return String(t||'').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim(); }
+function egProvOficial(t){
+  const n=_egProvNorm(t), L=window._egProvs||[]; if(!n) return null;
+  const e=L.find(p=>_egProvNorm(p.nombre)===n); if(e) return e.nombre;
+  const m=L.filter(p=>(p.patrones||[]).some(x=>{ try{ return new RegExp(x).test(n); }catch(_){ return false; } })).sort((a,b)=>a.orden-b.orden||(a.nombre<b.nombre?-1:1));
+  return m.length?m[0].nombre:null;
+}
+// Lo que se guarda: nombre oficial; si es texto del banco, vacío; si no, lo que venía.
+function egProvLimpio(t){ if(!(window._egProvs||[]).length) return t||null; return egProvOficial(t)||(/^(SPEI |PAGO CUENTA|TRASPASO)/.test(_egProvNorm(t))?null:(String(t||'').trim()||null)); }
+function egProvLista(){
+  const L=(window._egProvs||[]).filter(p=>p.activo).map(p=>p.nombre);
+  return L.length?L:[...new Set((window._feRows||[]).map(x=>x.proveedor).filter(Boolean))].sort();
+}
+// "+ Nuevo proveedor": lo agrega a la lista fija, avisando si ya hay uno parecido.
+async function egProvAgregar(nombre){
+  const limpio=String(nombre||'').replace(/\s+/g,' ').trim().toUpperCase();
+  if(!limpio||!(window._egProvs||[]).length) return nombre||null;
+  const of=egProvOficial(limpio);
+  if(of) return of;
+  if(/^(SPEI |PAGO CUENTA|TRASPASO)/.test(_egProvNorm(limpio))) return null;
+  const p1=_egProvNorm(limpio).split(' ').slice(0,2).join(' ');
+  const par=window._egProvs.find(p=>_egProvNorm(p.nombre).startsWith(p1)||p1.startsWith(_egProvNorm(p.nombre)));
+  if(par&&confirm('Ya existe "'+par.nombre+'" en la lista.\n\n¿Es el mismo proveedor que "'+limpio+'"?\n\nAceptar = usar el que ya existe\nCancelar = agregarlo como nuevo')) return par.nombre;
+  const {data,error}=await sb.from('egresos_proveedores').insert({nombre:limpio}).select().single();
+  if(error){ alert('No se pudo agregar a la lista: '+error.message); return limpio; }
+  window._egProvs.push(data); window._egProvs.sort((a,b)=>a.nombre.localeCompare(b.nombre,'es'));
+  return limpio;
+}
+async function egProvModal(){
+  await egCargarProveedores(true);
+  document.getElementById('modalEgProvs')?.remove();
+  const m=document.createElement('div'); m.id='modalEgProvs';
+  m.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:9999;display:flex;align-items:flex-start;justify-content:center;padding:24px;overflow-y:auto;';
+  m.innerHTML='<div style="background:#fff;border-radius:12px;padding:22px;width:520px;max-width:98vw;margin:auto;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><div style="font-size:15px;font-weight:700;color:var(--navy);">Lista de proveedores</div><button onclick="document.getElementById(\'modalEgProvs\').remove()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--text3);">✕</button></div><div style="font-size:11px;color:var(--text3);margin-bottom:12px;">Estos son los que salen al registrar o editar un egreso. Ocultar uno no borra sus egresos.</div><div style="display:flex;gap:8px;margin-bottom:12px;"><input id="egProvNuevoTxt" placeholder="Nombre del nuevo proveedor" onkeydown="if(event.key===\'Enter\')egProvModalAgregar()" style="flex:1;padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;"><button onclick="egProvModalAgregar()" style="background:var(--teal);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:12px;font-weight:600;cursor:pointer;">Agregar</button></div><div id="egProvListado" style="max-height:55vh;overflow-y:auto;"></div></div>';
+  document.body.appendChild(m); egProvPintar();
+}
+function egProvPintar(){
+  const c=document.getElementById('egProvListado'); if(!c) return;
+  const L=window._egProvs||[], esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  if(!L.length){ c.innerHTML='<div style="font-size:12px;color:#b45309;">Falta correr el archivo proveedores_egresos.sql en Supabase.</div>'; return; }
+  const fila=p=>'<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 4px;border-bottom:1px solid var(--border);font-size:12px;'+(p.activo?'':'color:var(--text3);')+'"><span>'+esc(p.nombre)+'</span><button onclick="egProvAlternar(\''+p.id+'\')" style="background:none;border:1px solid var(--border);border-radius:5px;padding:3px 10px;font-size:11px;cursor:pointer;color:var(--text2);">'+(p.activo?'Ocultar':'Mostrar')+'</button></div>';
+  const oc=L.filter(p=>!p.activo);
+  c.innerHTML=L.filter(p=>p.activo).map(fila).join('')+(oc.length?'<div style="font-size:11px;font-weight:700;color:var(--text3);margin:12px 0 4px;">Ocultos</div>'+oc.map(fila).join(''):'');
+}
+async function egProvAlternar(id){
+  const p=(window._egProvs||[]).find(x=>x.id===id); if(!p) return;
+  const {error}=await sb.from('egresos_proveedores').update({activo:!p.activo}).eq('id',id);
+  if(error){ alert('No se pudo cambiar: '+error.message); return; }
+  p.activo=!p.activo; egProvPintar();
+}
+async function egProvModalAgregar(){
+  const i=document.getElementById('egProvNuevoTxt'), t=(i.value||'').trim(); if(!t) return;
+  const antes=(window._egProvs||[]).length, n=await egProvAgregar(t);
+  if((window._egProvs||[]).length===antes&&n){ const p=window._egProvs.find(x=>x.nombre===n); if(p&&!p.activo) await egProvAlternar(p.id); else alert('Ya está en la lista como "'+n+'".'); }
+  i.value=''; egProvPintar();
+}
+
 async function renderAdminEgresos(){
   const ac=adminCont();if(!ac)return;
   ac.innerHTML='<div class="loading"><div class="spinner"></div></div>';
-  const {data:rows}=await sb.from('fact_egresos').select('*')
-    .eq('anio',currentYear).eq('mes',currentMonth).order('fecha_pago',{ascending:true});
+  const [{data:rows}]=await Promise.all([
+    sb.from('fact_egresos').select('*').eq('anio',currentYear).eq('mes',currentMonth).order('fecha_pago',{ascending:true}),
+    egCargarProveedores(true)]);
   window._feRows=rows||[];
   window._feSort={col:'fecha_pago',asc:true};
   window._feFilter={rubro:'',proveedor:'',texto:''};
@@ -38137,6 +38204,7 @@ async function renderEgresosTabla(){
       <button onclick="window._feFilter.texto='';renderEgresosTabla()" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;color:var(--text3);font-size:14px;">✕</button>
     </div>
     <button onclick="abrirNuevaFactEgreso()" style="background:var(--teal);color:#fff;border:none;border-radius:5px;padding:6px 14px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;white-space:nowrap;">+ Registrar</button>
+    <button onclick="egProvModal()" title="Ver, agregar u ocultar proveedores" style="background:#fff;color:var(--navy);border:1px solid var(--navy);border-radius:5px;padding:5px 12px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;white-space:nowrap;">Proveedores</button>
     <button onclick="abrirCargaMasivaXML()" style="background:var(--navy);color:#fff;border:none;border-radius:5px;padding:6px 14px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;white-space:nowrap;">📎 Cargar XMLs</button>
     <button onclick="abrirConciliacionBanco()" style="background:#2980B9;color:#fff;border:none;border-radius:5px;padding:6px 14px;font-size:11px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;white-space:nowrap;">🏦 Conciliar con banco</button>
   </div>
@@ -40666,6 +40734,7 @@ async function procesarExcelBanco(){
     </div>`;
 
   detalle.innerHTML=`
+    <datalist id="concProvList">${egProvLista().map(p=>`<option value="${p}">`).join('')}</datalist>
     ${enBancoNoSistema.length>0?`
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
       <div style="font-size:12px;font-weight:700;color:#b45309;">⚠️ En banco pero NO registrados (${enBancoNoSistema.length})</div>
@@ -40691,7 +40760,7 @@ async function procesarExcelBanco(){
         <td style="padding:5px 8px;text-align:center;font-family:'JetBrains Mono',monospace;">${m.dia}</td>
         <td style="padding:5px 8px;text-align:right;font-family:'JetBrains Mono',monospace;font-weight:700;color:var(--red);">${fmt(m.cargo)}</td>
         <td style="padding:5px 8px;color:var(--text2);font-size:10px;">${m.concepto.slice(0,50)}${m._pred?`<div style="font-size:9px;color:${m._pred.auto?'#15803d':'#b45309'};font-weight:700;">${m._pred.auto?'🧠 aprendido':'💡 sugerido'} (${m._pred.clave.replace(/^(\w+):.*/,'$1')}, ${m._pred.confirmaciones}×)</div>`:''}</td>
-        <td style="padding:5px 8px;"><input class="concProv" data-idx="${idx}" type="text" value="${m._pred&&m._pred.proveedor?String(m._pred.proveedor).replace(/"/g,'&quot;'):''}" placeholder="(opcional)" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;width:130px;"></td>
+        <td style="padding:5px 8px;"><input class="concProv" data-idx="${idx}" type="text" list="concProvList" value="${String((m._pred&&m._pred.proveedor)||egProvOficial(m.concepto)||'').replace(/"/g,'&quot;')}" placeholder="(opcional)" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;width:130px;"></td>
         <td style="padding:5px 8px;"><select class="concRubro" data-idx="${idx}" style="font-size:10px;padding:3px 6px;border:1px solid ${m._pred?(m._pred.auto?'#27AE60':'#F5A623'):'var(--border)'};border-radius:4px;width:100%;">
           <option value="POR CLASIFICAR">POR CLASIFICAR</option>
           ${rubrosDisp.filter(r=>r!=='POR CLASIFICAR').map(r=>`<option value="${r}" ${m._pred&&m._pred.rubro===r?'selected':''}>${r}</option>`).join('')}
@@ -40727,7 +40796,7 @@ async function anadirMovsBanco(){
       anio:currentYear, mes:currentMonth,
       fecha_pago:fecha,
       folio:null,
-      proveedor:provSel||mov.concepto.slice(0,60),
+      proveedor:egProvLimpio(provSel||mov.concepto),
       concepto:mov.concepto.slice(0,120),
       concepto_banco:mov.concepto.slice(0,400),
       rubro:rubroSel,
@@ -40873,7 +40942,8 @@ async function previsualizarXMLs(){
   const files=Array.from(document.getElementById('xmlMasivo')?.files||[]);
   if(!files.length)return;
   const rubros=window._rubrosEg||['IMSS','SAT','CLOUD','NOMINA','GASTOS OPERATIVOS','GASTOS OFICINA','MARKETING','PROVEEDOR GB'];
-  const provs=[...new Set((window._feRows||[]).map(r=>r.proveedor).filter(Boolean))].sort();
+  await egCargarProveedores();
+  const provs=egProvLista();
   _xmlParsed=[];
   const area=document.getElementById('xmlPreviewArea');
   area.innerHTML='<div style="text-align:center;padding:20px;color:var(--text3);">Leyendo y verificando archivos...</div>';
@@ -40881,6 +40951,7 @@ async function previsualizarXMLs(){
     const txt=await file.text();
     const d=parsearCFDI(txt);
     d._file=file.name; d._xmlText=txt; d._rubro=''; d._existe=false; d._existeId=null;
+    d.proveedor=egProvLimpio(d.proveedor)||'';
     _xmlParsed.push(d);
   }
   // Verificar duplicados en Supabase por folio (ya tiene XML cargado)
@@ -41048,8 +41119,7 @@ async function guardarXMLsMasivo(){
 function abrirNuevaFactEgreso(){
   const today=todayLocal();
   const rubros=window._rubrosEg||['IMSS','SAT','CLOUD','NOMINA','GASTOS OPERATIVOS','GASTOS OFICINA','MARKETING','PROVEEDOR GB'];
-  const provs=(window._feRows||[]).map(r=>r.proveedor).filter(Boolean);
-  const uProvs=[...new Set(provs)].sort();
+  const uProvs=egProvLista();
   const html=`
     <div style="background:rgba(0,169,157,0.06);border:1px dashed var(--teal);border-radius:8px;padding:10px 12px;margin-bottom:12px;display:flex;align-items:center;gap:10px;">
       <span style="font-size:12px;font-weight:600;color:var(--teal);">📎 Cargar desde XML SAT</span>
@@ -41327,10 +41397,18 @@ async function parsearXmlEgreso(){
   const txt=await file.text();
   window._feXmlText=txt;
   const d=parsearCFDI(txt);
+  d.proveedor=egProvLimpio(d.proveedor)||'';
   if(d.fecha) document.getElementById('feFecha').value=d.fecha;
   if(d.folio) document.getElementById('feFolio').value=d.folio;
   const chk=document.getElementById('feTieneFactura'); if(chk) chk.checked=true;
-  if(d.proveedor){
+  const _opFe=d.proveedor?Array.from(document.getElementById('feProvSel').options).find(o=>o.value===d.proveedor):null;
+  if(_opFe){
+    document.getElementById('feProvSel').value=d.proveedor;
+    document.getElementById('feProv').value=d.proveedor;
+    document.getElementById('feProvNuevo').value='';
+    document.getElementById('feProvNuevo').style.display='none';
+  }else if(d.proveedor){
+    document.getElementById('feProvSel').value='__nuevo__';
     document.getElementById('feProvNuevo').style.display='block';
     document.getElementById('feProvNuevo').value=d.proveedor;
     document.getElementById('feProv').value=d.proveedor;
@@ -41346,7 +41424,7 @@ async function parsearXmlEgreso(){
 async function guardarFactEgreso(){
   const provSel=document.getElementById('feProvSel')?.value;
   const provNuevo=document.getElementById('feProvNuevo')?.value.trim();
-  const prov=provSel==='__nuevo__'?provNuevo:(provNuevo&&document.getElementById('feProvNuevo')?.style.display!=='none'?provNuevo:provSel)||document.getElementById('feProv')?.value||provNuevo;
+  let prov=provSel==='__nuevo__'?provNuevo:(provNuevo&&document.getElementById('feProvNuevo')?.style.display!=='none'?provNuevo:provSel)||document.getElementById('feProv')?.value||provNuevo;
   const fecha=document.getElementById('feFecha')?.value||null;
   const folio=document.getElementById('feFolio')?.value.trim()||null;
   const concepto=document.getElementById('feConcepto')?.value.trim()||null;
@@ -41359,6 +41437,7 @@ async function guardarFactEgreso(){
   const total=parseFloat(document.getElementById('feTotal')?.value)||subtotal;
   const fecha_pago=document.getElementById('feFechaPago')?.value||null;
   if(!prov){alert('El proveedor es obligatorio.');return;}
+  prov=await egProvAgregar(prov)||prov;
   const {data:newRow,error}=await sb.from('fact_egresos').insert({
     anio:currentYear,mes:currentMonth,fecha_factura:fecha,folio,proveedor:prov,
     concepto,rubro,subtotal,iva_retenido,iva_trasladado,isr,total,status,fecha_pago,
@@ -41463,7 +41542,8 @@ async function editarEgresoModal(id){
   const r=(window._feRows||[]).find(x=>x.id===id);
   if(!r)return;
   const rubros=window._rubrosEg||['IMSS','SAT','CLOUD','NOMINA','GASTOS OPERATIVOS','GASTOS OFICINA','MARKETING','PROVEEDOR GB'];
-  const uProvs=[...new Set((window._feRows||[]).map(x=>x.proveedor).filter(Boolean))].sort();
+  await egCargarProveedores();
+  const uProvs=egProvLista();
   const provActual=r.proveedor||'';
   const provEnLista=uProvs.includes(provActual);
   // Cargar movimientos bancarios agrupados en esta factura (trazabilidad)
@@ -41498,7 +41578,7 @@ async function editarEgresoModal(id){
       <select id="eeProvSel" onchange="(function(){const v=document.getElementById('eeProvSel').value;const n=document.getElementById('eeProvNuevo');const h=document.getElementById('eeProv');if(v==='__nuevo__'){n.style.display='block';h.value='';}else{n.style.display='none';h.value=v;}})()" style="${INP}">
         <option value="">-- Seleccionar --</option>
         ${uProvs.map(p=>`<option value="${p}" ${p===provActual?'selected':''}>${p}</option>`).join('')}
-        ${!provEnLista&&provActual?`<option value="${provActual}" selected>${provActual}</option>`:''}
+        ${!provEnLista&&provActual?`<option value="${provActual.replace(/"/g,'&quot;')}" selected>${provActual}</option>`:''}
         <option value="__nuevo__">+ Nuevo proveedor...</option>
       </select>
       <input id="eeProvNuevo" type="text" placeholder="Nombre del nuevo proveedor..." style="${INP}margin-top:4px;display:none;">
@@ -41570,13 +41650,14 @@ function parsearXmlEgresoEdit(){
   r.onload=e=>{
     window._eeXmlText=e.target.result;
     const d=parsearCFDI(e.target.result);
+    d.proveedor=egProvLimpio(d.proveedor)||'';
     if(d.fecha) document.getElementById('eeFecha').value=d.fecha;
     if(d.folio) document.getElementById('eeFolio').value=d.folio;
     if(d.proveedor){
       // Intentar seleccionar de la lista existente, si no, mostrar campo nuevo
       const sel=document.getElementById('eeProvSel');
       const opt=sel?Array.from(sel.options).find(o=>o.value===d.proveedor):null;
-      if(opt){ sel.value=d.proveedor; document.getElementById('eeProv').value=d.proveedor; }
+      if(opt){ sel.value=d.proveedor; document.getElementById('eeProv').value=d.proveedor; document.getElementById('eeProvNuevo').style.display='none'; }
       else {
         document.getElementById('eeProvNuevo').style.display='block';
         document.getElementById('eeProvNuevo').value=d.proveedor;
@@ -41602,7 +41683,7 @@ async function guardarEdicionEgreso(yaSiguiente=false){
   if(!id)return false;
   const provSel=document.getElementById('eeProvSel')?.value;
   const provNuevo=document.getElementById('eeProvNuevo')?.value.trim();
-  const prov=provSel==='__nuevo__'?provNuevo:(provSel||document.getElementById('eeProv')?.value||'');
+  const prov=provSel==='__nuevo__'?await egProvAgregar(provNuevo):egProvLimpio(provSel);
   const payload={
     fecha_factura:document.getElementById('eeFecha')?.value||null,
     folio:document.getElementById('eeFolio')?.value.trim()||null,
