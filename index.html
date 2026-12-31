@@ -15799,6 +15799,7 @@ function fichaClienteCartera(cl,sub){
           <span style="font-size:14px;font-weight:600;color:var(--text);">${cl.razon_social||'Sin nombre'}</span>
           ${cl.rfc?`<span style="font-size:10px;color:var(--text3);">${cl.rfc}</span>`:''}
           ${nivelPoliza?(()=>{const col=POLIZA_NIVEL_COLOR[nivelPoliza]||'var(--navy)';return `<span title="Proyecto activo: ${cl._mejorProyecto?.nombre_proyecto||cl._mejorProyecto?.tipo_proyecto||''}" class="pipe-badge" style="font-size:10px;background:${col};color:#fff;${nivelPoliza==='N1+'?'box-shadow:0 0 0 2px #E3B341;':''}">🛡 ${nivelPoliza} ${POLIZA_NIVEL_ETIQUETA[nivelPoliza]||''}</span>`;})():''}
+          ${cl._polizaVigente?._vencida?`<span class="pipe-badge" style="font-size:10px;background:#FDECEC;color:#C0392B;border:1px solid #E8404066;">⏰ ${cl._polizaVigente.polizas_catalogo?.nombre||'Póliza'} venció el ${cl._polizaVigente.fecha_vencimiento.split('-').reverse().join('/')}</span>`:''}
         </div>
         <div style="margin-top:4px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
           ${cl.contacto_principal?`<span style="font-size:12px;font-weight:600;color:var(--text2);">👤 ${cl.contacto_principal}</span>`:''}
@@ -18902,7 +18903,7 @@ async function renderDirectorCartera(containerId){
   const cursosSet=new Set((generaciones||[]).filter(g=>academiaTipoNorm(g.curso?.tipo)==='diplomado').map(g=>g.cliente_cartera_id));
   (clientes||[]).forEach(cl=>{
     cl._suscripciones=(suscripciones||[]).filter(s=>s.cliente_id===cl.id&&!s.historico);
-    cl._polizaVigente=(polizasVig||[]).find(p=>p.cliente_cartera_id===cl.id)||null;
+    cl._polizaVigente=/cuenta de prueba/i.test(cl.razon_social||'')?null:polMejorDe((polizasVig||[]).filter(p=>p.cliente_cartera_id===cl.id));
     cl._proyectosActivos=(proyectosActivos||[]).filter(p=>p.cliente_cartera_id===cl.id);
     cl._mejorProyecto=cl._proyectosActivos.slice().sort((a,b)=>(({N1:1,N2:2,N3:3,N4:4,N5:5}[a.nivel_prioridad]||99)-({N1:1,N2:2,N3:3,N4:4,N5:5}[b.nivel_prioridad]||99)))[0]||null;
     cartSubirNivel(cl,nivelesEsp);
@@ -21777,6 +21778,25 @@ function polNivelReal(c){
   return {...cat,prioridad_codigo:base};
 }
 function polConNivelReal(c){ if(c&&c.polizas_catalogo) c.polizas_catalogo=polNivelReal(c); return c; }
+// La póliza que representa al cliente cuando tiene varias (Jp, 2026-12-31): antes se
+// tomaba la primera que llegaba y, si era la de resguardo, el cliente se perdía de su
+// nivel (ASPID, FERINOX, ARES CONTROL y 7 más). Va primero la que no ha vencido y, de esas, la de nivel más alto.
+function polMejorDe(pols){
+  const hoy=todayLocal(), venc=p=>!!p.fecha_vencimiento&&p.fecha_vencimiento<hoy;
+  const soporte=p=>!!p.polizas_catalogo?.prioridad_codigo, niv=p=>NIVEL_ORDEN[p.polizas_catalogo?.prioridad_codigo]||99;
+  const m=pols.slice().sort((a,b)=>(soporte(b)-soporte(a))||(venc(a)-venc(b))||(niv(a)-niv(b))||String(b.fecha_vencimiento||'').localeCompare(String(a.fecha_vencimiento||'')))[0];
+  return m?{...m,_vencida:venc(m)}:null;
+}
+// Filtro de Cartera (Dirección): en qué grupo cae la póliza de un cliente.
+function dirPolizaGrupo(cl){ const p=cl._polizaVigente; return !p?'':(p.polizas_catalogo?.prioridad_codigo||'RESG'); }
+function dirPolizaCoincide(cl,cod){ return !cod||(cod==='VENC'?!!cl._polizaVigente?._vencida:dirPolizaGrupo(cl)===cod); }
+function dirChipsNivel(clientes){
+  const n=cod=>clientes.filter(cl=>cl._polizaVigente&&dirPolizaCoincide(cl,cod)).length;
+  const L=[['N1+','Crítico Plus'],['N1','Crítico'],['N2','Preferente'],['N3','Operativo'],['N4','Estándar'],['N5','Básica']].map(([c,x])=>[c,`${c} ${POLIZA_NIVEL_ETIQUETA[c]} · ${x}`,POLIZA_NIVEL_COLOR[c]]);
+  if(n('RESG')) L.push(['RESG','Solo resguardo','#6D5BD0']);
+  if(n('VENC')) L.push(['VENC','⏰ Vencidas','#E84040']);
+  return L.map(([c,txt,col])=>{const a=dirCarteraPolizaPrioridad===c;return `<button onclick="dirCarteraSwPolizaPrioridad('${c}')" style="cursor:pointer;background:${a?col:col+'18'};color:${a?'#fff':col};border:1px solid ${c==='N1+'?'#E3B341':col};${c==='N1+'?'box-shadow:0 0 0 1.5px #E3B341;':''}border-radius:var(--radpill);padding:5px 12px;font-size:11px;font-weight:700;font-family:'Inter',sans-serif;">${txt} (${n(c)})</button>`;}).join('');
+}
 function polAmpliadaTxt(cat){ return cat?.nivel_base?` · ⬆ ampliada (su póliza es ${cat.nivel_base})`:''; }
 // Mapa cuenta → mejor nivel real, solo de las pólizas donde cambia (ampliadas y N1+).
 function polNivelesEspeciales(pols){
@@ -21808,7 +21828,7 @@ function dirCarteraSwSegmento(seg){
 }
 function dirCarteraSwPolizaPrioridad(cod){
   dirCarteraPolizaPrioridad=(dirCarteraPolizaPrioridad===cod)?'':cod;
-  renderDirCarteraContenido();
+  renderDirCarteraAuditoria();
 }
 
 function renderDirCarteraAuditoria(){
@@ -21827,10 +21847,6 @@ function renderDirCarteraAuditoria(){
       <div style="font-size:11px;color:var(--text3);">${label}${activo?' · filtro activo (clic para quitar)':''}</div>
       <div style="font-size:20px;font-weight:700;color:${color};">${valor}</div>
     </div>`;
-  // Chips de prioridad de póliza (N1-N5) — colores provisionales (en gris/neutro)
-  // hasta que Jp mande la imagen de referencia con los colores oficiales por nivel.
-  const prioridadesPoliza=[...new Map((clientes||[]).filter(cl=>cl._polizaVigente?.polizas_catalogo).map(cl=>cl._polizaVigente.polizas_catalogo).map(p=>[p.prioridad_codigo,p])).values()].filter(p=>p.prioridad_codigo).sort((a,b)=>(NIVEL_ORDEN[a.prioridad_codigo]||99)-(NIVEL_ORDEN[b.prioridad_codigo]||99));
-
   mc.innerHTML=`
   <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:10px;">
     <div class="card" onclick="dirCarteraSwSegmento('')" style="padding:14px;cursor:pointer;${!dirCarteraSegmento?'border:2px solid var(--navy);background:var(--navy)11;':''}">
@@ -21841,9 +21857,9 @@ function renderDirCarteraAuditoria(){
     ${tarjeta('🎓 Clientes de cursos',totalCursos,'#8E44AD',dirCarteraSegmento==='cursos',`dirCarteraSwSegmento('cursos')`)}
     ${tarjeta('⚪ Clientes inactivos',totalInactivos,'var(--text3)',dirCarteraSegmento==='inactivos',`dirCarteraSwSegmento('inactivos')`)}
   </div>
-  ${dirCarteraSegmento==='poliza'&&prioridadesPoliza.length?`<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+  ${dirCarteraSegmento==='poliza'?`<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
     <span style="font-size:11px;color:var(--text3);">Filtrar por nivel de póliza:</span>
-    ${prioridadesPoliza.map(p=>{const col=POLIZA_NIVEL_COLOR[p.prioridad_codigo]||'var(--navy)';const activo=dirCarteraPolizaPrioridad===p.prioridad_codigo;return `<button onclick="dirCarteraSwPolizaPrioridad('${p.prioridad_codigo}')" style="cursor:pointer;background:${activo?col:col+'18'};color:${activo?'#fff':col};border:1px solid ${col};border-radius:var(--radpill);padding:5px 12px;font-size:11px;font-weight:700;font-family:'Inter',sans-serif;">${p.prioridad_codigo} ${POLIZA_NIVEL_ETIQUETA[p.prioridad_codigo]||''} · ${p.prioridad_nombre||''}</button>`;}).join('')}
+    ${dirChipsNivel(clientes)}
   </div>`:''}
   <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;align-items:center;">
     <div style="flex:1;min-width:200px;position:relative;">
@@ -21883,7 +21899,7 @@ function renderDirCarteraContenido(){
     const matchVenceMes=!dirCarteraVenceMesActivo||(cl._suscripciones||[]).some(s=>s.fecha_proxima_renovacion&&s.fecha_proxima_renovacion>=inicioMesDC2&&s.fecha_proxima_renovacion<=finMesDC2);
     // Jp, 2026-10-07: segmento de "Cartera de cuentas" — póliza / servicios eventuales / cursos / inactivos.
     const matchSegmento=!dirCarteraSegmento||(
-      dirCarteraSegmento==='poliza'?(!!cl._polizaVigente&&(!dirCarteraPolizaPrioridad||cl._polizaVigente.polizas_catalogo?.prioridad_codigo===dirCarteraPolizaPrioridad)):
+      dirCarteraSegmento==='poliza'?(!!cl._polizaVigente&&dirPolizaCoincide(cl,dirCarteraPolizaPrioridad)):
       dirCarteraSegmento==='eventual'?!!cl._servEventual:
       dirCarteraSegmento==='cursos'?!!cl._cursos:
       dirCarteraSegmento==='inactivos'?!!cl._inactivo:true
@@ -21903,7 +21919,7 @@ function renderDirCarteraContenido(){
   subcuentas.filter(s=>!enAgrupados.has(s.id)).forEach(s=>agrupados.push(s));
 
   if(!agrupados.length){
-    cont.innerHTML=`<div style="text-align:center;padding:50px;color:var(--text3);">${q||prod||vend||dirCarteraEstadoFiltro||dirCarteraVenceMesActivo?'Ningún cliente coincide con los filtros.':'No hay clientes en la cartera.'}</div>`;
+    cont.innerHTML=`<div style="text-align:center;padding:50px;color:var(--text3);">${q||prod||vend||dirCarteraEstadoFiltro||dirCarteraVenceMesActivo||dirCarteraSegmento?'Ningún cliente coincide con los filtros.':'No hay clientes en la cartera.'}</div>`;
     return;
   }
   cont.innerHTML=`<div style="display:grid;gap:8px;">${agrupados.map(cl=>fichaClienteCartera(cl,'todos')).join('')}</div>`;

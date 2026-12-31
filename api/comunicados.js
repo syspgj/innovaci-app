@@ -409,12 +409,24 @@ function videoValido(t) {
 
 // oEmbed de YouTube contesta con error cuando el video es privado o no existe.
 // Si YouTube no contesta, no se detiene nada.
-async function videoSeVe(url) {
-  if (!/(youtube\.com|youtu\.be)$/i.test(new URL(url).hostname)) return true;
+// Devuelve '' si el video se puede ver, o el aviso de qué arreglar.
+// oEmbed también contesta 401 cuando el video es público pero tiene apagado
+// "Permitir la inserción": por eso, antes de decir "privado", se mira su página.
+async function problemaDelVideo(url) {
+  const u = new URL(url);
+  if (!/(^|\.)(youtube\.com|youtu\.be)$/i.test(u.hostname)) return '';
   try {
     const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(6000) });
-    return ![400, 401, 403, 404].includes(r.status);
-  } catch (e) { return true; }
+    if ([400, 404].includes(r.status)) return 'YouTube dice que ese video no existe: lo borraron o el enlace está mal. Copia el enlace del video correcto y ponlo en "Poner el video".';
+    if (![401, 403].includes(r.status)) return '';
+    const id = u.searchParams.get('v') || u.pathname.split('/').filter(Boolean).pop() || '';
+    const w = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}&hl=es`, { headers: { 'Accept-Language': 'es-MX,es;q=0.9' }, signal: AbortSignal.timeout(8000) });
+    const html = w.ok ? await w.text() : '';
+    const estado = (html.match(/"playabilityStatus":\{"status":"([A-Z_]+)"/) || [])[1];
+    if (estado === 'OK' && /"isPrivate":false/.test(html)) return '';
+    if (/"isPrivate":true/.test(html) || /"reason":"[^"]*(privado|private)/i.test(html)) return 'YouTube dice que ese video está privado y nadie lo va a poder ver. En YouTube Studio cámbialo a "No listado" y vuelve a intentarlo.';
+    return 'No pude confirmar que ese video se pueda ver. En YouTube Studio revisa dos cosas: que esté en "Público" o "No listado", y que "Permitir la inserción" esté encendido (Detalles → Mostrar más). Luego vuelve a intentarlo.';
+  } catch (e) { return ''; }
 }
 
 // ------------------------------------------------------------- resultados
@@ -680,8 +692,9 @@ export default async function handler(req, res) {
     if (!RESEND) return mal('Falta la clave de Resend en Vercel.');
 
     // Un video privado se vería como "Video privado" en el correo de todos.
-    if (p.conVideo && com.video_url && ['prueba', 'programar'].includes(b.accion) && !(await videoSeVe(com.video_url))) {
-      return mal('YouTube dice que ese video está privado y nadie lo va a poder ver. En YouTube Studio cámbialo a "No listado" y vuelve a intentarlo.');
+    if (p.conVideo && com.video_url && ['prueba', 'programar'].includes(b.accion)) {
+      const problema = await problemaDelVideo(com.video_url);
+      if (problema) return mal(problema);
     }
 
     if (b.accion === 'prueba') {
