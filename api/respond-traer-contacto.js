@@ -68,7 +68,7 @@ function nombreComparable(t) {
 }
 const ASIGNADOS_GENERICOS = new Set(['venta innovaci', 'grupo innovaci', 'innovaci']);
 const ETAPA_A_ESTATUS = { 'no respondio': 'No contestó', 'prospecto calificado': 'Interesado', 'interesado': 'Interesado' };
-const ETAPAS_DE_CLIENTE = new Set(['cliente 24/7', 'cliente sxe o poliza', 'cliente']);
+const ETAPAS_DE_CLIENTE = new Set(['cliente 24/7', 'cliente en vivo', 'cliente sxe o poliza', 'cliente']);
 function limpiarEtiquetas(tags) {
   const ls = (Array.isArray(tags) ? tags : []).map((t) => String(t || '').trim())
     .filter((t) => t && !/^imported[_-]/i.test(t));

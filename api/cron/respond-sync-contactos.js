@@ -139,7 +139,7 @@ const ETAPA_A_ESTATUS = {
   'interesado': 'Interesado',
 };
 // Etapas que dicen que ya es cliente: esos no se dan de alta como prospecto.
-const ETAPAS_DE_CLIENTE = new Set(['cliente 24/7', 'cliente sxe o poliza', 'cliente']);
+const ETAPAS_DE_CLIENTE = new Set(['cliente 24/7', 'cliente en vivo', 'cliente sxe o poliza', 'cliente']);
 function esClienteEnRespond(lifecycle) {
   return ETAPAS_DE_CLIENTE.has(nombreComparable(lifecycle));
 }

@@ -49166,8 +49166,8 @@ async function respondEscribir(accion){
     const j=await res.json().catch(()=>({}));
     if(!j.ok){ caja.innerHTML='<span style="color:var(--red);">❌ '+esc(j.error||'No se pudo.')+'</span>'; return; }
     const cf=(c,n)=>((c.custom_fields||[]).find(f=>f.name===n)||{}).value;
-    const datos=c=>({Nombre:[c.firstName,c.lastName].filter(Boolean).join(' '),Correo:c.email,'Compró curso':cf(c,'compro_curso'),'Cursos comprados':cf(c,'cursos_comprados'),'Cursos como alumno':cf(c,'cursos_alumno'),'Última compra':cf(c,'ultima_compra'),Etiquetas:(c.tags||[]).join(', ')});
-    const nuevo=accion==='ver'?{...j.antes,...j.envio,tags:[...new Set([...(j.antes.tags||[]),j.tag])]}:j.despues;
+    const datos=c=>({Nombre:[c.firstName,c.lastName].filter(Boolean).join(' '),Correo:c.email,'Compró curso':cf(c,'compro_curso'),'Cursos comprados':cf(c,'cursos_comprados'),'Cursos como alumno':cf(c,'cursos_alumno'),'Última compra':cf(c,'ultima_compra'),Etapa:c.lifecycle,Etiquetas:(c.tags||[]).join(', ')});
+    const nuevo=accion==='ver'?{...j.antes,...j.envio,lifecycle:j.etapa||j.antes.lifecycle,tags:[...new Set([...(j.antes.tags||[]),j.tag])]}:j.despues;
     const a=datos(j.antes),d=datos(nuevo);
     const td='padding:5px 8px;border-bottom:1px solid var(--border);vertical-align:top;';
     const titulo=accion==='ver'?'👁 Así quedaría. Todavía no se escribió nada.':accion==='escribir'?'✅ Escrito en Respond. Así quedó:':'↩ Listo, se deshizo. Así quedó:';
@@ -49179,38 +49179,50 @@ async function respondEscribir(accion){
   finally{ btns.forEach(b=>b.disabled=false); }
 }
 
-// Lote de 10 contactos reales, uno por uno. La lista de permitidos está en el servidor.
-const RESPOND_LOTE=[510302753,409151813,409659396,425570592,432015745,450176519,531411858,568044835,547795607,400613257];
+// Todos los alumnos que están en Respond, uno por uno y en tandas de 50.
+let respondParar=false;
 async function respondLote(accion){
-  const caja=document.getElementById('respondLoteResultado');
-  if(accion==='escribir'&&!confirm('Se van a actualizar en Respond los contactos de la lista. No se mandan mensajes. ¿Continuar?')) return;
-  if(accion==='deshacer'&&!confirm('Los contactos de la lista regresan a como estaban antes de la prueba. ¿Continuar?')) return;
-  const btns=[...document.querySelectorAll('.btnRespEsc')]; btns.forEach(b=>b.disabled=true);
+  const caja=document.getElementById('respondLoteResultado'), bPara=document.getElementById('btnRespPara'), bEsc=document.getElementById('btnRespLote');
+  const btns=[...document.querySelectorAll('.btnRespEsc')];
   const esc=t=>String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
-  const cf=(c,n)=>((c.custom_fields||[]).find(f=>f.name===n)||{}).value||'';
-  const nom=c=>[c.firstName,c.lastName].filter(Boolean).join(' ');
-  const td='padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top;';
-  const cambio=(a,d)=>(a||'')===(d||'')?(esc(d)||'—'):'<span style="color:var(--text3);">'+(esc(a)||'—')+'</span> → <b style="color:#16a34a;">'+(esc(d)||'—')+'</b>';
-  const filas=[]; let bien=0,mal=0;
-  const pinta=n=>{ caja.innerHTML='<div style="font-weight:600;color:var(--text);margin-bottom:6px;">'+(n<RESPOND_LOTE.length?'⏳ '+n+' de '+RESPOND_LOTE.length+'…':(accion==='ver'?'👁 Así quedarían. Todavía no se escribió nada.':accion==='escribir'?'✅ Terminado: '+bien+' escritos, '+mal+' sin tocar o con aviso.':'↩ Terminado: '+bien+' regresados, '+mal+' sin cambios o con aviso.'))+'</div><table style="border-collapse:collapse;font-size:12px;width:100%;"><tr style="text-align:left;color:var(--text3);"><th style="'+td+'">Nombre</th><th style="'+td+'">Correo</th><th style="'+td+'">Compró</th><th style="'+td+'">Cursos</th><th style="'+td+'">Etapa</th></tr>'+filas.join('')+'</table>'; };
+  const pedir=async body=>{ const {data:sess}=await sb.auth.getSession(); const res=await fetch('/api/respond-escribir',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify(body)}); return res.json(); };
+  const td='padding:5px 8px;border-bottom:1px solid var(--border);vertical-align:top;';
+  const tabla=l=>'<table style="border-collapse:collapse;font-size:12px;width:100%;max-width:720px;"><tr style="text-align:left;color:var(--text3);"><th style="'+td+'">En Respond</th><th style="'+td+'">Alumno en la app</th></tr>'+l.map(f=>'<tr><td style="'+td+'">'+(esc(f.respond)||'—')+'</td><td style="'+td+'">'+esc(f.app)+'</td></tr>').join('')+'</table>';
+  const plegar=(t,l)=>l.length?'<details style="margin-top:8px;"><summary style="cursor:pointer;font-weight:600;color:var(--text);">'+t+' ('+l.length+')</summary>'+tabla(l)+'</details>':'';
+  btns.forEach(b=>b.disabled=true);
+  caja.innerHTML='<span style="color:var(--text3);">Revisando la lista…</span>';
   try{
-    for(let i=0;i<RESPOND_LOTE.length;i++){
-      pinta(i);
-      let j={};
-      try{
-        const {data:sess}=await sb.auth.getSession();
-        const res=await fetch('/api/respond-escribir',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(sess?.session?.access_token||'')},body:JSON.stringify({accion,respond_id:RESPOND_LOTE[i]})});
-        j=await res.json();
-      }catch(e){ j={ok:false,error:'No hubo respuesta. Vuelve a darle a "Ver los 10" para saber cómo quedó.'}; }
-      if(!j.ok){ mal++; filas.push('<tr><td colspan="5" style="'+td+'color:#c47f0a;">⚠ Contacto '+RESPOND_LOTE[i]+': '+esc(j.error||'No se pudo.')+'</td></tr>'); continue; }
-      const a=j.antes, d=accion==='ver'?{...a,...j.envio}:j.despues, av=j.avisos||[];
-      if(av.length&&accion!=='ver') mal++; else bien++;
-      const cursos=[cf(d,'cursos_comprados')?'<b>Comprados:</b> '+esc(cf(d,'cursos_comprados')):'',cf(d,'cursos_alumno')?'<b>Como alumno:</b> '+esc(cf(d,'cursos_alumno')):''].filter(Boolean).join('<br>');
-      filas.push('<tr><td style="'+td+'">'+cambio(nom(a),nom(d))+(av.length?'<div style="color:#c47f0a;">⚠ '+av.map(esc).join('<br>⚠ ')+'</div>':'')+'</td><td style="'+td+'">'+cambio(a.email,d.email)+'</td><td style="'+td+'">'+(esc(cf(d,'compro_curso'))||'—')+(cf(d,'ultima_compra')?'<br><span style="color:var(--text3);">'+esc(cf(d,'ultima_compra'))+'</span>':'')+'</td><td style="'+td+'">'+(cursos||'—')+'</td><td style="'+td+'">'+(esc(a.lifecycle)||'—')+'</td></tr>');
+    let L=await pedir({accion:'lista'});
+    if(!L.ok){ caja.innerHTML='<span style="color:var(--red);">❌ '+esc(L.error||'No se pudo leer la lista.')+'</span>'; return; }
+    let extra='';
+    if(accion!=='lista'){
+      const ids=accion==='escribir'?L.pendientes.slice(0,50).map(f=>f.id):L.deshacibles;
+      if(!ids.length){ caja.innerHTML='No hay contactos para '+(accion==='escribir'?'escribir':'deshacer')+'.'; return; }
+      if(!confirm(accion==='escribir'?'Se van a actualizar '+ids.length+' contactos en Respond. No se mandan mensajes. ¿Continuar?':'Los '+ids.length+' contactos ya escritos regresan a como estaban antes. Si alguien los editó después, se pierde esa edición en nombre y correo. ¿Continuar?')){ caja.innerHTML=''; return; }
+      respondParar=false; bPara.textContent='⏹ Detener'; bPara.style.display='';
+      const avisos=[]; let n=0,bien=0,seguidos=0;
+      const nom=Object.fromEntries(L.pendientes.map(f=>[f.id,f.respond]));
+      for(const id of ids){
+        if(respondParar) break;
+        caja.innerHTML='<b>⏳ '+n+' de '+ids.length+'…</b> No cierres esta ventana.';
+        let j; try{ j=await pedir({accion,respond_id:id}); }catch(e){ j={ok:false,error:'No hubo respuesta.'}; }
+        n++;
+        if(j.ok) bien++;
+        seguidos=j.ok?0:seguidos+1;
+        const a=j.ok?(j.avisos||[]):[j.error||'No se pudo.'];
+        if(a.length) avisos.push(esc(nom[id]||id)+': '+a.map(esc).join(' · '));
+        if(j.parar){ avisos.push('Me detuve aquí. Corrige eso y vuelve a darle al botón.'); break; }
+        if(seguidos>=5){ avisos.push('Me detuve porque 5 seguidos fallaron.'); break; }
+      }
+      extra='<div style="font-weight:600;color:#16a34a;margin-bottom:6px;">'+(accion==='escribir'?'✅ '+bien+' escritos':'↩ '+bien+' regresados')+' de '+ids.length+'.</div>'+(avisos.length?'<div style="color:#c47f0a;margin-bottom:8px;">⚠ '+avisos.join('<br>⚠ ')+'</div>':'');
+      L=await pedir({accion:'lista'});
+      if(!L.ok){ caja.innerHTML=extra+'<span style="color:var(--red);">No se pudo volver a leer la lista. Dale a "Ver quiénes faltan".</span>'; return; }
     }
-    pinta(RESPOND_LOTE.length);
-    if(accion==='ver'&&bien) document.getElementById('btnRespLote').style.display='';
-  }finally{ btns.forEach(b=>b.disabled=false); }
+    bEsc.style.display=L.pendientes.length?'':'none';
+    bEsc.textContent=L.pendientes.length>50?'2. Escribir los siguientes 50':'2. Escribir los '+L.pendientes.length+' que faltan';
+    caja.innerHTML=extra+'<div style="color:var(--text);">Ya escritos: <b>'+L.hechos.length+'</b> · Faltan: <b>'+L.pendientes.length+'</b> · Para revisar a mano: <b>'+L.revisar.length+'</b></div>'+plegar('Faltan por escribir',L.pendientes)+plegar('Para revisar a mano: el nombre no coincide',L.revisar);
+  }catch(e){ caja.innerHTML='<span style="color:var(--red);">Se cortó la conexión. Dale a "Ver quiénes faltan" para seguir donde se quedó.</span>'; }
+  finally{ btns.forEach(b=>b.disabled=false); bPara.style.display='none'; }
 }
 
 // Estado del último barrido de contactos de Respond.io.
@@ -49432,12 +49444,13 @@ async function renderDirectorConfig(){
           <button class="btnRespEsc" onclick="respondEscribir('deshacer')" style="background:#fff;color:var(--text2);border:1px solid var(--border);border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">↩ Deshacer</button>
         </div>
         <div id="respondEscResultado" style="margin-top:8px;font-size:12px;"></div>
-        <div style="font-size:12px;font-weight:600;color:var(--text);margin:14px 0 4px;">✍️ Prueba con 10 contactos reales</div>
-        <div style="font-size:11px;color:var(--text3);margin-bottom:8px;">Primero revisa la lista. Si el nombre de Respond parece de otra persona, ese contacto no se toca.</div>
+        <div style="font-size:12px;font-weight:600;color:var(--text);margin:14px 0 4px;">✍️ Todos los alumnos que están en Respond</div>
+        <div style="font-size:11px;color:var(--text3);margin-bottom:8px;">Pone nombre, correo, cursos, etiqueta y etapa: "Cliente en vivo" o "Cliente 24/7", según su última compra. Escribe de 50 en 50, unos minutos por tanda. No cierres la ventana. Si el nombre parece de otra persona, ese contacto no se toca y queda en la lista para revisar.</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btnRespEsc" onclick="respondLote('ver')" style="background:#fff;color:var(--navy);border:1px solid var(--navy);border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">1. Ver los 10</button>
-          <button class="btnRespEsc" id="btnRespLote" onclick="respondLote('escribir')" style="display:none;background:var(--teal);color:#fff;border:none;border-radius:6px;padding:7px 16px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">2. Escribir en los 10</button>
-          <button class="btnRespEsc" onclick="respondLote('deshacer')" style="background:#fff;color:var(--text2);border:1px solid var(--border);border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">↩ Deshacer los 10</button>
+          <button class="btnRespEsc" onclick="respondLote('lista')" style="background:#fff;color:var(--navy);border:1px solid var(--navy);border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">1. Ver quiénes faltan</button>
+          <button class="btnRespEsc" id="btnRespLote" onclick="respondLote('escribir')" style="display:none;background:var(--teal);color:#fff;border:none;border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">2. Escribir los siguientes 50</button>
+          <button id="btnRespPara" onclick="respondParar=true;this.textContent='Deteniendo…'" style="display:none;background:#fff;color:var(--red);border:1px solid var(--red);border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">⏹ Detener</button>
+          <button class="btnRespEsc" onclick="respondLote('deshacer')" style="background:#fff;color:var(--text2);border:1px solid var(--border);border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:'Inter',sans-serif;">↩ Deshacer todos</button>
         </div>
         <div id="respondLoteResultado" style="margin-top:8px;font-size:12px;overflow-x:auto;"></div>
       </div>
