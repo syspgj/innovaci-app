@@ -23,6 +23,12 @@
 
 import crypto from 'crypto';
 
+export const config = { maxDuration: 60 };
+
+// Jp, 2027-01-02: máximo de eventos por corrida, para no inundar el calendario
+// de Ventas el primer día. Lo que no cabe sale al día siguiente.
+const MAX_EVENTOS_POR_DIA = 15;
+
 // ─── Config: qué rubros disparan cada tipo de recordatorio ─────────────────
 // Jp, 2026-10-29 — se agregan Resguardo y Círculo Innovaci como tipos
 // propios (antes "POLIZA RESGUARDO" caía en el bucket genérico de
@@ -65,12 +71,34 @@ const CONFIG_RECORDATORIOS = {
   },
 };
 
-const NOMBRE_VENDEDOR = { MANUEL: 'Manuel Peña', DULCE: 'Dulce Solano' };
+const normal = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 
-function nombreVendedor(v) {
-  if (!v) return 'Sin vendedor';
-  const key = String(v).trim().toUpperCase();
-  return NOMBRE_VENDEDOR[key] || v;
+// Nombre que encabeza el evento. Si quien vendió ya no está en el equipo, usa al
+// vendedor asignado en Cartera; si tampoco hay, lo dice para que Jp lo reparta
+// (nunca se asigna solo).
+function nombreVendedor(v, asignadoId, usuarios) {
+  const n = normal(v);
+  const vivo = n && usuarios.find((u) => u.activo && normal(u.nombre).split(' ')[0] === n.split(' ')[0]);
+  if (vivo) return vivo.nombre;
+  const asignado = asignadoId && usuarios.find((u) => u.activo && u.id === asignadoId);
+  if (asignado) return asignado.nombre;
+  return n ? `Sin vendedor (antes ${v})` : 'Sin vendedor';
+}
+
+// De todas las ventas de un tipo deja solo la más reciente de cada cliente. Un
+// mismo cliente puede venir unas veces ligado a Cartera y otras solo con el
+// nombre, así que basta con que coincida cualquiera de los dos.
+function ventasVigentesDe(ventas) {
+  const vistos = new Set(), out = [];
+  const orden = ventas.filter((v) => v.fecha).sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0));
+  for (const v of orden) {
+    const llaves = [v.cliente_cartera_id && 'id:' + v.cliente_cartera_id, normal(v.cliente) && 'n:' + normal(v.cliente)].filter(Boolean);
+    if (!llaves.length) continue;
+    const superada = llaves.some((k) => vistos.has(k));
+    llaves.forEach((k) => vistos.add(k));
+    if (!superada && !/\bMENSUAL\b/i.test(v.concepto || '')) out.push(v);
+  }
+  return out;
 }
 
 function sumarMeses(fechaISO, meses) {
@@ -148,6 +176,8 @@ async function crearEventoCalendar(accessToken, calendarId, evento) {
     }
   );
   const data = await resp.json();
+  // El id del evento sale del recordatorio: si ya existía, no se duplica.
+  if (resp.status === 409) return { id: evento.id };
   if (!resp.ok) throw new Error('Error creando evento en Calendar: ' + JSON.stringify(data));
   return data;
 }
@@ -171,8 +201,11 @@ async function sb(path, options = {}) {
     const text = await resp.text();
     throw new Error(`Supabase ${path} → ${resp.status}: ${text}`);
   }
-  if (resp.status === 204) return null;
-  return resp.json();
+  // Jp, 2027-01-02 — ESTE era el error: con "return=minimal" Supabase contesta
+  // vacío y resp.json() tronaba. Cada día se guardaba UN recordatorio, se caía
+  // y nunca llegaba a crear eventos en el calendario.
+  const texto = await resp.text();
+  return texto ? JSON.parse(texto) : null;
 }
 
 export default async function handler(req, res) {
@@ -201,7 +234,7 @@ export default async function handler(req, res) {
     return;
   }
 
-  const resultado = { detectadas: 0, nuevas: 0, eventos_creados: 0, errores: [] };
+  const resultado = { detectadas: 0, nuevas: 0, superados: 0, eventos_creados: 0, en_espera: 0, errores: [] };
 
   try {
     const hoyISO = new Date().toISOString().slice(0, 10);
@@ -209,64 +242,75 @@ export default async function handler(req, res) {
     for (const [tipo, cfg] of Object.entries(CONFIG_RECORDATORIOS)) {
       // 1) Detectar ventas nuevas de este tipo que aún no tienen fila en ventas_calendario_recordatorios
       const rubrosFiltro = cfg.rubros.map((r) => `"${r}"`).join(',');
-      const ventas = await sb(
-        `fact_ingresos?select=id,fecha,cliente,cliente_cartera_id,vendedor,rubro,total&rubro=in.(${rubrosFiltro})`
-      );
+      const ventas = (await sb(
+        `fact_ingresos?select=id,fecha,cliente,cliente_cartera_id,vendedor,rubro,total,concepto,estatus&historico=is.false&rubro=in.(${encodeURIComponent(rubrosFiltro)})&order=fecha.desc`
+      )).filter((v) => v.estatus !== 'CANCELADA');
       resultado.detectadas += ventas.length;
 
-      // Ajuste 2026-10-02: si un mismo cliente tiene más de una venta de este
-      // tipo (ej. compró una póliza en enero y la volvió a comprar/renovar en
-      // agosto), solo nos interesa la más reciente — las anteriores ya fueron
-      // superadas por esa renovación y no deben generar su propio recordatorio.
-      const masRecientePorCliente = new Map();
-      for (const v of ventas) {
-        if (!v.fecha) continue;
-        const claveCliente = v.cliente_cartera_id || (v.cliente ? String(v.cliente).trim().toUpperCase() : null);
-        if (!claveCliente) continue; // sin cliente identificable, no se puede agrupar
-        const actual = masRecientePorCliente.get(claveCliente);
-        if (!actual || v.fecha > actual.fecha) masRecientePorCliente.set(claveCliente, v);
-      }
-      const ventasVigentes = Array.from(masRecientePorCliente.values());
+      // Solo interesa la compra más reciente de cada cliente: las anteriores ya
+      // fueron superadas por esa renovación.
+      const ventasVigentes = ventasVigentesDe(ventas);
+      const idsVigentes = new Set(ventasVigentes.map((v) => v.id));
 
       const yaRegistradas = await sb(
-        `ventas_calendario_recordatorios?select=fact_ingreso_id&origen_tipo=eq.${tipo}`
+        `ventas_calendario_recordatorios?select=id,fact_ingreso_id,estado&origen_tipo=eq.${tipo}`
       );
       const idsRegistrados = new Set(yaRegistradas.map((r) => r.fact_ingreso_id));
 
-      const nuevas = ventasVigentes.filter((v) => !idsRegistrados.has(v.id));
-      for (const v of nuevas) {
-        const fechaVencimiento = sumarMeses(v.fecha, cfg.meses_vigencia);
-        const fechaRecordatorio = restarDias(fechaVencimiento, cfg.dias_anticipacion);
-        await sb('ventas_calendario_recordatorios', {
-          method: 'POST',
+      // El cliente ya renovó (o se canceló la factura): su aviso viejo ya no sale.
+      const superados = yaRegistradas.filter((r) => ['pendiente', 'error'].includes(r.estado) && !idsVigentes.has(r.fact_ingreso_id));
+      if (superados.length) {
+        await sb(`ventas_calendario_recordatorios?id=in.(${superados.map((r) => r.id).join(',')})`, {
+          method: 'PATCH',
           prefer: 'return=minimal',
-          body: JSON.stringify({
-            origen_tipo: tipo,
-            fact_ingreso_id: v.id,
-            cliente: v.cliente,
-            cliente_cartera_id: v.cliente_cartera_id,
-            vendedor: v.vendedor,
-            rubro: v.rubro,
-            monto: v.total,
-            fecha_venta: v.fecha,
-            fecha_vencimiento_estimada: fechaVencimiento,
-            fecha_recordatorio: fechaRecordatorio,
-            dias_anticipacion: cfg.dias_anticipacion,
-          }),
+          body: JSON.stringify({ estado: 'superado', actualizado_en: new Date().toISOString() }),
         });
-        resultado.nuevas++;
+        resultado.superados += superados.length;
+      }
+
+      const nuevas = ventasVigentes.filter((v) => !idsRegistrados.has(v.id)).map((v) => {
+        const fechaVencimiento = sumarMeses(v.fecha, cfg.meses_vigencia);
+        return {
+          origen_tipo: tipo,
+          fact_ingreso_id: v.id,
+          cliente: v.cliente,
+          cliente_cartera_id: v.cliente_cartera_id,
+          vendedor: v.vendedor,
+          rubro: v.rubro,
+          monto: v.total,
+          fecha_venta: v.fecha,
+          fecha_vencimiento_estimada: fechaVencimiento,
+          fecha_recordatorio: restarDias(fechaVencimiento, cfg.dias_anticipacion),
+          dias_anticipacion: cfg.dias_anticipacion,
+        };
+      });
+      if (nuevas.length) {
+        await sb('ventas_calendario_recordatorios?on_conflict=fact_ingreso_id', {
+          method: 'POST',
+          prefer: 'return=minimal,resolution=ignore-duplicates',
+          body: JSON.stringify(nuevas),
+        });
+        resultado.nuevas += nuevas.length;
       }
     }
 
     // 2) Crear en Calendar los recordatorios pendientes cuya fecha ya llegó
-    const pendientes = await sb(
-      `ventas_calendario_recordatorios?select=*&estado=eq.pendiente&fecha_recordatorio=lte.${hoyISO}`
+    // (los que fallaron antes se reintentan).
+    const porSalir = await sb(
+      `ventas_calendario_recordatorios?select=*&estado=in.(pendiente,error)&fecha_recordatorio=lte.${hoyISO}&order=fecha_vencimiento_estimada.asc,id.asc`
     );
+    const pendientes = porSalir.slice(0, MAX_EVENTOS_POR_DIA);
+    resultado.en_espera = porSalir.length - pendientes.length;
 
     if (pendientes.length > 0) {
       const accessToken = await obtenerAccessTokenGoogle();
       const calendarId = process.env.VENTAS_GOOGLE_CALENDAR_ID;
       if (!calendarId) throw new Error('Falta VENTAS_GOOGLE_CALENDAR_ID en las variables de entorno.');
+
+      const usuarios = await sb('usuarios?select=id,nombre,activo&rol=in.(vendedor,telemarketing,director)');
+      const idsCartera = [...new Set(pendientes.map((r) => r.cliente_cartera_id).filter(Boolean))];
+      const cuentas = idsCartera.length ? await sb(`clientes_cartera?select=id,vendedor_asignado&id=in.(${idsCartera.join(',')})`) : [];
+      const asignado = Object.fromEntries(cuentas.map((c) => [c.id, c.vendedor_asignado]));
 
       for (const rec of pendientes) {
         const cfg = CONFIG_RECORDATORIOS[rec.origen_tipo];
@@ -274,7 +318,7 @@ export default async function handler(req, res) {
         // (para saber de un vistazo de quién es la cuenta), luego el
         // motivo del recordatorio, luego el cliente. Ya estaba así desde
         // que se construyó — se deja igual, solo se documenta.
-        const vendedorNombre = nombreVendedor(rec.vendedor);
+        const vendedorNombre = nombreVendedor(rec.vendedor, asignado[rec.cliente_cartera_id], usuarios);
         const titulo = `${cfg?.emoji || '📞'} ${vendedorNombre} — ${cfg?.etiqueta || 'Renovación'}: ${rec.cliente || 'cliente'}`;
         const descripcion = [
           `Cliente: ${rec.cliente || '—'}`,
@@ -286,11 +330,14 @@ export default async function handler(req, res) {
         ].join('\n');
 
         try {
+          // Si el aviso va atrasado, el evento se pone HOY (en una fecha pasada nadie lo vería).
+          const dia = rec.fecha_recordatorio < hoyISO ? hoyISO : rec.fecha_recordatorio;
           const evento = await crearEventoCalendar(accessToken, calendarId, {
+            id: String(rec.id).replace(/-/g, ''),
             summary: titulo,
             description: descripcion,
-            start: { date: rec.fecha_recordatorio },
-            end: { date: sumarUnDia(rec.fecha_recordatorio) },
+            start: { date: dia },
+            end: { date: sumarUnDia(dia) },
             // Jp, 2026-10-29 — pidió "recordatorios o alertas de
             // recordatorios": antes se usaba useDefault:true, que depende
             // de la configuración personal de notificaciones de cada
@@ -313,6 +360,7 @@ export default async function handler(req, res) {
             prefer: 'return=minimal',
             body: JSON.stringify({
               estado: 'creado',
+              error_detalle: null,
               google_event_id: evento.id,
               actualizado_en: new Date().toISOString(),
             }),
@@ -333,8 +381,10 @@ export default async function handler(req, res) {
       }
     }
 
+    console.log('ventas-calendario-sync', JSON.stringify(resultado));
     res.status(200).json({ ok: true, ...resultado });
   } catch (e) {
+    console.error('ventas-calendario-sync FALLÓ:', e.message || e);
     res.status(500).json({ ok: false, error: String(e.message || e), ...resultado });
   }
 }
