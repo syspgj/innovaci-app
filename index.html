@@ -465,6 +465,7 @@ table.daily td{padding:8px 12px;vertical-align:middle;}
     <div class="tb-right">
       <div id="reportBtns" style="display:none;gap:6px;"></div>
       <select class="msel" id="monthSel" onchange="setMonth(this.value)" style="display:none;"></select>
+      <select class="msel" id="yearSel" onchange="setYear(this.value)" title="Año que estás viendo" style="display:none;"></select>
       <div class="user-chip">
         <div class="uav" id="userAv">—</div>
         <span id="userName">—</span>
@@ -1345,7 +1346,14 @@ async function initApp(user){
   const msel=document.getElementById('monthSel');
   msel.style.display=(userProfile.rol==='academia'||userProfile.rol==='gerente_operaciones')?'none':'block';
   const meses=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
-  msel.innerHTML=meses.map((m,i)=>`<option value="${i+1}" ${i+1===currentMonth?'selected':''}>${m} ${currentYear}</option>`).join('');
+  msel.innerHTML=meses.map((m,i)=>`<option value="${i+1}" ${i+1===currentMonth?'selected':''}>${m}</option>`).join('');
+  // Año (Jp, 2026-12-31): antes solo existía el año de hoy; al cambiar de año ya
+  // no se podía abrir diciembre. Dirección y Administración ven el histórico.
+  const ysel=document.getElementById('yearSel');
+  ysel.style.display=msel.style.display;
+  const y0=['director','administracion'].includes(userProfile.rol)?2023:2026, yHoy=new Date().getFullYear();
+  ysel.innerHTML=Array.from({length:Math.max(1,yHoy-y0+1)},(_,i)=>yHoy-i).map(y=>`<option value="${y}" ${y===currentYear?'selected':''}>${y}</option>`).join('');
+  pintarAnioSel();
   // Build UI by role
   if(userProfile.rol==='director') buildDirectorUI();
   else if(userProfile.rol==='telemarketing') buildTeleUI();
@@ -7915,6 +7923,13 @@ async function guardarTicketAsesor(){
 }
 
 // ─── MONTH SELECT ─────────────────────────────────────────────────────────────
+// Avisa con color cuando se está viendo un año que no es el de hoy.
+function pintarAnioSel(){
+  const y=document.getElementById('yearSel'); if(!y) return;
+  const otro=currentYear!==new Date().getFullYear();
+  y.style.background=otro?'#F5A623':''; y.style.color=otro?'#03202C':''; y.style.fontWeight=otro?'700':'';
+}
+function setYear(y){ currentYear=parseInt(y); pintarAnioSel(); setMonth(currentMonth); }
 function setMonth(m){currentMonth=parseInt(m);if(userProfile.rol==='director')renderDirector();else if(userProfile.rol==='telemarketing')renderTeleActual();else if(userProfile.rol==='administracion')renderAdminActual();else if(userProfile.rol==='mesa_control')renderDirectorOperaciones();else if(userProfile.rol==='gerente_operaciones'){/* sin dependencia de mes */}else if(userProfile.rol==='asesor'){/* sin dependencia de mes por ahora */}else renderVendor();}
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -37795,7 +37810,7 @@ function renderIngresosTabla(){
             ${r.serie?`<span style="background:${r.serie==='GBE'?'rgba(232,64,64,0.1)':'rgba(0,169,157,0.1)'};color:${r.serie==='GBE'?'var(--red)':'var(--teal)'};padding:1px 5px;border-radius:4px;font-size:10px;font-weight:600;">${r.serie}</span> `:''}
             ${r.origen_banco?`<span title="Dado de alta desde conciliación bancaria — completar datos" style="background:rgba(139,92,246,0.15);color:#8B5CF6;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:600;">🏦</span> `:''}
             ${r.pago_via_tienda?`<span title="Marcado como pago vía tienda en línea">🛍️</span> `:''}
-            <span style="text-decoration:underline;text-decoration-style:dotted;color:var(--navy);">${r.folio||'(sin folio)'}</span>${fiBadgeDivision(r)}
+            <span style="text-decoration:underline;text-decoration-style:dotted;color:var(--navy);">${r.folio||'(sin folio)'}</span>${fiBadgeDivision(r)}${fiBadgeHistorico(r)}
           </td>
           <td style="padding:4px 6px;max-width:150px;"><span contenteditable="true" onblur="editarFactIng('${r.id}','cliente',this.textContent.trim())" style="${ce}font-weight:500;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${r.cliente||''}</span></td>
           <td style="padding:4px 6px;"><span contenteditable="true" onblur="editarFactIng('${r.id}','vendedor',this.textContent.trim())" style="${ce}color:var(--text3);white-space:nowrap;">${r.vendedor||''}</span></td>
@@ -39660,6 +39675,12 @@ function dividirRepartir(total,pesos){
   return out;
 }
 // Distintivo en la tabla de Ingresos: ★ PRINCIPAL (parte 1) o ↳ parte i/n.
+// Jp, 2027-01-02: facturas de años anteriores cargadas desde XML.
+function fiBadgeHistorico(r){
+  if(!r.historico) return '';
+  const falta=/PAGO POR CONFIRMAR/.test(r.notas||'');
+  return `<span title="${solEsc(r.notas||'Histórico')}" style="background:${falta?'#FDE8E8':'#EEF2F5'};color:${falta?'#B42318':'#5A6B78'};padding:1px 6px;border-radius:4px;font-size:9px;font-weight:700;margin-left:4px;white-space:nowrap;">${falta?'⚠️ Pago por confirmar':'Histórico'}</span>`;
+}
 function fiBadgeDivision(r){
   const m=String(r.notas||'').match(/\[DIVIDIDA\] Parte (\d+)\/(\d+)/);
   if(!m) return '';
@@ -48362,7 +48383,7 @@ async function renderFinCatalogo(){
     const [items,alias,ing]=await Promise.all([
       catPaginar((a,b)=>sb.from('catalogo_items').select('*').order('codigo').range(a,b)),
       catPaginar((a,b)=>sb.from('catalogo_alias').select('id,item_id,alias_norm,alias_original,ignorado').order('alias_norm').range(a,b)),
-      catPaginar((a,b)=>sb.from('fact_ingresos').select('concepto,rubro,total').not('concepto','is',null).order('id').range(a,b))]);
+      catPaginar((a,b)=>sb.from('fact_ingresos').select('concepto,rubro,total').eq('historico',false).not('concepto','is',null).order('id').range(a,b))]);
     _catItems=items;_catAlias=alias;
     const uso={};ing.forEach(r=>{const n=catNorm(r.concepto);if(!n)return;const u=uso[n]||(uso[n]={n:0,orig:r.concepto,rub:{},tot:0});u.n++;u.tot+=+r.total||0;if(r.rubro)u.rub[r.rubro]=(u.rub[r.rubro]||0)+1;});
     _catUso=uso;
